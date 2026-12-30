@@ -34,10 +34,8 @@ run it, how to test changes, how the admin app is structured, and what work is s
 - Optional: `mysql`/`mariadb` CLI for wire-protocol smoke tests, Docker for `bench/run.sh`,
   `node` only if you want to syntax-check `app.js` (no Node build is needed).
 - **Dependency policy:** `cmd/mkddb` may import only the Go standard library + own
-  `world.local/playground/...` packages (checked by `internal/validators/dependencies.go`).
-  Every direct `go.mod` requirement must match `policies/dependency_allowlist.json`. `cmd/mkadmin`
-  uses only stdlib + the already-allowlisted `github.com/go-sql-driver/mysql`. Do not add a new
-  dependency without an explicit allowlist update.
+  `world.local/playground/...` packages. `cmd/mkadmin` uses only stdlib +
+  `github.com/go-sql-driver/mysql`. Avoid adding new dependencies.
 
 ## 3. Repository map
 
@@ -56,11 +54,9 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `scripts/package-mkadmin.sh` | Desktop packaging helper (builds `mkadmin` + `mkddb`, tar.gz, Linux `.desktop` / macOS `.app`) |
 | `internal/mkadmin/http/assets/` | Embedded UI: `index.html`, `app.js`, `style.css` (vanilla JS, no Node build) |
 | `cmd/mkbench`, `cmd/mkload`, `cmd/mysqlcompat`, `cmd/mysqlsyntax` | Benchmarks, load-test harness, MySQL differential harness, Vitess parser smoke runner |
-| `cmd/worldd`, `cmd/worldci`, `internal/validators/`, `internal/world/` | Methodology ledger/validators (evidence workflow; not required for normal feature work) |
 | `bench/`, `testdata/` | Benchmark scripts/data, MySQL compat/syntax corpora |
 
 > Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
-| `policies/dependency_allowlist.json` | Pin list for allowed direct dependencies |
 | Docs | `ADMIN.md` (admin app), `WIDTH_OPTIMIZE.md` (table width optimizer CLI), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `HANDOFF.md` (current state/gaps), `LOADTEST*.md`, `MYSQL_*.md` |
 
 ## 4. First 10 minutes
@@ -172,10 +168,6 @@ Notes:
   - HTTP tests (`internal/mkadmin/http/server_test.go`): `httptest.NewServer`, cookie-jar
     client (`establishNoAuth()` for `--no-auth`, `login()` for password auth), CSRF header,
     multipart CSV helper.
-- Methodology validators (`cmd/worldci`, `internal/validators`) enforce dependency rules,
-  evidence, and build checks. Dependency check facts: `cmd/mkddb` must list no non-stdlib
-  imports outside `world.local/playground/...`; direct `go.mod` requires must exactly match
-  `policies/dependency_allowlist.json`.
 - Manual smoke: run the server and use `curl` / browser; `mysql --protocol=tcp -h 127.0.0.1 -P 3306 -u root --skip-ssl -e "SHOW TABLES"`.
 
 ## 7. How to make common changes

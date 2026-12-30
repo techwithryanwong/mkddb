@@ -491,10 +491,8 @@ func findRoot(start string) (string, error) {
 		return "", err
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "WORLD.md")); err == nil {
-			if _, err2 := os.Stat(filepath.Join(dir, "go.mod")); err2 == nil {
-				return dir, nil
-			}
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
