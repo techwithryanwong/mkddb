@@ -38,8 +38,9 @@ in the engine; oversized values are rejected (or truncated for non-strict TEXT/B
 
 Build:
 
+From the repository root:
+
 ```bash
-cd methodology/playground
 go build -o mkddb ./cmd/mkddb
 go build -o mkadmin ./cmd/mkadmin
 ```

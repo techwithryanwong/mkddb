@@ -1,9 +1,14 @@
 # mkddb — Remaining Performance TASK List (file-grouped)
 
+> **Historical/internal task list.** This is a snapshot from earlier development passes,
+> kept for engineering history and not setup or onboarding documentation. Generated benchmark
+> archives under `bench/baseline/` referenced below are local, gitignored, and not shipped.
+> For current onboarding see [README.md](README.md) and [ONBOARDING.md](ONBOARDING.md).
+
 **Purpose:** one actionable list for the **remaining** work after the WP-1…WP-4 write-path implementation. Tasks are grouped by **exclusive file ownership**: no two work packages edit the same file, so agents can run in parallel without conflicts.
 
-**Repo root:** `/Users/ryanwong/projects/world_model/methodology/playground`
-**Current baseline:** `bench/baseline/20261229_002419/` (post-WP-1…4 pinned three-suite run, `matched: true`, 0 errors, 0 parity mismatches).
+**Repo root:** this checkout (run commands from the repository root).
+**Historical baseline:** `bench/baseline/20261229_002419/` (post-WP-1…4 pinned three-suite run, `matched: true`, 0 errors, 0 parity mismatches; local archive, not shipped).
 **Status legend:** ✅ fixed · ⚠️ partial · ⬜ open · ⛔ do not redo
 
 ## Ground rules (violating any fails review)
@@ -78,7 +83,7 @@ mkddb --db DIR doctor
 
 ## T17a — `cte_window_setop` (1.27×, 53 ecom read queries) ✅ fixed
 
-**Call sites:** [fastwindow.go:151](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/fastwindow.go:151) (`tryFastWindowSelect` rejects `sel.With != nil` at line 155, `len(sel.OrderBy) > 0`, and non-`ROW_NUMBER`/`RANK`/`DENSE_RANK` at line 223); [relational.go:589](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/relational.go:589); existing partial CTE fast paths in [cte_fast.go:1171](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/cte_fast.go:1171) (`tryFastCTEWindowSelect`), [cte_fast.go:1340](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/cte_fast.go:1340).
+**Call sites:** [fastwindow.go:151](internal/mkddb/fastwindow.go) (`tryFastWindowSelect` rejects `sel.With != nil` at line 155, `len(sel.OrderBy) > 0`, and non-`ROW_NUMBER`/`RANK`/`DENSE_RANK` at line 223); [relational.go:589](internal/mkddb/relational.go); existing partial CTE fast paths in [cte_fast.go:1171](internal/mkddb/cte_fast.go) (`tryFastCTEWindowSelect`), [cte_fast.go:1340](internal/mkddb/cte_fast.go).
 
 **Change:**
 1. Inline non-recursive single-SELECT CTEs into the outer select before `tryFastWindowSelect` (reuse/extend `cte_fast.go` synthesis rather than adding another materialization path).
@@ -93,7 +98,7 @@ mkddb --db DIR doctor
 
 ## T17b — `correlated_scalar_aggregate` (1.15×, 2 ecom read queries) ✅ fixed
 
-**Call sites:** [correlated_agg.go:407](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/correlated_agg.go:407) (`analyzeCorrelatedAggregate` rejects `len(sub.GroupBy) > 0` and requires a single scalar aggregate; ungrouped `AVG` with correlation predicate is not normalized), [correlated_agg.go:624](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/correlated_agg.go:624) (`precomputeCorrelatedAggregates`), [subquery_cache.go:407](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/subquery_cache.go:407) (`prepareSubqueryCaches`).
+**Call sites:** [correlated_agg.go:407](internal/mkddb/correlated_agg.go) (`analyzeCorrelatedAggregate` rejects `len(sub.GroupBy) > 0` and requires a single scalar aggregate; ungrouped `AVG` with correlation predicate is not normalized), [correlated_agg.go:624](internal/mkddb/correlated_agg.go) (`precomputeCorrelatedAggregates`), [subquery_cache.go:407](internal/mkddb/subquery_cache.go) (`prepareSubqueryCaches`).
 
 **Change:** extend `corrAggPlan` to ungrouped `AVG`/`SUM`/`COUNT` with an equality correlation predicate (`o2.customer_id = o.customer_id`): one hash aggregation over the inner table keyed by the correlation column, O(1) probe per outer row; keep existing `hash_group` strategy, NULL semantics, and `EXPLAIN`/`optimizer_trace` labels.
 
@@ -105,7 +110,7 @@ mkddb --db DIR doctor
 
 ## T17c — `correlated_subquery_dml` (1.28×, 8 ecom write queries) ✅ fixed
 
-**Call sites:** [dml_update_delete.go:112](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/dml_update_delete.go:112) (`roots` from assignments), [dml_update_delete.go:124](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/dml_update_delete.go:124) (`prepareSubqueryCaches`), [dml_update_delete.go:183](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/dml_update_delete.go:183) (`precomputeCorrelatedAggregates`); same pattern for DELETE at lines 584/609.
+**Call sites:** [dml_update_delete.go:112](internal/mkddb/dml_update_delete.go) (`roots` from assignments), [dml_update_delete.go:124](internal/mkddb/dml_update_delete.go) (`prepareSubqueryCaches`), [dml_update_delete.go:183](internal/mkddb/dml_update_delete.go) (`precomputeCorrelatedAggregates`); same pattern for DELETE at lines 584/609.
 
 **Change:**
 1. Hoist target-invariant scalar subqueries (evaluate once per statement in `execUpdateGeneral`/`execDeleteGeneral`).
@@ -122,7 +127,7 @@ mkddb --db DIR doctor
 
 ## T17d — `join_multitable_dml` (1.91×) + `predicate_multirow_update_delete` (1.43×) ✅ fixed
 
-**Call sites:** [dml_update_delete.go:112](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/dml_update_delete.go:112)–359, [dml_update_delete.go:360](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/dml_update_delete.go:360) and [fkactions.go:939](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/fkactions.go:939) (`applyFKPlan`).
+**Call sites:** [dml_update_delete.go:112](internal/mkddb/dml_update_delete.go)–359, [dml_update_delete.go:360](internal/mkddb/dml_update_delete.go) and [fkactions.go:939](internal/mkddb/fkactions.go) (`applyFKPlan`).
 
 **Change:**
 1. Push PK/`IN` filters into join build/probe; dedup target slots before expression evaluation.
@@ -140,7 +145,7 @@ mkddb --db DIR doctor
 
 ## T07w — Wire zero-copy helpers into SQL read paths (part of #8) ✅ fixed
 
-**Already exposed (⛔ do not redo):** `Table.WithRawRow` ([table.go:1445](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/table.go:1445)), `Table.ReadRowInto` ([table.go:1490](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/table.go:1490)), `DecodeInt64Column`/`DecodeFloat64Column`/`DecodeStringColumn`/`DecodeRowValues` ([row.go:126](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/row.go:126)).
+**Already exposed (⛔ do not redo):** `Table.WithRawRow` ([table.go:1445](internal/mkddb/table.go)), `Table.ReadRowInto` ([table.go:1490](internal/mkddb/table.go)), `DecodeInt64Column`/`DecodeFloat64Column`/`DecodeStringColumn`/`DecodeRowValues` ([row.go:126](internal/mkddb/row.go)).
 
 **Change:** wire `WithRawRow` and typed column decoders into `planner.go`, `relational.go`, `fastpred.go`, `exprvm.go`, `colprune.go` point/range fast paths; pool `[]any` decode slices by column count.
 
@@ -154,12 +159,12 @@ mkddb --db DIR doctor
 
 **Owner files:** `internal/mkddb/{executor.go, lockmgr.go, table.go, db.go, transaction.go}` + concurrency/isolation tests. **Do not edit `dml_update_delete.go` or query-engine files** (WP-A owns them).
 
-**Lock hierarchy to preserve (documented at [executor.go:161](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:161)):**
+**Lock hierarchy to preserve (documented at [executor.go:161](internal/mkddb/executor.go)):**
 `catMu → db.mu (DDL/close) → applyMu (sorted table name) → row locks (lock manager) → t.mu → walMu → syncMu`; `waitForRowLock` releases all `applyMu`/`catMu` before waiting.
 
 ## T06-final — Per-slot autocommit locks, drop `stmtMu` (item #3) ✅ fixed
 
-**Call sites:** [executor.go:224](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:224) (`t.stmtMu.Lock()` for single-table autocommit DML), [executor.go:274](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:274) (`splitT.stmtMu.Unlock()`), [executor.go:1027](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:1027) (`execInsertLegacy`), [executor.go:2083](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:2083) (`execUpdateLegacy`), [executor.go:2267](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/executor.go:2267) (`execDeleteLegacy`); lock manager [lockmgr.go:677](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/lockmgr.go:677) (`waitForRowLock`), [lockmgr.go:455](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/lockmgr.go:455) (`wait`).
+**Call sites:** [executor.go:224](internal/mkddb/executor.go) (`t.stmtMu.Lock()` for single-table autocommit DML), [executor.go:274](internal/mkddb/executor.go) (`splitT.stmtMu.Unlock()`), [executor.go:1027](internal/mkddb/executor.go) (`execInsertLegacy`), [executor.go:2083](internal/mkddb/executor.go) (`execUpdateLegacy`), [executor.go:2267](internal/mkddb/executor.go) (`execDeleteLegacy`); lock manager [lockmgr.go:677](internal/mkddb/lockmgr.go) (`waitForRowLock`), [lockmgr.go:455](internal/mkddb/lockmgr.go) (`wait`).
 
 **Change:**
 1. For autocommit single-table DML, derive target slot/key set before reading old images; acquire per-slot row locks in **sorted slot order** via `lockManager.tryAcquire` + `waitForRowLock` conflict retry.
@@ -181,7 +186,7 @@ mkddb --db DIR doctor
 
 ## T12b — Expose `VacuumTombstones` (part of #14)
 
-**Existing engine method (⛔ do not redo):** `DB.VacuumTombstones(table string) (int64, error)` at [maintenance.go:123](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/maintenance.go:123) — rewrites `StatusDeleted` slots to `StatusEmpty` without renumbering rowid PKs, rebuilds `.used`/indexes, respects active snapshots. Currently no CLI or SQL entry point.
+**Existing engine method (⛔ do not redo):** `DB.VacuumTombstones(table string) (int64, error)` at [maintenance.go:123](internal/mkddb/maintenance.go) — rewrites `StatusDeleted` slots to `StatusEmpty` without renumbering rowid PKs, rebuilds `.used`/indexes, respects active snapshots. Currently no CLI or SQL entry point.
 
 **Change:** add `mkddb --db DIR vacuum [--table T] [--json]` in `cmd/mkddb/vacuum.go` plus optional SQL `VACUUM TOMBSTONES [TABLE t]` if dispatch is local to `main.go`/`cli_extra.go`; report reclaimed slots and `.fdb` size unchanged.
 
@@ -189,7 +194,7 @@ mkddb --db DIR doctor
 
 ## T08b — History default review (part of #12)
 
-**Current state:** `--history on|auto|off` exists ([main.go:243](/Users/ryanwong/projects/world_model/methodology/playground/cmd/mkddb/main.go:243)), `Open()` default `on` ([db.go:385](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/db.go:385)), `serve` keeps `on`.
+**Current state:** `--history on|auto|off` exists ([main.go:243](cmd/mkddb/main.go)), `Open()` default `on` ([db.go:385](internal/mkddb/db.go)), `serve` keeps `on`.
 
 **Change:** certify `--history auto` with `SnapshotView`/`SnapshotAtVersion` across restart on `.hist` v2 delta records; if exact, make `serve` default `auto` while keeping `Open()` default `on` for API compatibility. Document the behavior in `install.md` and `HOW_IT_WORKS.md`.
 
@@ -201,7 +206,7 @@ mkddb --db DIR doctor
 
 ## T15b — Decide GC / `backfill_row` serve defaults (parts of #14/#16)
 
-**Current state:** `--gc-percent`/`--mem-limit` are opt-in (`main.go:260`); `backfill_row` is **OFF** by default ([servervars.go:80](/Users/ryanwong/projects/world_model/methodology/playground/internal/mkddb/servervars.go:80)) despite `backfillRowVal := true` at [main.go:108](/Users/ryanwong/projects/world_model/methodology/playground/cmd/mkddb/main.go:108) only applying when the flag is parsed.
+**Current state:** `--gc-percent`/`--mem-limit` are opt-in (`main.go:260`); `backfill_row` is **OFF** by default ([servervars.go:80](internal/mkddb/servervars.go)) despite `backfillRowVal := true` at [main.go:108](cmd/mkddb/main.go) only applying when the flag is parsed.
 
 **Change:** benchmark and decide whether `serve` should default `backfill_row=ON` and `GOGC`/`GOMEMLIMIT` knobs for 1 CPU / 1 GiB; record the decision and exposed `mkddb_write_*` counters in docs.
 
@@ -229,7 +234,7 @@ mkddb --db DIR doctor
 
 ## T16a — Post-WP matched writebench matrix (P0 gate, do first)
 
-**Why:** the only existing matched 1-vCPU/1-GiB matrix ([writebench_matrix/summary.json](/Users/ryanwong/projects/world_model/methodology/playground/bench/baseline/writebench_matrix/summary.json), 1.29×–3.13× slower than MySQL) predates WP-1…WP-4. On the host smoke run ([20261229_002419/summary.json](/Users/ryanwong/projects/world_model/methodology/playground/bench/baseline/20261229_002419/summary.json)), mkddb absolute write time rose vs pre-WP `pin_final` (SaaS 430.6→636.7 ms, social 2127.1→2574.7 ms) — the new build has **no proven write win yet**.
+**Why:** the only existing matched 1-vCPU/1-GiB matrix (`bench/baseline/writebench_matrix/summary.json`, 1.29×–3.13× slower than MySQL) predates WP-1…WP-4. On the host smoke run (`bench/baseline/20261229_002419/summary.json`), mkddb absolute write time rose vs pre-WP `pin_final` (SaaS 430.6→636.7 ms, social 2127.1→2574.7 ms) — the new build has **no proven write win yet**.
 
 **Change:** rerun `bench/writebench/container_protocol.sh` on the current build and archive under `bench/baseline/post_wp_matrix/`; record `mkddb_write_*` counters (`SHOW STATUS`) per cell; if ratios are still ≥1.0×, hand the counter profile to WP-B/WP-A.
 

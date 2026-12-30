@@ -9,9 +9,9 @@ offset(id)   = 4096 + (id - 1) * row_width   # integer PRIMARY KEY alias
 
 It speaks MySQL-flavored SQL through a CLI/REPL, Go API, and an optional MySQL wire-protocol server (`mkddb serve`). Every column occupies a fixed number of bytes inline in the row slot: `TEXT`/`BLOB` families, `JSON` and geometry subtypes take an optional explicit fixed width `TYPE(n)` or a fixed default (255 for `TINY*`, 65,535 otherwise), while `ENUM`/`SET` widths are derived from their members. There is no variable-length row storage, overflow page or sidecar file; `VARCHAR(n)`/`VARBINARY(n)` also reserve exactly `n` inline bytes. It does not use SQLite for its storage.
 
-> **Product name:** the product was renamed from `fixdb` to `mkddb` after Change 001. Historical Change 001 artifacts (`../spec/change-001-fixdb.*`, `WORLD.md`, old commits/evidence) retain the old name; current code, binary, CLI, and docs use `mkddb`.
+> **Product name:** the product was renamed from `fixdb` to `mkddb` after Change 001. Historical Change 001 artifacts (the original external spec, `WORLD.md`, old commits/evidence) retain the old name; current code, binary, CLI, and docs use `mkddb`. The external Change 001 spec documents are not included in this repository.
 
-**Guides:** [ONBOARDING.md](ONBOARDING.md) (new contributor guide + remaining scope) · [ADMIN.md](ADMIN.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md) (1,000-statement differential corpus) · [OPTIMIZATION_TECHNIQUES.md](OPTIMIZATION_TECHNIQUES.md) · [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md) · [WHYUS.md](WHYUS.md) · [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) · [../spec/change-001-fixdb.spec.md](../spec/change-001-fixdb.spec.md) (historical Change 001 spec).
+**Guides:** [ONBOARDING.md](ONBOARDING.md) (new contributor guide + remaining scope) · [ADMIN.md](ADMIN.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md) (1,000-statement differential corpus) · [OPTIMIZATION_TECHNIQUES.md](OPTIMIZATION_TECHNIQUES.md) · [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md) · [WHYUS.md](WHYUS.md) · [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) · historical Change 001 spec (external artifact, not included in this repository).
 
 ## 1. Requirements
 
@@ -22,7 +22,7 @@ It speaks MySQL-flavored SQL through a CLI/REPL, Go API, and an optional MySQL w
 
 ## 2. Build and install
 
-From this directory (`methodology/playground`):
+From the repository root:
 
 ```bash
 # Build the CLI binary (static/Linux; no runtime dependencies)
@@ -53,7 +53,6 @@ Uninstall: remove the binary. A database is just a directory you choose — dele
 ## 3. Quick start (CLI)
 
 ```bash
-cd methodology/playground
 go build -o mkddb ./cmd/mkddb
 
 # Create a database directory and table
@@ -426,7 +425,6 @@ Features: overview/metrics, table browser with create-table builder, row CRUD by
 ## 5. Tests and validation
 
 ```bash
-cd methodology/playground
 gofmt -l .
 go vet ./...
 go test ./... -count=1
@@ -440,7 +438,7 @@ go build -o mkddb ./cmd/mkddb
 mysql --protocol=tcp -h 127.0.0.1 -P 3306 -u root --skip-ssl -e "SELECT VERSION(); SHOW TABLES"
 
 # Full benchmark vs Docker MySQL 8.4 (falls back to local MariaDB 11.7.2 if Docker is unavailable)
-bench/run.sh --root . --out .world/bench/results.json
+bench/run.sh --root . --out .world/bench/results.json   # .world/ is local/gitignored output
 ```
 
 - Load testing: `cmd/mkload` drives concurrent MySQL wire-protocol query/write workloads and records QPS, latency percentiles, errors, and server RSS/CPU. Results and capacity analysis are in [LOADTEST.md](LOADTEST.md), [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), `bench/load_results.json`, and `bench/load_results_1cpu_1gb_v2.json`.

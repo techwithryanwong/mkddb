@@ -3,9 +3,9 @@
 This guide is for anyone joining the `mkddb` project: what the code does, how to build and
 run it, how to test changes, how the admin app is structured, and what work is still open.
 
-> The working tree is uncommitted and actively evolving. Before editing, check `git status`
-> and file mtimes; do not reset or overwrite work from other sessions. See `HANDOFF.md` for the
-> full engine/drop-in context snapshot.
+> **New here?** Start with this guide and [README.md](README.md). `HANDOFF.md`, `TASKS.md`, and
+> `WRITEPATH_IMPL_TASKS.md` are historical working notes from earlier development passes, not
+> setup or onboarding instructions.
 
 ## 1. What are we building?
 
@@ -58,14 +58,16 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `cmd/mkbench`, `cmd/mkload`, `cmd/mysqlcompat`, `cmd/mysqlsyntax` | Benchmarks, load-test harness, MySQL differential harness, Vitess parser smoke runner |
 | `cmd/worldd`, `cmd/worldci`, `internal/validators/`, `internal/world/` | Methodology ledger/validators (evidence workflow; not required for normal feature work) |
 | `bench/`, `testdata/` | Benchmark scripts/data, MySQL compat/syntax corpora |
+
+> Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
 | `policies/dependency_allowlist.json` | Pin list for allowed direct dependencies |
 | Docs | `ADMIN.md` (admin app), `WIDTH_OPTIMIZE.md` (table width optimizer CLI), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `HANDOFF.md` (current state/gaps), `LOADTEST*.md`, `WHYUS.md`, `MYSQL_*.md` |
 
 ## 4. First 10 minutes
 
-```bash
-cd methodology/playground
+Run these commands from the repository root:
 
+```bash
 # Build both binaries (repo-root mkddb/mkadmin are build artifacts — rebuild after changes)
 go build -o mkddb ./cmd/mkddb
 go build -o mkadmin ./cmd/mkadmin
@@ -356,10 +358,10 @@ mkddb wire server authenticated/TLS-protected for remote clients, and monitor vi
 - [install.md](install.md) — build, CLI reference, server/wire options, tests/benchmarks.
 - [HOW_IT_WORKS.md](HOW_IT_WORKS.md) — engine internals, fixed-width storage, WAL/history,
   error codes, default memory/disk measurements.
-- [HANDOFF.md](HANDOFF.md) — current implementation snapshot, what changed in each pass, and
-  prioritized engine/drop-in gaps (§7).
+- [HANDOFF.md](HANDOFF.md) — historical implementation snapshot and change log from earlier
+  development passes (reference only; not required for setup).
 - [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [WHYUS.md](WHYUS.md), [KV_ENGINE.md](KV_ENGINE.md),
   [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) —
   performance, comparisons, KV, and compatibility evidence.
-- [../spec/change-001-fixdb.spec.md](../spec/change-001-fixdb.spec.md) — historical Change 001
-  specification (old product name `fixdb`).
+- Historical Change 001 specification (old product name `fixdb`) — external artifact not included
+  in this repository.

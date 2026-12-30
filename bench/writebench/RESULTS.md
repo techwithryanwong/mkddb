@@ -1,5 +1,7 @@
 # Write-path and Q0490 verification results
 
+> Raw archives under `bench/baseline/` referenced below are generated locally by the benchmark harness and are gitignored — not shipped in this repository.
+
 ## Correctness gate (verified on current source)
 
 - `TestCorrelatedScalarDateTimeResultMetadata`, `TestRecursiveDateSeriesJoin`,

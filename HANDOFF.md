@@ -1,14 +1,13 @@
 # mkddb handoff / full context breakdown
 
-Snapshot taken: **2026-12-27** after the post-handoff compatibility pass and the
-fixed-width text-family pass; **resolved and re-verified 2026-12-28** in
-`/Users/ryanwong/projects/world_model/methodology/playground`
+> **Historical/internal working notes.** This is a snapshot from earlier development passes,
+> kept for engineering history. It is not setup or onboarding documentation. For current
+> onboarding see [README.md](README.md), [ONBOARDING.md](ONBOARDING.md), and
+> [install.md](install.md). Local paths and temporary result locations mentioned below refer
+> to the original development workspace and are not part of this repository.
 
-> **Working tree is uncommitted.** `git status --short` shows legacy `internal/fixdb`,
-> `cmd/fixdb`, `cmd/fixbench` deleted; new untracked `internal/mkddb/`, `internal/mkadmin/`,
-> `cmd/mkddb/`, `cmd/mkload/`, `cmd/mkbench/`, `cmd/mysqlcompat/`, new docs/tests/data;
-> modified scripts/docs. Re-check `git status` / file mtimes before editing, and do not reset
-> or overwrite another chat's work.
+Snapshot taken: **2026-12-27** after the post-handoff compatibility pass and the
+fixed-width text-family pass; **resolved and re-verified 2026-12-28** at the repository root.
 
 **Latest resolution pass (2026-12-28, race/parity residuals):**
 - **Races fixed:** event scheduler warning/diagnostic locking + shared core event-loop lifecycle (`db.go`, `sqlmode.go`, `diagnostics.go`, `procedural.go`, `perf_schema.go`, `perf_instrument.go`, `loaddata.go`); kv clock hook atomic (`kv/store.go`); rediswire `nextConnID` atomic (`rediswire/server.go`, `ops_redis.go`); mysqlwire filtered-streaming test batches inserts and uses a longer deadline. `go test -race` on the four core packages (`internal/mkddb`, `kv`, `rediswire`, `mysqlwire`) passes.
@@ -128,8 +127,7 @@ remaining honest gaps.
 
 ## 0. Paste-ready prompt for the next chat
 
-> You are continuing work on `mkddb` at
-> `/Users/ryanwong/projects/world_model/methodology/playground`.
+> You are continuing work on `mkddb` at the repository root.
 > Read `HANDOFF.md` first (2026-12-28 verification record is §13). Completed passes cover:
 > FK actions/diagnostics/modes/collations/charsets/subpartitions/DECIMAL-date-JSON edges/
 > broader ALTER-DDL, online index builds, compressed sidecars, join/vector/JIT, real
@@ -203,8 +201,8 @@ checksums, EXPLAIN/plan labels, matrix runner and counter export. New tests:
 
 ## 1. Project / repo basics
 
-- Workspace root: `/Users/ryanwong/projects/world_model`
-- Engine repo: `/Users/ryanwong/projects/world_model/methodology/playground` (own `.git`)
+- Repository root: this checkout
+- Engine repo: this repository
 - Git HEAD: `00323ea feat: full MySQL syntax parser conformance (1614/1614 valid, 65/65 invalid)`
 - Module: `world.local/playground` (`go.mod`)
 - `mkddb` is:
@@ -1224,7 +1222,7 @@ revisited.
 ## 9. Quick commands
 
 ```bash
-cd /Users/ryanwong/projects/world_model/methodology/playground
+cd mkddb
 
 git status --short
 gofmt -l internal cmd
@@ -1408,7 +1406,7 @@ bugs remain.
 ### Commands run / outcomes
 
 ```bash
-# in /Users/ryanwong/projects/world_model/methodology/playground
+# in the repository root
 go test ./... -count=1
 # PASS exit 0: cmd/mkadmin(0.451s) cmd/mkddb(7.239s) cmd/mysqlcompat(0.464s)
 # cmd/mysqlreplcert(1.204s) cmd/mysqlsyntax(0.903s) internal/mkadmin(7.958s)

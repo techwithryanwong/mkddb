@@ -1,5 +1,7 @@
 # OLTP scorecard (WP-E / T16b)
 
+> Scorecard and archive files under `bench/baseline/oltp/` are generated locally by `run_oltp.sh` and are gitignored — not shipped in this repository.
+
 Self-contained OLTP matrix comparing **mkddb** against **MySQL 8.4**
 (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`, `--disable-log-bin`) and
 **PostgreSQL 16+** (`fsync=on`, `synchronous_commit=on`). mkddb runs with

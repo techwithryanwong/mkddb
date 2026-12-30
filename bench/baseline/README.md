@@ -1,5 +1,7 @@
 # Pinned three-suite baseline manifest
 
+> Raw run archives under `bench/baseline/<tag>/` (and `bench/baseline/{oltp,post_wp_matrix,writebench_matrix}/`) are generated locally by the benchmark harnesses and are gitignored — not shipped in this repository. Only this README, `suites/*.sh`, `matched_q0490_ab.sh`, and the scorecard are tracked.
+
 `scripts/pin_baseline.sh` builds one binary set from the current checkout,
 runs the ecom, SaaS, and heavy/social suites with that same build, and writes a
 single canonical manifest recording:

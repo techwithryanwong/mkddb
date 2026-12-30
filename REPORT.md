@@ -1,5 +1,10 @@
 # Methodology Test Report — Change 001 (`mkddb` v0)
 
+> **Historical snapshot (Change 001).** This report records an earlier methodology run.
+> `.world/` runtime/evidence artifacts and the external `../spec/...` documents referenced
+> below are not included in this repository. For current setup and onboarding see
+> [README.md](README.md), [ONBOARDING.md](ONBOARDING.md), and [install.md](install.md).
+
 **Non-canonical summary.** Canonical workflow state lives in the append-only ledger at `.world/ledger.sqlite` (gitignored runtime state) and immutable evidence at `.world/evidence/`; this report summarizes what happened and maps the methodology criteria to results and gaps.
 
 ## 1. Outcome
@@ -12,7 +17,7 @@
   - LLM actor attempting `ApproveReview` → rejected (`LLM actor may not append canonical events`).
   - Illegal `CloseChange` from `Reviewing` → rejected (`illegal transition`).
 - **Benchmark:** all AC-006/007/008 checks passed against Docker `mysql:8.4` (server 8.4.13): point lookup p50 **405.6×** faster, full scan **29.1×** faster, bulk load **8.3×** faster, dedicated datadir footprint **0.269×** (smaller).
-- **Human review gate:** human approval of the bound review packet (`../spec/change-001-review-packet.md`, sha256 `436bd3aa...`) was explicit before `ApproveReview`; review packet hashes and verification evidence hash are bound in the event payloads.
+- **Human review gate:** human approval of the bound review packet (an external historical artifact, not included in this repository; sha256 `436bd3aa...`) was explicit before `ApproveReview`; review packet hashes and verification evidence hash are bound in the event payloads.
 
 ## 2. What was built
 
@@ -61,7 +66,7 @@ Evidence records (id / sha256 prefix): `ev_2907696d78289b2c`, `ev_7977b463bdb506
 
 ## 5. Benchmark results (AC-006 / AC-007 / AC-008)
 
-**Setup:** 1,000,000 deterministic rows, seed 42, shared CSV (59,003,138 bytes), warm page cache, same machine. Mkddb measured in-process through prepared Go API; baseline **Docker `mysql:8.4` (MySQL 8.4.13, InnoDB defaults)** measured through `go-sql-driver/mysql` over TCP. Full details in `.world/bench/results.json` and `../spec/change-001-review-packet.md`.
+**Setup:** 1,000,000 deterministic rows, seed 42, shared CSV (59,003,138 bytes), warm page cache, same machine. Mkddb measured in-process through prepared Go API; baseline **Docker `mysql:8.4` (MySQL 8.4.13, InnoDB defaults)** measured through `go-sql-driver/mysql` over TCP. Full details were recorded in the local (gitignored, not shipped) `.world/bench/results.json` and the external Change 001 review packet (not included in this repository).
 
 | Metric | mkddb | MySQL 8.4.13 baseline | Result |
 |---|---:|---:|---|
@@ -104,7 +109,7 @@ Evidence records (id / sha256 prefix): `ev_2907696d78289b2c`, `ev_7977b463bdb506
 
 ## 8. Reproduce / inspect
 
-From `methodology/playground`:
+From the repository root:
 
 ```bash
 go test ./... -count=1
@@ -121,7 +126,7 @@ go build -o .world/bin/mkddb ./cmd/mkddb
 bench/run.sh --root . --out .world/bench/results.json
 ```
 
-Artifacts: [review packet](../spec/change-001-review-packet.md), [spec](../spec/change-001-fixdb.spec.md), [acceptance criteria](../spec/change-001-fixdb.acceptance.md), [WORLD.md](WORLD.md). Git: branch `change-001-fixdb`, base `main` commit `81aaf0e`, change commit `9c83394`.
+Artifacts: the historical external review packet, spec, and acceptance criteria (not included in this repository), plus [WORLD.md](WORLD.md). Git: branch `change-001-fixdb`, base `main` commit `81aaf0e`, change commit `9c83394`.
 
 ## 9. Post-verification supplementary work (outside Change 001's frozen evidence)
 
@@ -132,7 +137,7 @@ Artifacts: [review packet](../spec/change-001-review-packet.md), [spec](../spec/
 - **External MySQL syntax corpus:** vendored Vitess `go/vt/sqlparser/parse_test.go` at commit `f86cb7d25683c9b94b185552301cd03fee6dc5c1` (Apache-2.0) with provenance in `testdata/mysql_syntax/SOURCE.md`; 1,614 valid + 65 invalid MySQL statements. Runner in `cmd/mysqlsyntax`.
 - **Syntax conformance result:** **1,614/1,614 valid statements parsed (100%) and 65/65 invalid statements rejected (100%)** on the Vitess corpus, locked in by `TestVitessCorpusConformance` in `cmd/mysqlsyntax`. Execution smoke (synthetic-schema executable check, not a MySQL result oracle) improved from 64/1,614 to **1,523/1,614** after the execution-compatibility work below. The 91 remaining smoke failures are mostly intentional fixed-width type rejections (42) and parser-only cases lacking schema/FROM context (35 unknown column/table refs, 6 INSERT value/type mismatches, 4 column-less CREATE TABLE, 4 other parser-only cases). Full results and breakdown in [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) and `testdata/mysql_syntax/results.json`.
 - **Docs added:** [install.md](install.md) (install, usage, internals) and [WHYUS.md](WHYUS.md) (measured performance/size/cost rationale and trade-offs). These were added after the `ReadyForDeployment` workflow evidence and do not alter the Change 001 bound commit `9c83394` or ledger state.
-- **Product rename:** the product/CLI/binary/active docs were renamed from `fixdb` to `mkddb` (benchmark command `cmd/mkbench`), with Go packages moved to `internal/mkddb` and `cmd/mkddb`. Historical Change 001 bound artifacts (`../spec/change-001-fixdb.*`, `WORLD.md`, branch `change-001-fixdb`, old commits/evidence) retain the historical `fixdb` name and are unchanged; active docs note that rename.
+- **Product rename:** the product/CLI/binary/active docs were renamed from `fixdb` to `mkddb` (benchmark command `cmd/mkbench`), with Go packages moved to `internal/mkddb` and `cmd/mkddb`. Historical Change 001 bound artifacts (the external fixdb spec/review artifacts, `WORLD.md`, branch `change-001-fixdb`, old commits/evidence) retain the historical `fixdb` name and are unchanged; active docs note that rename.
 - **MySQL wire-protocol milestone:** added `internal/mkddb/mysqlwire` and `mkddb --db DIR serve [--listen HOST:PORT]` (default `127.0.0.1:3306`). Implements MySQL handshake v10 + `mysql_native_password` response parsing (any username/password accepted; plaintext, no TLS), `COM_QUERY` text result sets, `COM_STMT_PREPARE`/`COM_STMT_EXECUTE` binary result sets with `?` params, `COM_PING`/`COM_INIT_DB`/`COM_FIELD_LIST`/`COM_STMT_CLOSE`/`COM_STMT_RESET`/`COM_RESET_CONNECTION`/`COM_STATISTICS`/`COM_QUIT`, and routes the expanded SQL/DDL/DML/admin/transaction surface through the engine. Verified by `go test ./internal/mkddb/mysqlwire` (including `-race`) against the real `go-sql-driver/mysql` driver plus raw protocol tests (`server_test.go`, `protocol_test.go`): prepared statement reuse, binary `[]byte` params, `Begin`/`Commit`/`Rollback`, joins+`GROUP BY`/`HAVING`, `ALTER TABLE`, views, routines/CALL, transaction rollback/commit, SHOW/SET/USE, DDL/DML, and error boundaries. Manually verified with the local MariaDB 11.7.2 `mysql` CLI 15.2 and `mysqladmin ping` over TCP (joins + aggregates, ALTER defaults, transaction rollback, views, SHOW CREATE TABLE, and rejection of `TEXT`/`LOAD DATA`).
 - **Execution compatibility expansion:** added a fixed-width relational engine (`relational.go`, `funceval.go`, `scalarfuncs.go`, `window.go`, `json_table.go`) covering joins (`INNER/LEFT/RIGHT/CROSS/NATURAL/USING`, aliases), derived/lateral tables, recursive CTEs, scalar/`IN`/`EXISTS`/`ANY`/`ALL` subqueries, `UNION`/`INTERSECT`/`EXCEPT`, `GROUP BY`/`HAVING`/aggregates, `DISTINCT`, window functions, broad scalar/JSON/date/string/numeric/WKT geometry helper library, `JSON_VALUE`/`JSON_TABLE`, quoted identifiers with spaces/dots. Added DDL/DML/admin support: broadened fixed-width type mappings (`MEDIUMINT`, `YEAR`, `TIME`, `FLOAT4/8`, aliases), defaults/generated columns/`ON UPDATE`/`CHECK`, composite PK/UNIQUE, FK enforcement, `ALTER TABLE` (`ADD/DROP/MODIFY/CHANGE/RENAME COLUMN`, constraints/indexes/defaults, rename table, metadata/partition no-ops), `CREATE/DROP INDEX`, persistent views (`CREATE/ALTER/DROP VIEW`), `TRUNCATE`, atomic multi-table `RENAME TABLE`, general `INSERT`/`SELECT`/`SET`/`REPLACE`/`ON DUPLICATE KEY UPDATE`, joined/multi-table `UPDATE`/`DELETE` with order/limit/subqueries, and required live-row filtering in generic scans. Added single-writer undo transactions (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoints, WAL-backed row undo, index rebuild on rollback, DDL implicit commit), persistent routines with simple `CALL`, SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE`, `SET @var`, `DO`, and broader `SHOW`/`DESCRIBE`/admin handling (`admin_sql.go`, `admin_exec.go`, `transaction.go`, `dml_general.go`, `dml_update_delete.go`, `views.go`, `routines.go`, `prepare_sql.go`, `alter_impl.go`, `index_sql.go`). New tests in `internal/mkddb/relational_test.go` and `ddl_dml_test.go`; all `gofmt`, `go vet`, `go build`, `go test ./...`, and wire race tests pass. Still not a fully certified drop-in: complex stored-routine procedural bodies, full partition/DDL semantic parity/result-coercion/collation edge cases, `LOAD DATA`, full SQL-level prepared statements, multi-writer MVCC isolation/connection-drop rollback, TLS/auth verification, and remaining wire protocol features are incomplete; variable-length storage remains intentionally rejected.
 - **Fixed-width boundary held:** variable-length storage was deliberately not added. `TEXT`/`BLOB`/`JSON`/`ENUM`/`SET`/`GEOMETRY` column types and oversized fixed-slot values are rejected (42 of the 91 remaining execution-smoke failures are these intentional type rejections); `VARCHAR(n)`/`VARBINARY(n)` remain fixed `n`-byte inline slots. Scalar WKT geometry helpers operate on strings only; geometry columns are not storable. The wire server exposes the same fixed-width engine and returns MySQL `ERR` packets for parsed-but-unsupported execution; execution smoke is now 1,523/1,614, still a broad-compatibility milestone rather than a certified full drop-in. Docs updated: [install.md](install.md) (wire-server section, expanded SQL surface, transactions, types, tests, limits), [WHYUS.md](WHYUS.md) (scope/trade-offs updated), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) (§1/§5–§6 and files table updated).

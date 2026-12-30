@@ -1,6 +1,8 @@
 # Priorities 1 and 2 performance scorecard
 
-The first PIN run reached zero mismatches. Its manifest rejected concurrent changes in the working tree, so the final run used an isolated copy of the revised source. The final run checked ecom, SaaS, and social for normalized read and final-state parity. [PIN summary](/tmp/mkddb-p12/pin-range-archive/summary.json)
+> Historical local benchmark report. The `/tmp/mkddb-p12/...` paths below are local run artifacts from the original development environment and are not included in this repository.
+
+The first PIN run reached zero mismatches. Its manifest rejected concurrent changes in the working tree, so the final run used an isolated copy of the revised source. The final run checked ecom, SaaS, and social for normalized read and final-state parity. `PIN summary` (`/tmp/mkddb-p12/pin-range-archive/summary.json`)
 
 | Final PIN suite | Read ratio to MySQL | Write ratio to MySQL | Errors | Parity mismatches |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,7 +12,7 @@ The first PIN run reached zero mismatches. Its manifest rejected concurrent chan
 
 ## Ranked CTEs
 
-The focused runs used the same ecom database image with query caching disabled and 100 executions per statement. The scan now probes complete partitions for eligible signed BIGINT keys. Rank and row filters run after window evaluation. [Baseline CPU profile](/tmp/mkddb-p12/cte-before/cpu.txt), [Revised CPU profile](/tmp/mkddb-p12/cte-after/cpu.txt)
+The focused runs used the same ecom database image with query caching disabled and 100 executions per statement. The scan now probes complete partitions for eligible signed BIGINT keys. Rank and row filters run after window evaluation. `Baseline CPU profile` (`/tmp/mkddb-p12/cte-before/cpu.txt`), `Revised CPU profile` (`/tmp/mkddb-p12/cte-after/cpu.txt`)
 
 | Statement | Before p50/p95/p99 ms | After p50/p95/p99 ms | After index candidates per execution |
 | --- | ---: | ---: | ---: |
@@ -48,11 +50,11 @@ In the 16-client OLTP profile, transactional primary-key ranges scanned the whol
 | ycsb_a | after, 4 | 1104 | 11.94/28.01/79.56 | 0.5 | 0.891 | 2.12 | 0 |
 | ycsb_a | after, 16 | 1083 | 13.07/29.98/78.01 | 0.5 | 0.813 | 0.00 | 0 |
 
-CPU and allocation profiles captured from the one-CPU containers. [OLTP read/write CPU](/tmp/mkddb-p12/oltp-focused-before/oltp_read_write.cpu.txt), [YCSB A CPU](/tmp/mkddb-p12/oltp-focused-before/ycsb_a.cpu.txt), [YCSB A allocations](/tmp/mkddb-p12/oltp-focused-before/ycsb_a.allocs.txt)
+CPU and allocation profiles captured from the one-CPU containers. `OLTP read/write CPU` (`/tmp/mkddb-p12/oltp-focused-before/oltp_read_write.cpu.txt`), `YCSB A CPU` (`/tmp/mkddb-p12/oltp-focused-before/ycsb_a.cpu.txt`), `YCSB A allocations` (`/tmp/mkddb-p12/oltp-focused-before/ycsb_a.allocs.txt`)
 
 ## Bounded streaming range scans
 
-YCSB E performs 100-row range reads. Its baseline profile attributed 109 MiB of sampled allocations to full-row copies. The range scanner now reuses a scratch buffer and calls the streaming visitor outside the table read lock. Three alternating trials at 16 clients per build used identical snapshots and four command slots. [Baseline allocations](/tmp/mkddb-p12/oltp-range/before-allocs.txt), [Reused-buffer allocations](/tmp/mkddb-p12/oltp-range/after-allocs.txt)
+YCSB E performs 100-row range reads. Its baseline profile attributed 109 MiB of sampled allocations to full-row copies. The range scanner now reuses a scratch buffer and calls the streaming visitor outside the table read lock. Three alternating trials at 16 clients per build used identical snapshots and four command slots. `Baseline allocations` (`/tmp/mkddb-p12/oltp-range/before-allocs.txt`), `Reused-buffer allocations` (`/tmp/mkddb-p12/oltp-range/after-allocs.txt`)
 
 | YCSB E | Ops/s | p50/p95/p99 ms | Alloc B/op | Errors |
 | --- | ---: | ---: | ---: | ---: |
@@ -61,7 +63,7 @@ YCSB E performs 100-row range reads. Its baseline profile attributed 109 MiB of 
 
 ## Full OLTP matrix
 
-Main workload error gate **passed**, churn **passed**, crash recovery **passed**. 2 main cells reached or exceeded 1.0× versus MySQL. The range rerun refreshed every mkddb cell and reused the MySQL and PostgreSQL observations. The comparator observations and some earlier mkddb cells overlapped host PIN reloads. Use the paired trials for timing comparisons between mkddb builds. [Full OLTP report](/tmp/mkddb-p12/oltp-range-scorecard/REPORT.txt), [Cell JSON with tails and counters](/tmp/mkddb-p12/oltp-range-scorecard/cells)
+Main workload error gate **passed**, churn **passed**, crash recovery **passed**. 2 main cells reached or exceeded 1.0× versus MySQL. The range rerun refreshed every mkddb cell and reused the MySQL and PostgreSQL observations. The comparator observations and some earlier mkddb cells overlapped host PIN reloads. Use the paired trials for timing comparisons between mkddb builds. `Full OLTP report` (`/tmp/mkddb-p12/oltp-range-scorecard/REPORT.txt`), `Cell JSON with tails and counters` (`/tmp/mkddb-p12/oltp-range-scorecard/cells`)
 
 | Main workload | c=1 | c=4 | c=16 |
 | --- | ---: | ---: | ---: |
@@ -78,7 +80,7 @@ Main workload error gate **passed**, churn **passed**, crash recovery **passed**
 
 ## Writebench
 
-The repeated protocol pass targets SaaS autocommit at c=1/4/16 on the same one-CPU, 1-GiB configuration. An earlier overlapping ecom run was interrupted after fsync stalls made the timing comparison unreliable. It recorded zero errors in completed cells and a 0.427 sync/commit ratio on the c=16 same-table probe. The SaaS rerun passed all six cells, with three trials per cell. [Baseline results](/tmp/mkddb-p12/paired-write-before/results/summary.json), [Final results](/tmp/mkddb-p12/paired-write-final/results/summary.json)
+The repeated protocol pass targets SaaS autocommit at c=1/4/16 on the same one-CPU, 1-GiB configuration. An earlier overlapping ecom run was interrupted after fsync stalls made the timing comparison unreliable. It recorded zero errors in completed cells and a 0.427 sync/commit ratio on the c=16 same-table probe. The SaaS rerun passed all six cells, with three trials per cell. `Baseline results` (`/tmp/mkddb-p12/paired-write-before/results/summary.json`), `Final results` (`/tmp/mkddb-p12/paired-write-final/results/summary.json`)
 
 | SaaS autocommit | Before ratio to MySQL | After ratio to MySQL | Before p50/p95/p99 ms | After p50/p95/p99 ms | WAL sync ms | Commit ms | Index ms | FK ms | Lock wait ms | Alloc MiB | GC pause ms | Grace waits | Probe sync/commit before → after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -88,6 +90,6 @@ The repeated protocol pass targets SaaS autocommit at c=1/4/16 on the same one-C
 
 ## Integrated checkout checks
 
-The race run on the timing snapshot found a sidecar compaction race between index invalidation and file close. The integrated checkout included a lock covering the file operation. The compaction reproducer passed ten race-enabled runs on that checkout. Its separate PIN run also completed with zero errors and zero normalized mismatches. [Timing-snapshot race report](/tmp/mkddb-p12/race-range-final.log), [Integrated compaction test](/tmp/mkddb-p12/integrated-compaction-race.log), [Integrated PIN](/tmp/mkddb-p12/pin-integrated-archive/summary.json)
+The race run on the timing snapshot found a sidecar compaction race between index invalidation and file close. The integrated checkout included a lock covering the file operation. The compaction reproducer passed ten race-enabled runs on that checkout. Its separate PIN run also completed with zero errors and zero normalized mismatches. `Timing-snapshot race report` (`/tmp/mkddb-p12/race-range-final.log`), `Integrated compaction test` (`/tmp/mkddb-p12/integrated-compaction-race.log`), `Integrated PIN` (`/tmp/mkddb-p12/pin-integrated-archive/summary.json`)
 
-The integrated package-wide run reported zero data races. Its sole failing test reused a value in a unique-key fixture. The corrected fixture in the shared workspace passed five race-enabled reruns with identical production source. [Integrated suite log](/tmp/mkddb-p12/integrated-race.log), [Fixture retest](/tmp/mkddb-p12/integrated-insert-race.log)
+The integrated package-wide run reported zero data races. Its sole failing test reused a value in a unique-key fixture. The corrected fixture in the shared workspace passed five race-enabled reruns with identical production source. `Integrated suite log` (`/tmp/mkddb-p12/integrated-race.log`), `Fixture retest` (`/tmp/mkddb-p12/integrated-insert-race.log`)

@@ -26,8 +26,9 @@
 
 `cmd/mysqlsyntax/main.go` parses the vendored Go file with Go's `go/parser` AST, reads the top-level `validSQL` and `invalidSQL` composite literals, and unquotes each `input` / `output` / `err` string field into deterministic JSON arrays with IDs (`V0001...V1614`, `I0001...I0065`). The extraction is reproducible with:
 
+From the repository root:
+
 ```bash
-cd methodology/playground
 go run ./cmd/mysqlsyntax --extract
 ```
 

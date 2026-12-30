@@ -4,7 +4,7 @@
 
 ## 1. Measured results
 
-Benchmark: 1,000,000 deterministic rows (`users(id BIGINT PRIMARY KEY AUTO_INCREMENT, name CHAR(32), email CHAR(64), age INT, score DOUBLE, created_at BIGINT)`), seed 42, shared 59,003,138-byte CSV, warm page cache, same machine. Baseline: **Docker `mysql:8.4` (MySQL 8.4.13, InnoDB defaults)** measured through the Go MySQL driver over TCP; `mkddb` measured in-process through its prepared Go API. Full data: `.world/bench/results.json` and [../spec/change-001-review-packet.md](../spec/change-001-review-packet.md).
+Benchmark: 1,000,000 deterministic rows (`users(id BIGINT PRIMARY KEY AUTO_INCREMENT, name CHAR(32), email CHAR(64), age INT, score DOUBLE, created_at BIGINT)`), seed 42, shared 59,003,138-byte CSV, warm page cache, same machine. Baseline: **Docker `mysql:8.4` (MySQL 8.4.13, InnoDB defaults)** measured through the Go MySQL driver over TCP; `mkddb` measured in-process through its prepared Go API. Full data is generated locally at `.world/bench/results.json` (gitignored and not shipped); the historical Change 001 review packet is an external artifact not included in this repository.
 
 | Metric | `mkddb` v0 | MySQL 8.4.13 baseline | `mkddb` advantage | AC target |
 |---|---:|---:|---:|---|
@@ -102,10 +102,11 @@ Good fit for `mkddb`: embedded/edge apps, local caches, event/append stores, fix
 
 ## 5. Validate it yourself
 
+Run these commands from the repository root:
+
 ```bash
-cd methodology/playground
 go test ./... -count=1
-go run ./cmd/mkbench --root . --out .world/bench/results.json   # or: bench/run.sh
+go run ./cmd/mkbench --root . --out .world/bench/results.json   # or: bench/run.sh; .world/ is gitignored
 go run ./cmd/mysqlsyntax --run                                  # external syntax corpus
 ```
 

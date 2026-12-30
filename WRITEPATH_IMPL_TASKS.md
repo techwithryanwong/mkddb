@@ -1,8 +1,13 @@
 # mkddb Fixed-Width Write-Path Optimization — Work Packages & Implementation Tasks
 
+> **Historical/internal task list.** This is a snapshot from earlier development passes,
+> kept for engineering history and not setup or onboarding documentation. Generated benchmark
+> archives under `bench/baseline/` referenced below are local, gitignored, and not shipped.
+> For current onboarding see [README.md](README.md) and [ONBOARDING.md](ONBOARDING.md).
+
 **Purpose:** hand this file to implementation agents. Tasks are **grouped by the files they touch** into Work Packages (WP). One agent owns one WP, so agents can work in parallel without file conflicts.
 
-**Repo root (all paths absolute):** `/Users/ryanwong/projects/world_model/methodology/playground`
+**Repo root:** this checkout (paths below are relative to the repository root).
 
 **Ground rules / invariants (violating any of these fails review):**
 1. `.fdb` remains exactly `4096 + slot_count × row_width`, `SlotOffset(slot) = 4096 + slot×row_width`, `row_width = 1 + null_bitmap + Σ widths`. No overflow pages, no row pointers, no variable-length row encoding, no page-ID indirection, no LSM on the read path.
