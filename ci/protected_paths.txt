@@ -1,9 +1,0 @@
-WORLD.md
-internal/world/fsm.go
-internal/world/guards.go
-internal/world/law.go
-internal/validators/
-internal/evidence/
-migrations/
-ci/
-policies/
