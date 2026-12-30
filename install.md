@@ -11,7 +11,7 @@ It speaks MySQL-flavored SQL through a CLI/REPL, Go API, and an optional MySQL w
 
 > **Product name:** the product was renamed from `fixdb` to `mkddb` after Change 001. Historical Change 001 artifacts (the original external spec, `WORLD.md`, old commits/evidence) retain the old name; current code, binary, CLI, and docs use `mkddb`. The external Change 001 spec documents are not included in this repository.
 
-**Guides:** [ONBOARDING.md](ONBOARDING.md) (new contributor guide + remaining scope) · [ADMIN.md](ADMIN.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md) (1,000-statement differential corpus) · [OPTIMIZATION_TECHNIQUES.md](OPTIMIZATION_TECHNIQUES.md) · [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md) · [WHYUS.md](WHYUS.md) · [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) · historical Change 001 spec (external artifact, not included in this repository).
+**Guides:** [ONBOARDING.md](ONBOARDING.md) (new contributor guide + remaining scope) · [ADMIN.md](ADMIN.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md) (1,000-statement differential corpus) · [OPTIMIZATION_TECHNIQUES.md](OPTIMIZATION_TECHNIQUES.md) · [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md) · [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) · historical Change 001 spec (external artifact, not included in this repository).
 
 ## 1. Requirements
 

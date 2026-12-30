@@ -49,7 +49,7 @@ A database is just a directory (here `./data/demo`); delete it to remove the dat
 - [HOW_IT_WORKS.md](HOW_IT_WORKS.md) — engine internals, fixed-width storage, WAL/history, error codes, and memory/disk measurements.
 - [KV_ENGINE.md](KV_ENGINE.md) — Redis-compatible KV engine.
 - [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) — table width optimization, `backfill_row`, and `TRUNCATEROW`.
-- [WHYUS.md](WHYUS.md), [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) — benchmark and compatibility evidence.
+- [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) — benchmark and compatibility evidence.
 
 ## Tests
 

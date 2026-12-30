@@ -61,7 +61,7 @@ run it, how to test changes, how the admin app is structured, and what work is s
 
 > Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
 | `policies/dependency_allowlist.json` | Pin list for allowed direct dependencies |
-| Docs | `ADMIN.md` (admin app), `WIDTH_OPTIMIZE.md` (table width optimizer CLI), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `HANDOFF.md` (current state/gaps), `LOADTEST*.md`, `WHYUS.md`, `MYSQL_*.md` |
+| Docs | `ADMIN.md` (admin app), `WIDTH_OPTIMIZE.md` (table width optimizer CLI), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `HANDOFF.md` (current state/gaps), `LOADTEST*.md`, `MYSQL_*.md` |
 
 ## 4. First 10 minutes
 
@@ -360,7 +360,7 @@ mkddb wire server authenticated/TLS-protected for remote clients, and monitor vi
   error codes, default memory/disk measurements.
 - [HANDOFF.md](HANDOFF.md) — historical implementation snapshot and change log from earlier
   development passes (reference only; not required for setup).
-- [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [WHYUS.md](WHYUS.md), [KV_ENGINE.md](KV_ENGINE.md),
+- [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [KV_ENGINE.md](KV_ENGINE.md),
   [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) —
   performance, comparisons, KV, and compatibility evidence.
 - Historical Change 001 specification (old product name `fixdb`) — external artifact not included
