@@ -792,6 +792,15 @@ func (db *DB) setServerVarSQL(scope, name, val string) error {
 		}
 		db.sessionVars[name] = norm
 	case "character_set_client", "character_set_connection", "character_set_results", "character_set_server", "character_set_database":
+		if strings.EqualFold(val, "NULL") {
+			// MySQL allows SET <charset var> = NULL to disable conversion
+			// (used by connectors such as MySQL Connector/J on connect).
+			if db.sessionVars == nil {
+				db.sessionVars = map[string]string{}
+			}
+			db.sessionVars[name] = "NULL"
+			return nil
+		}
 		cs, err := normalizeCharset(val)
 		if err != nil {
 			return err

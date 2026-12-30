@@ -41,6 +41,12 @@ go build -o mkadmin ./cmd/mkadmin
 
 A database is just a directory (here `./data/demo`); delete it to remove the database.
 
+## Examples
+
+See [`examples/`](examples/) for runnable snippets in JavaScript, Python, SQL (mysql CLI),
+Java (JDBC), and C# (ADO.NET) showing how to connect to `mkddb` (or any MySQL-wire /
+SQLite database) using native connectors.
+
 ## Documentation
 
 - [ONBOARDING.md](ONBOARDING.md) — new contributor guide: repository map, first 10 minutes, testing, and common change workflows.
