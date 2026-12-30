@@ -1,0 +1,36 @@
+{
+  "note": "Hashes are pinned from go.sum; allowed_by records the initial constitution act for this playground slice.",
+  "allowed_by": "initial-constitution-2026-12-26",
+  "stdlib_allowed": true,
+  "dependencies": [
+    {
+      "name": "modernc.org/sqlite",
+      "version": "v1.60.1",
+      "hash": "h1:/blz53O951KWFOso4QQvEs/Fq6cDBKLtMVrYNSeJVKw=",
+      "license": "BSD-3-Clause",
+      "purpose": "SQLite WAL ledger storage for worldd (kernel only)",
+      "used_by": [
+        "cmd/worldd",
+        "cmd/worldci"
+      ],
+      "allowed_by": "initial-constitution-2026-12-26"
+    },
+    {
+      "name": "github.com/go-sql-driver/mysql",
+      "version": "v1.11.0",
+      "hash": "h1:0dFnuu2mR7g+8Smo/rL18y1WnTLgVrHttzSahf20Gb4=",
+      "license": "MPL-2.0",
+      "purpose": "MySQL protocol client for wire-protocol integration tests, load testing, benchmark harness, and the mkadmin app",
+      "used_by": [
+        "cmd/mkbench",
+        "cmd/mkload",
+        "cmd/mysqlcompat",
+        "cmd/mkadmin",
+        "internal/mkadmin",
+        "internal/mkddb/mysqlwire (tests)"
+      ],
+      "allowed_by": "initial-constitution-2026-12-26"
+    }
+  ],
+  "mkddb_runtime_nonstdlib": []
+}

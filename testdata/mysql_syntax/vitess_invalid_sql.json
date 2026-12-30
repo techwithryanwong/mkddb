@@ -1,0 +1,327 @@
+[
+  {
+    "id": "I0001",
+    "input": "show profile `all; insert into t values (1); -- `",
+    "expected_error": "unknown profile type at position 50"
+  },
+  {
+    "id": "I0002",
+    "input": "show profile foo",
+    "expected_error": "unknown profile type at position 17"
+  },
+  {
+    "id": "I0003",
+    "input": "show profile foo bar",
+    "expected_error": "unknown profile type at position 21 near 'bar'"
+  },
+  {
+    "id": "I0004",
+    "input": "select @'a//b'",
+    "expected_error": "syntax error at position 9"
+  },
+  {
+    "id": "I0005",
+    "input": "select @\"a b\" from t",
+    "expected_error": "syntax error at position 9"
+  },
+  {
+    "id": "I0006",
+    "input": "prepare stmt1 from ?",
+    "expected_error": "syntax error at position 21 near ':v1'"
+  },
+  {
+    "id": "I0007",
+    "input": "alter vitess_migration cancel context ''",
+    "expected_error": "migration context cannot be empty at position 41"
+  },
+  {
+    "id": "I0008",
+    "input": "explain format = bogus select * from t",
+    "expected_error": "Unknown EXPLAIN format name: 'bogus' at position 23 near 'bogus'"
+  },
+  {
+    "id": "I0009",
+    "input": "explain format = 'bogus' select * from t",
+    "expected_error": "Unknown EXPLAIN format name: 'bogus' at position 25 near 'bogus'"
+  },
+  {
+    "id": "I0010",
+    "input": "alter vitess_migration cleanup context ''",
+    "expected_error": "migration context cannot be empty at position 42"
+  },
+  {
+    "id": "I0011",
+    "input": "alter vitess_migration launch context ''",
+    "expected_error": "migration context cannot be empty at position 41"
+  },
+  {
+    "id": "I0012",
+    "input": "alter vitess_migration complete context ''",
+    "expected_error": "migration context cannot be empty at position 43"
+  },
+  {
+    "id": "I0013",
+    "input": "alter vitess_migration postpone complete context ''",
+    "expected_error": "migration context cannot be empty at position 52"
+  },
+  {
+    "id": "I0014",
+    "input": "alter vitess_migration force_cutover context ''",
+    "expected_error": "migration context cannot be empty at position 48"
+  },
+  {
+    "id": "I0015",
+    "input": "alter vitess_migration throttle context ''",
+    "expected_error": "migration context cannot be empty at position 43"
+  },
+  {
+    "id": "I0016",
+    "input": "alter vitess_migration throttle context '' expire '1h' ratio 0.7",
+    "expected_error": "migration context cannot be empty at position 65 near '0.7'"
+  },
+  {
+    "id": "I0017",
+    "input": "alter vitess_migration unthrottle context ''",
+    "expected_error": "migration context cannot be empty at position 45"
+  },
+  {
+    "id": "I0018",
+    "input": "select : from t",
+    "expected_error": "syntax error at position 9 near ':'"
+  },
+  {
+    "id": "I0019",
+    "input": "execute stmt using 1;",
+    "expected_error": "syntax error at position 21 near '1'"
+  },
+  {
+    "id": "I0020",
+    "input": "PREPARE stmt FROM a;",
+    "expected_error": "syntax error at position 20 near 'a'"
+  },
+  {
+    "id": "I0021",
+    "input": "PREPARE stmt FROM @@a;",
+    "expected_error": "syntax error at position 22 near 'a'"
+  },
+  {
+    "id": "I0022",
+    "input": "select x'78 from t",
+    "expected_error": "syntax error at position 12 near '78'"
+  },
+  {
+    "id": "I0023",
+    "input": "select x'777' from t",
+    "expected_error": "syntax error at position 14 near '777'"
+  },
+  {
+    "id": "I0024",
+    "input": "select * from t where :1f = 2",
+    "expected_error": "syntax error at position 26 near 'f'"
+  },
+  {
+    "id": "I0025",
+    "input": "select * from t where :. = 2",
+    "expected_error": "syntax error at position 24 near ':'"
+  },
+  {
+    "id": "I0026",
+    "input": "select * from t where ::1 = 2",
+    "expected_error": "syntax error at position 25 near '::'"
+  },
+  {
+    "id": "I0027",
+    "input": "select * from t where ::. = 2",
+    "expected_error": "syntax error at position 25 near '::'"
+  },
+  {
+    "id": "I0028",
+    "input": "update a set c = values(1)",
+    "expected_error": "syntax error at position 26 near '1'"
+  },
+  {
+    "id": "I0029",
+    "input": "select(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(F(",
+    "expected_error": "syntax error at position 406"
+  },
+  {
+    "id": "I0030",
+    "input": "insert into a select * from b join c on duplicate key update d=e",
+    "expected_error": "syntax error at position 54 near 'key'"
+  },
+  {
+    "id": "I0031",
+    "input": "select * from a left join b",
+    "expected_error": "syntax error at position 28"
+  },
+  {
+    "id": "I0032",
+    "input": "select * from a natural join b on c = d",
+    "expected_error": "syntax error at position 34 near 'on'"
+  },
+  {
+    "id": "I0033",
+    "input": "select * from a natural join b using (c)",
+    "expected_error": "syntax error at position 37 near 'using'"
+  },
+  {
+    "id": "I0034",
+    "input": "select next id from a",
+    "expected_error": "expecting value after next at position 15 near 'id'"
+  },
+  {
+    "id": "I0035",
+    "input": "select count(1) from user where x_id = 'abc' group by n_id having json_arrayagg(x, y) = '[]'",
+    "expected_error": "syntax error at position 83"
+  },
+  {
+    "id": "I0036",
+    "input": "select count(1) from user where x_id = 'abc' group by n_id having json_objectagg(x, y, z) = '[]'",
+    "expected_error": "syntax error at position 87"
+  },
+  {
+    "id": "I0037",
+    "input": "select next 1+1 values from a",
+    "expected_error": "syntax error at position 15"
+  },
+  {
+    "id": "I0038",
+    "input": "insert into a values (select * from b)",
+    "expected_error": "syntax error at position 29 near 'select'"
+  },
+  {
+    "id": "I0039",
+    "input": "select database",
+    "expected_error": "syntax error at position 16"
+  },
+  {
+    "id": "I0040",
+    "input": "select mod from t",
+    "expected_error": "syntax error at position 16 near 'from'"
+  },
+  {
+    "id": "I0041",
+    "input": "select 1 from t where div 5",
+    "expected_error": "syntax error at position 26 near 'div'"
+  },
+  {
+    "id": "I0042",
+    "input": "select 1 from t where binary",
+    "expected_error": "syntax error at position 29"
+  },
+  {
+    "id": "I0043",
+    "input": "select match(a1, a2) against ('foo' in boolean mode with query expansion) from t",
+    "expected_error": "syntax error at position 57 near 'with'"
+  },
+  {
+    "id": "I0044",
+    "input": "select /* reserved keyword as unqualified column */ * from t where key = 'test'",
+    "expected_error": "syntax error at position 71 near 'key'"
+  },
+  {
+    "id": "I0045",
+    "input": "select /* vitess-reserved keyword as unqualified column */ * from t where escape = 'test'",
+    "expected_error": "syntax error at position 81 near 'escape'"
+  },
+  {
+    "id": "I0046",
+    "input": "select /* straight_join using */ 1 from t1 straight_join t2 using (a)",
+    "expected_error": "syntax error at position 66 near 'using'"
+  },
+  {
+    "id": "I0047",
+    "input": "select 'aa",
+    "expected_error": "syntax error at position 11 near 'aa'"
+  },
+  {
+    "id": "I0048",
+    "input": "select 'aa\\",
+    "expected_error": "syntax error at position 12 near 'aa'"
+  },
+  {
+    "id": "I0049",
+    "input": "select /* aa",
+    "expected_error": "syntax error at position 13 near '/* aa'"
+  },
+  {
+    "id": "I0050",
+    "input": "create table 2t.3t2 (c1 bigint not null, c2 text, primary key(c1))",
+    "expected_error": "syntax error at position 18 near '.3'"
+  },
+  {
+    "id": "I0051",
+    "input": "ALTER TABLE t ADD PARTITION (PARTITION p10 VALUES LESS THAN (10)), ADD PARTITION (PARTITION p20 VALUES LESS THAN (20))",
+    "expected_error": "syntax error at position 67"
+  },
+  {
+    "id": "I0052",
+    "input": "ALTER TABLE t DROP PARTITION p1, DROP PARTITION p2",
+    "expected_error": "syntax error at position 38 near 'DROP'"
+  },
+  {
+    "id": "I0053",
+    "input": "ALTER TABLE t DROP PARTITION p1, ADD COLUMN c INT",
+    "expected_error": "syntax error at position 37 near 'ADD'"
+  },
+  {
+    "id": "I0054",
+    "input": "ALTER TABLE t ADD COLUMN c INT, DROP PARTITION p1",
+    "expected_error": "syntax error at position 47 near 'PARTITION'"
+  },
+  {
+    "id": "I0055",
+    "input": "execute stmt1 using a, @b",
+    "expected_error": "syntax error at position 22 near 'a'"
+  },
+  {
+    "id": "I0056",
+    "input": "create index @a on b (col1)",
+    "expected_error": "syntax error at position 16 near 'a'"
+  },
+  {
+    "id": "I0057",
+    "input": "create database test_db default collate @a",
+    "expected_error": "syntax error at position 43 near 'a'"
+  },
+  {
+    "id": "I0058",
+    "input": "create database test_db default charset @a",
+    "expected_error": "syntax error at position 43 near 'a'"
+  },
+  {
+    "id": "I0059",
+    "input": "create database test_db default encryption @a",
+    "expected_error": "syntax error at position 46 near 'a'"
+  },
+  {
+    "id": "I0060",
+    "input": "select * from t1 where a1 in row('a')",
+    "expected_error": "syntax error at position 33 near 'row'"
+  },
+  {
+    "id": "I0061",
+    "input": "insert into t1 (a1) values row('a'), ('b')",
+    "expected_error": "syntax error at position 39"
+  },
+  {
+    "id": "I0062",
+    "input": "select a, * from t",
+    "expected_error": "syntax error at position 12"
+  },
+  {
+    "id": "I0063",
+    "input": "select *, * from t",
+    "expected_error": "syntax error at position 12"
+  },
+  {
+    "id": "I0064",
+    "input": "flush relay logs for channel channel_1",
+    "expected_error": "syntax error at position 39 near 'channel_1'"
+  },
+  {
+    "id": "I0065",
+    "input": "flush relay logs for channel `channel_1`",
+    "expected_error": "syntax error at position 41 near 'channel_1'"
+  }
+]

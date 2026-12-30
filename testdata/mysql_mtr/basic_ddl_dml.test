@@ -1,0 +1,21 @@
+# Basic DDL/DML/query coverage in MySQL Test Framework style.
+--echo # basic DDL/DML
+--disable_warnings
+DROP TABLE IF EXISTS mtr_child, mtr_parent;
+--enable_warnings
+CREATE TABLE mtr_parent (id INT PRIMARY KEY, name VARCHAR(16), v INT);
+INSERT INTO mtr_parent VALUES (1, 'one', 10), (2, 'two', 20), (3, 'three', 30);
+--sorted_result
+SELECT id, name, v FROM mtr_parent WHERE v >= 10;
+UPDATE mtr_parent SET v = v + 1 WHERE id = 2;
+SELECT v FROM mtr_parent WHERE id = 2;
+DELETE FROM mtr_parent WHERE id = 3;
+SELECT COUNT(*) AS n, SUM(v) AS s FROM mtr_parent;
+CREATE TABLE mtr_child (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES mtr_parent(id));
+INSERT INTO mtr_child VALUES (1, 1);
+--error 1452
+INSERT INTO mtr_child VALUES (2, 999);
+--error 1062
+INSERT INTO mtr_parent VALUES (1, 'dup', 0);
+--sorted_result
+SELECT p.id, c.id AS cid FROM mtr_parent p JOIN mtr_child c ON c.pid = p.id;

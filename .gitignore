@@ -1,0 +1,30 @@
+.world/
+artifacts/
+dist/
+*.test
+!testdata/mysql_mtr/*.test
+.DS_Store
+
+# Local build outputs
+/mkadmin
+/mkddb
+/mkddb-udf
+/mkload
+/mysqlcompat
+/realecomscale
+/writebench
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local agent/tooling state
+.commandcode/
+
+# Raw benchmark/test run archives (keep suites, README, and harness scripts)
+/bench/baseline/*
+!/bench/baseline/README.md
+!/bench/baseline/matched_q0490_ab.sh
+!/bench/baseline/priority1_2_scorecard.md
+!/bench/baseline/suites/
+!/bench/baseline/suites/**

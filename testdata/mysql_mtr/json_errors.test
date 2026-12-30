@@ -1,0 +1,13 @@
+# JSON functions and diagnostics.
+CREATE TABLE mtr_json (id INT PRIMARY KEY, j JSON);
+INSERT INTO mtr_json VALUES (1, '{"a":1,"b":[2,3]}');
+SELECT JSON_EXTRACT(j, '$.b[1]') AS x FROM mtr_json WHERE id = 1;
+--error 3141
+SELECT JSON_EXTRACT('not json', '$');
+--error 3143
+SELECT JSON_EXTRACT('{}', '$..bad');
+--error 3140
+INSERT INTO mtr_json VALUES (2, '{bad');
+--error 3141
+SELECT CAST('not json' AS JSON);
+SELECT JSON_VALID('not json') AS valid, JSON_VALID('{"a":1}') AS ok;

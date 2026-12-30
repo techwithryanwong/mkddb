@@ -1,0 +1,22 @@
+{
+  "T0": {
+    "description": "Documentation/static content",
+    "max_evidence_age_seconds": 86400,
+    "required_validators": ["protected_paths", "dependencies", "stacklaw"]
+  },
+  "T1": {
+    "description": "Small reversible code change",
+    "max_evidence_age_seconds": 86400,
+    "required_validators": ["gofmt", "gobuild", "gotest", "dependencies", "stacklaw", "protected_paths", "artifact_hash"]
+  },
+  "T2": {
+    "description": "Normal product change",
+    "max_evidence_age_seconds": 86400,
+    "required_validators": ["gofmt", "govet", "gobuild", "gotest", "acceptance", "dependencies", "stacklaw", "templates", "protected_paths", "artifact_hash", "benchmark"]
+  },
+  "T3": {
+    "description": "High-risk change",
+    "max_evidence_age_seconds": 3600,
+    "required_validators": ["gofmt", "govet", "gobuild", "gotest", "acceptance", "dependencies", "stacklaw", "templates", "protected_paths", "artifact_hash", "benchmark"]
+  }
+}

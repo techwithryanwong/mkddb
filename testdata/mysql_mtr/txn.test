@@ -1,0 +1,11 @@
+# Transaction commit/rollback visibility.
+CREATE TABLE mtr_tx (id INT PRIMARY KEY, v INT);
+BEGIN;
+INSERT INTO mtr_tx VALUES (1, 1);
+SELECT COUNT(*) FROM mtr_tx;
+ROLLBACK;
+SELECT COUNT(*) FROM mtr_tx;
+BEGIN;
+INSERT INTO mtr_tx VALUES (2, 2);
+COMMIT;
+SELECT id, v FROM mtr_tx;

@@ -1,0 +1,26 @@
+{
+  "started_at": "2026-12-27T23:47:58Z",
+  "mysql_addr": "127.0.0.1:33064",
+  "mysql_info": "version=8.4.13 gtid_mode=ON server_id=2",
+  "cases": [
+    {
+      "name": "mysql-replica-of-mkddb",
+      "status": "passed",
+      "detail": "MySQL 8.4 replica of mkddb via host.docker.internal:54627, GTID auto-position, DDL/DML/types verified",
+      "duration_ms": 1390
+    },
+    {
+      "name": "mkddb-replica-of-mysql",
+      "status": "passed",
+      "detail": "mkddb replica of MySQL 127.0.0.1:33064 applied DDL/DML/types via file/pos binlog",
+      "duration_ms": 1063
+    },
+    {
+      "name": "mkddb-network-group-metadata-failover",
+      "status": "passed",
+      "detail": "3-member TCP Group Replication metadata + primary promotion + failover verified (mkddb network transport)",
+      "duration_ms": 1439
+    }
+  ],
+  "passed": true
+}

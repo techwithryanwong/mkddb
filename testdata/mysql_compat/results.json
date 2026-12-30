@@ -1,0 +1,84 @@
+{
+  "corpus": "testdata/mysql_compat/queries.sql",
+  "mkddb_addr": "127.0.0.1:33075",
+  "mysql_addr": "127.0.0.1:33062",
+  "total": 1000,
+  "pass": 1000,
+  "mkddb_errors": 0,
+  "mysql_errors": 0,
+  "mismatches": 0,
+  "categories": {
+    "complex_expressions": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "cte_subquery_join": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "ctes": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "derived_tables": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "distinct_aggregates_having": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "grouped_join_aggregate": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "recursive_misc": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "set_operations": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "subqueries": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "window_functions": {
+      "total": 100,
+      "pass": 100,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    }
+  },
+  "generated_at": "2026-12-27T23:17:44Z",
+  "duration_sec": 3.012626598
+}

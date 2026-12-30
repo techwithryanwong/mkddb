@@ -1,0 +1,5 @@
+# create if not exists note
+Note	1050	Table 'mtr_warn' already exists
+# cast truncation warning
+0
+Warning	1292	Truncated incorrect INTEGER value: 'abc'

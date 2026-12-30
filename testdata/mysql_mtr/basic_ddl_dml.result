@@ -1,0 +1,9 @@
+# basic DDL/DML
+1	one	10
+2	two	20
+3	three	30
+21
+2	31
+ERROR 1452
+ERROR 1062
+1	1

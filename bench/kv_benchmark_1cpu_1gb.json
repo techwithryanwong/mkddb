@@ -1,0 +1,208 @@
+{
+  "environment": {
+    "note": "Docker cgroup-limited 1 vCPU / 1 GiB containers on macOS 14.6.1 host (Intel i7-10700K); benchmark client redis:7-alpine redis-benchmark shares the target network namespace.",
+    "mkddb_kv": "static Linux mkddb in alpine:3.22; --engine redis --listen 0.0.0.0:6379 --kv-key-width 128 --kv-value-width 1024; GOMAXPROCS=1; --cpus=1 --memory=1g --memory-swap=1g",
+    "redis_7": "redis:7-alpine default configuration; --cpus=1 --memory=1g --memory-swap=1g"
+  },
+  "benchmarks": {
+    "single_request": {
+      "command": "redis-benchmark -h 127.0.0.1 -p 6379 -t set,get,incr,lpush,rpush,lpop,rpop,sadd,hset,spop,lrange,mset -n 100000 -c 50 -q",
+      "mkddb_kv": [
+        {
+          "command": "SET",
+          "rps": 30911.9,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "GET",
+          "rps": 32851.51,
+          "p50_ms": 0.815
+        },
+        {
+          "command": "INCR",
+          "rps": 32216.49,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "LPUSH",
+          "rps": 32206.12,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "RPUSH",
+          "rps": 32247.66,
+          "p50_ms": 0.831
+        },
+        {
+          "command": "LPOP",
+          "rps": 31685.68,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "RPOP",
+          "rps": 31695.72,
+          "p50_ms": 0.831
+        },
+        {
+          "command": "SADD",
+          "rps": 31377.47,
+          "p50_ms": 0.855
+        },
+        {
+          "command": "HSET",
+          "rps": 31847.13,
+          "p50_ms": 0.839
+        },
+        {
+          "command": "SPOP",
+          "rps": 30003.0,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "LPUSH (needed to benchmark LRANGE)",
+          "rps": 32594.52,
+          "p50_ms": 0.823
+        },
+        {
+          "command": "LRANGE_100 (first 100 elements)",
+          "rps": 16708.44,
+          "p50_ms": 1.479
+        },
+        {
+          "command": "LRANGE_300 (first 300 elements)",
+          "rps": 10722.71,
+          "p50_ms": 2.383
+        },
+        {
+          "command": "LRANGE_500 (first 500 elements)",
+          "rps": 7312.08,
+          "p50_ms": 3.335
+        },
+        {
+          "command": "LRANGE_600 (first 600 elements)",
+          "rps": 6713.21,
+          "p50_ms": 3.695
+        },
+        {
+          "command": "MSET (10 keys)",
+          "rps": 27578.6,
+          "p50_ms": 0.839
+        }
+      ],
+      "redis_7": [
+        {
+          "command": "SET",
+          "rps": 32743.94,
+          "p50_ms": 1.127
+        },
+        {
+          "command": "GET",
+          "rps": 33101.62,
+          "p50_ms": 1.087
+        },
+        {
+          "command": "INCR",
+          "rps": 33211.56,
+          "p50_ms": 1.095
+        },
+        {
+          "command": "LPUSH",
+          "rps": 32541.49,
+          "p50_ms": 1.159
+        },
+        {
+          "command": "RPUSH",
+          "rps": 32948.93,
+          "p50_ms": 1.119
+        },
+        {
+          "command": "LPOP",
+          "rps": 32573.29,
+          "p50_ms": 1.143
+        },
+        {
+          "command": "RPOP",
+          "rps": 33014.2,
+          "p50_ms": 1.119
+        },
+        {
+          "command": "SADD",
+          "rps": 33167.5,
+          "p50_ms": 1.103
+        },
+        {
+          "command": "HSET",
+          "rps": 30637.26,
+          "p50_ms": 1.119
+        },
+        {
+          "command": "SPOP",
+          "rps": 33145.51,
+          "p50_ms": 1.079
+        },
+        {
+          "command": "LPUSH (needed to benchmark LRANGE)",
+          "rps": 32478.08,
+          "p50_ms": 1.151
+        },
+        {
+          "command": "LRANGE_100 (first 100 elements)",
+          "rps": 18515.09,
+          "p50_ms": 1.431
+        },
+        {
+          "command": "LRANGE_300 (first 300 elements)",
+          "rps": 11326.31,
+          "p50_ms": 2.207
+        },
+        {
+          "command": "LRANGE_500 (first 500 elements)",
+          "rps": 7968.13,
+          "p50_ms": 3.127
+        },
+        {
+          "command": "LRANGE_600 (first 600 elements)",
+          "rps": 7156.66,
+          "p50_ms": 3.487
+        },
+        {
+          "command": "MSET (10 keys)",
+          "rps": 31776.29,
+          "p50_ms": 1.175
+        }
+      ]
+    },
+    "pipelined_P16": {
+      "command": "redis-benchmark -h 127.0.0.1 -p 6379 -t set,get -n 200000 -c 50 -P 16 -q",
+      "mkddb_kv": [
+        {
+          "command": "SET",
+          "rps": 92936.8,
+          "p50_ms": 8.519
+        },
+        {
+          "command": "GET",
+          "rps": 95877.28,
+          "p50_ms": 8.287
+        }
+      ],
+      "redis_7": [
+        {
+          "command": "SET",
+          "rps": 93153.23,
+          "p50_ms": 8.783
+        },
+        {
+          "command": "GET",
+          "rps": 97276.27,
+          "p50_ms": 8.439
+        }
+      ]
+    }
+  },
+  "memory_snapshot_after_runs": {
+    "mkddb_kv": "40.15MiB / 1GiB",
+    "redis_7": "5.47MiB / 1GiB"
+  },
+  "rerun": "v2 final-binary rerun"
+}

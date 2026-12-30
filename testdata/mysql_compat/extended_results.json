@@ -1,0 +1,56 @@
+{
+  "corpus": "testdata/mysql_compat/extended.sql",
+  "mkddb_addr": "127.0.0.1:33075",
+  "mysql_addr": "127.0.0.1:33062",
+  "total": 243,
+  "pass": 243,
+  "mkddb_errors": 0,
+  "mysql_errors": 0,
+  "mismatches": 0,
+  "categories": {
+    "collations": {
+      "total": 30,
+      "pass": 30,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "ddl": {
+      "total": 47,
+      "pass": 47,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "dml": {
+      "total": 53,
+      "pass": 53,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "errors": {
+      "total": 52,
+      "pass": 52,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "transactions": {
+      "total": 31,
+      "pass": 31,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    },
+    "wire": {
+      "total": 30,
+      "pass": 30,
+      "mkddb_errors": 0,
+      "mysql_errors": 0,
+      "mismatches": 0
+    }
+  },
+  "generated_at": "2026-12-27T23:17:35Z",
+  "duration_sec": 9.116594553
+}

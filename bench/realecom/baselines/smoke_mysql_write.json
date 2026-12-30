@@ -1,0 +1,5908 @@
+{
+  "engine": "mysql",
+  "label": "mysql-smoke-write",
+  "workload": "write",
+  "order": "original",
+  "clients": 1,
+  "trials": 1,
+  "cold": false,
+  "disable_query_cache": true,
+  "environment": {
+    "anchor_date": "2026-12-20 00:00:00",
+    "cpu_quota": "",
+    "goarch": "amd64",
+    "gogc": "",
+    "gomaxprocs": "16",
+    "gomemlimit": "",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "memory_limit": "",
+    "seed_prng": "42"
+  },
+  "started_at": "2026-12-28T09:27:53.656422Z",
+  "wall_ms": 1457.457,
+  "throughput_qps": 205.83797669502428,
+  "queries": [
+    {
+      "engine": "mysql",
+      "id": "Q0056",
+      "index": 56,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "customers: insert customer c1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 5002,
+      "durations_ms": [
+        3.348
+      ],
+      "median_ms": 3.348,
+      "min_ms": 3.348,
+      "max_ms": 3.348,
+      "p95_ms": 3.348,
+      "p99_ms": 3.348
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0057",
+      "index": 57,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "customers: insert customer c2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 5003,
+      "durations_ms": [
+        3.328
+      ],
+      "median_ms": 3.328,
+      "min_ms": 3.328,
+      "max_ms": 3.328,
+      "p95_ms": 3.328,
+      "p99_ms": 3.328
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0058",
+      "index": 58,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "customers: insert customer auto id",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 5004,
+      "durations_ms": [
+        2.901
+      ],
+      "median_ms": 2.901,
+      "min_ms": 2.901,
+      "max_ms": 2.901,
+      "p95_ms": 2.901,
+      "p99_ms": 2.901
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0059",
+      "index": 59,
+      "section": 1,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "customers: multi-row insert customers c4/c5",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 5005,
+      "durations_ms": [
+        2.651
+      ],
+      "median_ms": 2.651,
+      "min_ms": 2.651,
+      "max_ms": 2.651,
+      "p95_ms": 2.651,
+      "p99_ms": 2.651
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0060",
+      "index": 60,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "addresses: insert work address customer=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1201,
+      "durations_ms": [
+        3.366
+      ],
+      "median_ms": 3.366,
+      "min_ms": 3.366,
+      "max_ms": 3.366,
+      "p95_ms": 3.366,
+      "p99_ms": 3.366
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0061",
+      "index": 61,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "addresses: insert work address customer=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1202,
+      "durations_ms": [
+        3.822
+      ],
+      "median_ms": 3.822,
+      "min_ms": 3.822,
+      "max_ms": 3.822,
+      "p95_ms": 3.822,
+      "p99_ms": 3.822
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0062",
+      "index": 62,
+      "section": 1,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "addresses: insert work address customer=3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1203,
+      "durations_ms": [
+        3.548
+      ],
+      "median_ms": 3.548,
+      "min_ms": 3.548,
+      "max_ms": 3.548,
+      "p95_ms": 3.548,
+      "p99_ms": 3.548
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0063",
+      "index": 63,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "customers: update profile id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.747
+      ],
+      "median_ms": 4.747,
+      "min_ms": 4.747,
+      "max_ms": 4.747,
+      "p95_ms": 4.747,
+      "p99_ms": 4.747
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0064",
+      "index": 64,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "customers: update profile id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.88
+      ],
+      "median_ms": 4.88,
+      "min_ms": 4.88,
+      "max_ms": 4.88,
+      "p95_ms": 4.88,
+      "p99_ms": 4.88
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0065",
+      "index": 65,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "customers: update profile id=1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.968
+      ],
+      "median_ms": 4.968,
+      "min_ms": 4.968,
+      "max_ms": 4.968,
+      "p95_ms": 4.968,
+      "p99_ms": 4.968
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0066",
+      "index": 66,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "customers: opt-in customer id=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.893
+      ],
+      "median_ms": 4.893,
+      "min_ms": 4.893,
+      "max_ms": 4.893,
+      "p95_ms": 4.893,
+      "p99_ms": 4.893
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0067",
+      "index": 67,
+      "section": 1,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "customers: opt-in US guests batch",
+      "rows_returned": 0,
+      "affected_rows": 33,
+      "durations_ms": [
+        5.948
+      ],
+      "median_ms": 5.948,
+      "min_ms": 5.948,
+      "max_ms": 5.948,
+      "p95_ms": 5.948,
+      "p99_ms": 5.948
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0068",
+      "index": 68,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "addresses: set default address id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.564
+      ],
+      "median_ms": 4.564,
+      "min_ms": 4.564,
+      "max_ms": 4.564,
+      "p95_ms": 4.564,
+      "p99_ms": 4.564
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0069",
+      "index": 69,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "addresses: update phone/city id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.771
+      ],
+      "median_ms": 3.771,
+      "min_ms": 3.771,
+      "max_ms": 3.771,
+      "p95_ms": 3.771,
+      "p99_ms": 3.771
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0070",
+      "index": 70,
+      "section": 1,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "customers: disable customer id=1002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.696
+      ],
+      "median_ms": 5.696,
+      "min_ms": 5.696,
+      "max_ms": 5.696,
+      "p95_ms": 5.696,
+      "p99_ms": 5.696
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0071",
+      "index": 71,
+      "section": 1,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "customers: disable old guest accounts batch",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        4.471
+      ],
+      "median_ms": 4.471,
+      "min_ms": 4.471,
+      "max_ms": 4.471,
+      "p95_ms": 4.471,
+      "p99_ms": 4.471
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0072",
+      "index": 72,
+      "section": 1,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "addresses: delete test work address customer=3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.004
+      ],
+      "median_ms": 3.004,
+      "min_ms": 3.004,
+      "max_ms": 3.004,
+      "p95_ms": 3.004,
+      "p99_ms": 3.004
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0073",
+      "index": 73,
+      "section": 1,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "customers: delete inserted guest c5",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.368
+      ],
+      "median_ms": 4.368,
+      "min_ms": 4.368,
+      "max_ms": 4.368,
+      "p95_ms": 4.368,
+      "p99_ms": 4.368
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0074",
+      "index": 74,
+      "section": 1,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "customers: upsert alice by unique email",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        3.087
+      ],
+      "median_ms": 3.087,
+      "min_ms": 3.087,
+      "max_ms": 3.087,
+      "p95_ms": 3.087,
+      "p99_ms": 3.087
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0075",
+      "index": 75,
+      "section": 1,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "customers: insert ignore duplicate email",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 5008,
+      "durations_ms": [
+        3.142
+      ],
+      "median_ms": 3.142,
+      "min_ms": 3.142,
+      "max_ms": 3.142,
+      "p95_ms": 3.142,
+      "p99_ms": 3.142
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0186",
+      "index": 186,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "categories: insert leaf category accessories one",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 251,
+      "durations_ms": [
+        2.709
+      ],
+      "median_ms": 2.709,
+      "min_ms": 2.709,
+      "max_ms": 2.709,
+      "p95_ms": 2.709,
+      "p99_ms": 2.709
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0187",
+      "index": 187,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "categories: insert leaf category accessories two",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 252,
+      "durations_ms": [
+        3.266
+      ],
+      "median_ms": 3.266,
+      "min_ms": 3.266,
+      "max_ms": 3.266,
+      "p95_ms": 3.266,
+      "p99_ms": 3.266
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0188",
+      "index": 188,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "products: insert product SKU-ECOMTEST-0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1102,
+      "durations_ms": [
+        3.644
+      ],
+      "median_ms": 3.644,
+      "min_ms": 3.644,
+      "max_ms": 3.644,
+      "p95_ms": 3.644,
+      "p99_ms": 3.644
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0189",
+      "index": 189,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "products: insert draft product SKU-ECOMTEST-0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1103,
+      "durations_ms": [
+        3.973
+      ],
+      "median_ms": 3.973,
+      "min_ms": 3.973,
+      "max_ms": 3.973,
+      "p95_ms": 3.973,
+      "p99_ms": 3.973
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0190",
+      "index": 190,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "products: multi-row insert products 3/4",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1104,
+      "durations_ms": [
+        3.908
+      ],
+      "median_ms": 3.908,
+      "min_ms": 3.908,
+      "max_ms": 3.908,
+      "p95_ms": 3.908,
+      "p99_ms": 3.908
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0191",
+      "index": 191,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "variants: insert variant VAR-ECOMTEST-0001 product=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1201,
+      "durations_ms": [
+        4.394
+      ],
+      "median_ms": 4.394,
+      "min_ms": 4.394,
+      "max_ms": 4.394,
+      "p95_ms": 4.394,
+      "p99_ms": 4.394
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0192",
+      "index": 192,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "variants: insert variant VAR-ECOMTEST-0002 product=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1202,
+      "durations_ms": [
+        3.959
+      ],
+      "median_ms": 3.959,
+      "min_ms": 3.959,
+      "max_ms": 3.959,
+      "p95_ms": 3.959,
+      "p99_ms": 3.959
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0193",
+      "index": 193,
+      "section": 2,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "variants: insert variant auto id product=3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1203,
+      "durations_ms": [
+        3.534
+      ],
+      "median_ms": 3.534,
+      "min_ms": 3.534,
+      "max_ms": 3.534,
+      "p95_ms": 3.534,
+      "p99_ms": 3.534
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0194",
+      "index": 194,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "variants: multi-row insert variants 4/5",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1204,
+      "durations_ms": [
+        3.078
+      ],
+      "median_ms": 3.078,
+      "min_ms": 3.078,
+      "max_ms": 3.078,
+      "p95_ms": 3.078,
+      "p99_ms": 3.078
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0195",
+      "index": 195,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "variants: insert-select variants from products 1/2",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1206,
+      "durations_ms": [
+        3.303
+      ],
+      "median_ms": 3.303,
+      "min_ms": 3.303,
+      "max_ms": 3.303,
+      "p95_ms": 3.303,
+      "p99_ms": 3.303
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0196",
+      "index": 196,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "products: upsert by sku SKU-000001",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        2.576
+      ],
+      "median_ms": 2.576,
+      "min_ms": 2.576,
+      "max_ms": 2.576,
+      "p95_ms": 2.576,
+      "p99_ms": 2.576
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0197",
+      "index": 197,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "variants: upsert by sku VAR-000001",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        2.745
+      ],
+      "median_ms": 2.745,
+      "min_ms": 2.745,
+      "max_ms": 2.745,
+      "p95_ms": 2.745,
+      "p99_ms": 2.745
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0198",
+      "index": 198,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "categories: insert ignore duplicate slug",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 253,
+      "durations_ms": [
+        3.145
+      ],
+      "median_ms": 3.145,
+      "min_ms": 3.145,
+      "max_ms": 3.145,
+      "p95_ms": 3.145,
+      "p99_ms": 3.145
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0199",
+      "index": 199,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "products: update price id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.77
+      ],
+      "median_ms": 3.77,
+      "min_ms": 3.77,
+      "max_ms": 3.77,
+      "p95_ms": 3.77,
+      "p99_ms": 3.77
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0200",
+      "index": 200,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "products: update price id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.154
+      ],
+      "median_ms": 3.154,
+      "min_ms": 3.154,
+      "max_ms": 3.154,
+      "p95_ms": 3.154,
+      "p99_ms": 3.154
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0201",
+      "index": 201,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: raise prices 5% in category 3",
+      "rows_returned": 0,
+      "affected_rows": 87,
+      "durations_ms": [
+        10.096
+      ],
+      "median_ms": 10.096,
+      "min_ms": 10.096,
+      "max_ms": 10.096,
+      "p95_ms": 10.096,
+      "p99_ms": 10.096
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0202",
+      "index": 202,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "products: feature product id=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.156
+      ],
+      "median_ms": 4.156,
+      "min_ms": 4.156,
+      "max_ms": 4.156,
+      "p95_ms": 4.156,
+      "p99_ms": 4.156
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0203",
+      "index": 203,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: unfeature archived batch",
+      "rows_returned": 0,
+      "affected_rows": 6,
+      "durations_ms": [
+        3.955
+      ],
+      "median_ms": 3.955,
+      "min_ms": 3.955,
+      "max_ms": 3.955,
+      "p95_ms": 3.955,
+      "p99_ms": 3.955
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0204",
+      "index": 204,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "products: soft delete draft SKU-ECOMTEST-0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.304
+      ],
+      "median_ms": 3.304,
+      "min_ms": 3.304,
+      "max_ms": 3.304,
+      "p95_ms": 3.304,
+      "p99_ms": 3.304
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0205",
+      "index": 205,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: archive old drafts batch",
+      "rows_returned": 0,
+      "affected_rows": 25,
+      "durations_ms": [
+        10.147
+      ],
+      "median_ms": 10.147,
+      "min_ms": 10.147,
+      "max_ms": 10.147,
+      "p95_ms": 10.147,
+      "p99_ms": 10.147
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0206",
+      "index": 206,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "products: update brand/weight id=100",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.529
+      ],
+      "median_ms": 5.529,
+      "min_ms": 5.529,
+      "max_ms": 5.529,
+      "p95_ms": 5.529,
+      "p99_ms": 5.529
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0207",
+      "index": 207,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "variants: update price id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.51
+      ],
+      "median_ms": 4.51,
+      "min_ms": 4.51,
+      "max_ms": 4.51,
+      "p95_ms": 4.51,
+      "p99_ms": 4.51
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0208",
+      "index": 208,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "variants: increment prices for product 1",
+      "rows_returned": 0,
+      "affected_rows": 6,
+      "durations_ms": [
+        5.109
+      ],
+      "median_ms": 5.109,
+      "min_ms": 5.109,
+      "max_ms": 5.109,
+      "p95_ms": 5.109,
+      "p99_ms": 5.109
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0209",
+      "index": 209,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "variants: deactivate variant id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        7.281
+      ],
+      "median_ms": 7.281,
+      "min_ms": 7.281,
+      "max_ms": 7.281,
+      "p95_ms": 7.281,
+      "p99_ms": 7.281
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0210",
+      "index": 210,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "variants: update barcode/weight id=100",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        32.646
+      ],
+      "median_ms": 32.646,
+      "min_ms": 32.646,
+      "max_ms": 32.646,
+      "p95_ms": 32.646,
+      "p99_ms": 32.646
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0211",
+      "index": 211,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "categories: rename test accessories one",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        110.245
+      ],
+      "median_ms": 110.245,
+      "min_ms": 110.245,
+      "max_ms": 110.245,
+      "p95_ms": 110.245,
+      "p99_ms": 110.245
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0212",
+      "index": 212,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "categories: deactivate test accessories two",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        6.45
+      ],
+      "median_ms": 6.45,
+      "min_ms": 6.45,
+      "max_ms": 6.45,
+      "p95_ms": 6.45,
+      "p99_ms": 6.45
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0213",
+      "index": 213,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "categories: bump sort order under parent 1",
+      "rows_returned": 0,
+      "affected_rows": 21,
+      "durations_ms": [
+        4.922
+      ],
+      "median_ms": 4.922,
+      "min_ms": 4.922,
+      "max_ms": 4.922,
+      "p95_ms": 4.922,
+      "p99_ms": 4.922
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0214",
+      "index": 214,
+      "section": 2,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "products: multi-table update with category parent=1",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.514
+      ],
+      "median_ms": 2.514,
+      "min_ms": 2.514,
+      "max_ms": 2.514,
+      "p95_ms": 2.514,
+      "p99_ms": 2.514
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0215",
+      "index": 215,
+      "section": 2,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "variants: multi-table update price from product 1",
+      "rows_returned": 0,
+      "affected_rows": 6,
+      "durations_ms": [
+        9.978
+      ],
+      "median_ms": 9.978,
+      "min_ms": 9.978,
+      "max_ms": 9.978,
+      "p95_ms": 9.978,
+      "p99_ms": 9.978
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0216",
+      "index": 216,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "categories: delete test accessories two",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        14.674
+      ],
+      "median_ms": 14.674,
+      "min_ms": 14.674,
+      "max_ms": 14.674,
+      "p95_ms": 14.674,
+      "p99_ms": 14.674
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0217",
+      "index": 217,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "variants: delete test variant VAR-ECOMTEST-0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.092
+      ],
+      "median_ms": 5.092,
+      "min_ms": 5.092,
+      "max_ms": 5.092,
+      "p95_ms": 5.092,
+      "p99_ms": 5.092
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0218",
+      "index": 218,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: delete archived SKU-ECOMTEST-0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.279
+      ],
+      "median_ms": 5.279,
+      "min_ms": 5.279,
+      "max_ms": 5.279,
+      "p95_ms": 5.279,
+      "p99_ms": 5.279
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0219",
+      "index": 219,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "variants: case price adjustment for product 42",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        4.865
+      ],
+      "median_ms": 4.865,
+      "min_ms": 4.865,
+      "max_ms": 4.865,
+      "p95_ms": 4.865,
+      "p99_ms": 4.865
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0220",
+      "index": 220,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: refresh rating/count for products 1/3",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        4.547
+      ],
+      "median_ms": 4.547,
+      "min_ms": 4.547,
+      "max_ms": 4.547,
+      "p95_ms": 4.547,
+      "p99_ms": 4.547
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0221",
+      "index": 221,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "categories: replace test root category slug",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 255,
+      "durations_ms": [
+        6.712
+      ],
+      "median_ms": 6.712,
+      "min_ms": 6.712,
+      "max_ms": 6.712,
+      "p95_ms": 6.712,
+      "p99_ms": 6.712
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0222",
+      "index": 222,
+      "section": 2,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "products: insert ignore duplicate sku",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        3.033
+      ],
+      "median_ms": 3.033,
+      "min_ms": 3.033,
+      "max_ms": 3.033,
+      "p95_ms": 3.033,
+      "p99_ms": 3.033
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0223",
+      "index": 223,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "variants: normalize barcodes for product 3",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        5.313
+      ],
+      "median_ms": 5.313,
+      "min_ms": 5.313,
+      "max_ms": 5.313,
+      "p95_ms": 5.313,
+      "p99_ms": 5.313
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0224",
+      "index": 224,
+      "section": 2,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "categories: delete test accessories one",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.073
+      ],
+      "median_ms": 5.073,
+      "min_ms": 5.073,
+      "max_ms": 5.073,
+      "p95_ms": 5.073,
+      "p99_ms": 5.073
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0225",
+      "index": 225,
+      "section": 2,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "products: update costs 60% of price in category 1",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        5.693
+      ],
+      "median_ms": 5.693,
+      "min_ms": 5.693,
+      "max_ms": 5.693,
+      "p95_ms": 5.693,
+      "p99_ms": 5.693
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0316",
+      "index": 316,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "warehouses: insert warehouse WH-ECOMTEST-1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 13,
+      "durations_ms": [
+        12.984
+      ],
+      "median_ms": 12.984,
+      "min_ms": 12.984,
+      "max_ms": 12.984,
+      "p95_ms": 12.984,
+      "p99_ms": 12.984
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0317",
+      "index": 317,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "warehouses: insert warehouse WH-ECOMTEST-2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 14,
+      "durations_ms": [
+        5.32
+      ],
+      "median_ms": 5.32,
+      "min_ms": 5.32,
+      "max_ms": 5.32,
+      "p95_ms": 5.32,
+      "p99_ms": 5.32
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0318",
+      "index": 318,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "inventory: insert variant=1 warehouse=12",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.341
+      ],
+      "median_ms": 4.341,
+      "min_ms": 4.341,
+      "max_ms": 4.341,
+      "p95_ms": 4.341,
+      "p99_ms": 4.341
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0319",
+      "index": 319,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "inventory: insert variant=2 warehouse=11",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.888
+      ],
+      "median_ms": 4.888,
+      "min_ms": 4.888,
+      "max_ms": 4.888,
+      "p95_ms": 4.888,
+      "p99_ms": 4.888
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0320",
+      "index": 320,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "inventory: insert variant=3 warehouse=10",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.254
+      ],
+      "median_ms": 4.254,
+      "min_ms": 4.254,
+      "max_ms": 4.254,
+      "p95_ms": 4.254,
+      "p99_ms": 4.254
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0321",
+      "index": 321,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "inventory: multi-row insert variants 4/5 warehouse=12",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        4.984
+      ],
+      "median_ms": 4.984,
+      "min_ms": 4.984,
+      "max_ms": 4.984,
+      "p95_ms": 4.984,
+      "p99_ms": 4.984
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0322",
+      "index": 322,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "inventory: upsert variant=1 warehouse=1 add 10",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.959
+      ],
+      "median_ms": 3.959,
+      "min_ms": 3.959,
+      "max_ms": 3.959,
+      "p95_ms": 3.959,
+      "p99_ms": 3.959
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0323",
+      "index": 323,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "inventory: insert ignore existing pair (1,1)",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.316
+      ],
+      "median_ms": 1.316,
+      "min_ms": 1.316,
+      "max_ms": 1.316,
+      "p95_ms": 1.316,
+      "p99_ms": 1.316
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0324",
+      "index": 324,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "inventory: insert-select variants 6/7 warehouse=9",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        4.256
+      ],
+      "median_ms": 4.256,
+      "min_ms": 4.256,
+      "max_ms": 4.256,
+      "p95_ms": 4.256,
+      "p99_ms": 4.256
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0325",
+      "index": 325,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "movements: insert restock movement",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 501,
+      "durations_ms": [
+        2.953
+      ],
+      "median_ms": 2.953,
+      "min_ms": 2.953,
+      "max_ms": 2.953,
+      "p95_ms": 2.953,
+      "p99_ms": 2.953
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0326",
+      "index": 326,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "movements: insert sale movement",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 502,
+      "durations_ms": [
+        3.104
+      ],
+      "median_ms": 3.104,
+      "min_ms": 3.104,
+      "max_ms": 3.104,
+      "p95_ms": 3.104,
+      "p99_ms": 3.104
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0327",
+      "index": 327,
+      "section": 3,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "movements: insert movement auto id sale order=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 503,
+      "durations_ms": [
+        2.709
+      ],
+      "median_ms": 2.709,
+      "min_ms": 2.709,
+      "max_ms": 2.709,
+      "p95_ms": 2.709,
+      "p99_ms": 2.709
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0328",
+      "index": 328,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "movements: multi-row insert adjustment and damage",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 504,
+      "durations_ms": [
+        2.936
+      ],
+      "median_ms": 2.936,
+      "min_ms": 2.936,
+      "max_ms": 2.936,
+      "p95_ms": 2.936,
+      "p99_ms": 2.936
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0329",
+      "index": 329,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "movements: insert-select for variants 8/9",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 506,
+      "durations_ms": [
+        3.788
+      ],
+      "median_ms": 3.788,
+      "min_ms": 3.788,
+      "max_ms": 3.788,
+      "p95_ms": 3.788,
+      "p99_ms": 3.788
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0330",
+      "index": 330,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: update quantity/reserved pair (1,1)",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.699
+      ],
+      "median_ms": 4.699,
+      "min_ms": 4.699,
+      "max_ms": 4.699,
+      "p95_ms": 4.699,
+      "p99_ms": 4.699
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0331",
+      "index": 331,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: reset reserved for pair (42,1)",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.176
+      ],
+      "median_ms": 3.176,
+      "min_ms": 3.176,
+      "max_ms": 3.176,
+      "p95_ms": 3.176,
+      "p99_ms": 3.176
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0332",
+      "index": 332,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: raise reorder point warehouse=2 batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        6.47
+      ],
+      "median_ms": 6.47,
+      "min_ms": 6.47,
+      "max_ms": 6.47,
+      "p95_ms": 6.47,
+      "p99_ms": 6.47
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0333",
+      "index": 333,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: enable backorder low stock warehouse=1",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        7.778
+      ],
+      "median_ms": 7.778,
+      "min_ms": 7.778,
+      "max_ms": 7.778,
+      "p95_ms": 7.778,
+      "p99_ms": 7.778
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0334",
+      "index": 334,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: clear restock pair (2,1)",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.997
+      ],
+      "median_ms": 2.997,
+      "min_ms": 2.997,
+      "max_ms": 2.997,
+      "p95_ms": 2.997,
+      "p99_ms": 2.997
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0335",
+      "index": 335,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: add 50 units low stock warehouse=3",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        11.3
+      ],
+      "median_ms": 11.3,
+      "min_ms": 11.3,
+      "max_ms": 11.3,
+      "p95_ms": 11.3,
+      "p99_ms": 11.3
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0336",
+      "index": 336,
+      "section": 3,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "inventory: multi-table update with warehouse WH-USE",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        3.121
+      ],
+      "median_ms": 3.121,
+      "min_ms": 3.121,
+      "max_ms": 3.121,
+      "p95_ms": 3.121,
+      "p99_ms": 3.121
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0337",
+      "index": 337,
+      "section": 3,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "inventory: multi-table update reorder for product 1 warehouse 1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        5.056
+      ],
+      "median_ms": 5.056,
+      "min_ms": 5.056,
+      "max_ms": 5.056,
+      "p95_ms": 5.056,
+      "p99_ms": 5.056
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0338",
+      "index": 338,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "movements: update restock note",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        7.745
+      ],
+      "median_ms": 7.745,
+      "min_ms": 7.745,
+      "max_ms": 7.745,
+      "p95_ms": 7.745,
+      "p99_ms": 7.745
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0339",
+      "index": 339,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "movements: mark old adjustments reconciled",
+      "rows_returned": 0,
+      "affected_rows": 56,
+      "durations_ms": [
+        8.638
+      ],
+      "median_ms": 8.638,
+      "min_ms": 8.638,
+      "max_ms": 8.638,
+      "p95_ms": 8.638,
+      "p99_ms": 8.638
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0340",
+      "index": 340,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: delete pair (4,12)",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        11.897
+      ],
+      "median_ms": 11.897,
+      "min_ms": 11.897,
+      "max_ms": 11.897,
+      "p95_ms": 11.897,
+      "p99_ms": 11.897
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0341",
+      "index": 341,
+      "section": 3,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "inventory: delete warehouse=9 rows",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.966
+      ],
+      "median_ms": 3.966,
+      "min_ms": 3.966,
+      "max_ms": 3.966,
+      "p95_ms": 3.966,
+      "p99_ms": 3.966
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0342",
+      "index": 342,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "movements: purge before Jun 2024",
+      "rows_returned": 0,
+      "affected_rows": 72,
+      "durations_ms": [
+        5.289
+      ],
+      "median_ms": 5.289,
+      "min_ms": 5.289,
+      "max_ms": 5.289,
+      "p95_ms": 5.289,
+      "p99_ms": 5.289
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0343",
+      "index": 343,
+      "section": 3,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "movements: delete test adjustment/damage rows",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        5.572
+      ],
+      "median_ms": 5.572,
+      "min_ms": 5.572,
+      "max_ms": 5.572,
+      "p95_ms": 5.572,
+      "p99_ms": 5.572
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0344",
+      "index": 344,
+      "section": 3,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "warehouses: rename warehouse WH-ECOMTEST-1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.746
+      ],
+      "median_ms": 4.746,
+      "min_ms": 4.746,
+      "max_ms": 4.746,
+      "p95_ms": 4.746,
+      "p99_ms": 4.746
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0345",
+      "index": 345,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "warehouses: deactivate US test warehouses",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.68
+      ],
+      "median_ms": 2.68,
+      "min_ms": 2.68,
+      "max_ms": 2.68,
+      "p95_ms": 2.68,
+      "p99_ms": 2.68
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0346",
+      "index": 346,
+      "section": 3,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "warehouses: update city id=12",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.631
+      ],
+      "median_ms": 2.631,
+      "min_ms": 2.631,
+      "max_ms": 2.631,
+      "p95_ms": 2.631,
+      "p99_ms": 2.631
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0347",
+      "index": 347,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "warehouses: delete warehouse WH-ECOMTEST-2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.128
+      ],
+      "median_ms": 4.128,
+      "min_ms": 4.128,
+      "max_ms": 4.128,
+      "p95_ms": 4.128,
+      "p99_ms": 4.128
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0348",
+      "index": 348,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "movements: mark purchase order 1 restocked",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.432
+      ],
+      "median_ms": 3.432,
+      "min_ms": 3.432,
+      "max_ms": 3.432,
+      "p95_ms": 3.432,
+      "p99_ms": 3.432
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0349",
+      "index": 349,
+      "section": 3,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "inventory: case restock variant=5",
+      "rows_returned": 0,
+      "affected_rows": 5,
+      "durations_ms": [
+        4.428
+      ],
+      "median_ms": 4.428,
+      "min_ms": 4.428,
+      "max_ms": 4.428,
+      "p95_ms": 4.428,
+      "p99_ms": 4.428
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0350",
+      "index": 350,
+      "section": 3,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "warehouses: upsert duplicate code WH-USE",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        3.661
+      ],
+      "median_ms": 3.661,
+      "min_ms": 3.661,
+      "max_ms": 3.661,
+      "p95_ms": 3.661,
+      "p99_ms": 3.661
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0426",
+      "index": 426,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "carts: insert cart customer=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1102,
+      "durations_ms": [
+        4.733
+      ],
+      "median_ms": 4.733,
+      "min_ms": 4.733,
+      "max_ms": 4.733,
+      "p95_ms": 4.733,
+      "p99_ms": 4.733
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0427",
+      "index": 427,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "carts: insert abandoned cart customer=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1103,
+      "durations_ms": [
+        3.672
+      ],
+      "median_ms": 3.672,
+      "min_ms": 3.672,
+      "max_ms": 3.672,
+      "p95_ms": 3.672,
+      "p99_ms": 3.672
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0428",
+      "index": 428,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "carts: insert guest cart auto id",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1104,
+      "durations_ms": [
+        3.063
+      ],
+      "median_ms": 3.063,
+      "min_ms": 3.063,
+      "max_ms": 3.063,
+      "p95_ms": 3.063,
+      "p99_ms": 3.063
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0429",
+      "index": 429,
+      "section": 4,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "carts: upsert existing cart 1 session token",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        3.157
+      ],
+      "median_ms": 3.157,
+      "min_ms": 3.157,
+      "max_ms": 3.157,
+      "p95_ms": 3.157,
+      "p99_ms": 3.157
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0430",
+      "index": 430,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "cart_items: insert line cart=1 variant=5",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1102,
+      "durations_ms": [
+        4.456
+      ],
+      "median_ms": 4.456,
+      "min_ms": 4.456,
+      "max_ms": 4.456,
+      "p95_ms": 4.456,
+      "p99_ms": 4.456
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0431",
+      "index": 431,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "cart_items: insert line cart=2 variant=6",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1103,
+      "durations_ms": [
+        3.605
+      ],
+      "median_ms": 3.605,
+      "min_ms": 3.605,
+      "max_ms": 3.605,
+      "p95_ms": 3.605,
+      "p99_ms": 3.605
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0432",
+      "index": 432,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "cart_items: insert line cart=42 variant=7",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1104,
+      "durations_ms": [
+        3.422
+      ],
+      "median_ms": 3.422,
+      "min_ms": 3.422,
+      "max_ms": 3.422,
+      "p95_ms": 3.422,
+      "p99_ms": 3.422
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0433",
+      "index": 433,
+      "section": 4,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "cart_items: insert line cart=1001 variant=8",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1105,
+      "durations_ms": [
+        2.806
+      ],
+      "median_ms": 2.806,
+      "min_ms": 2.806,
+      "max_ms": 2.806,
+      "p95_ms": 2.806,
+      "p99_ms": 2.806
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0434",
+      "index": 434,
+      "section": 4,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "cart_items: multi-row insert lines cart 3/4",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1106,
+      "durations_ms": [
+        3.088
+      ],
+      "median_ms": 3.088,
+      "min_ms": 3.088,
+      "max_ms": 3.088,
+      "p95_ms": 3.088,
+      "p99_ms": 3.088
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0435",
+      "index": 435,
+      "section": 4,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "cart_items: insert-select variants 11/12 into cart 1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1108,
+      "durations_ms": [
+        3.419
+      ],
+      "median_ms": 3.419,
+      "min_ms": 3.419,
+      "max_ms": 3.419,
+      "p95_ms": 3.419,
+      "p99_ms": 3.419
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0436",
+      "index": 436,
+      "section": 4,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "cart_items: insert ignore duplicate pair and new line",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1111,
+      "durations_ms": [
+        2.722
+      ],
+      "median_ms": 2.722,
+      "min_ms": 2.722,
+      "max_ms": 2.722,
+      "p95_ms": 2.722,
+      "p99_ms": 2.722
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0437",
+      "index": 437,
+      "section": 4,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "cart_items: replace line cart=6 variant=14",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1113,
+      "durations_ms": [
+        2.687
+      ],
+      "median_ms": 2.687,
+      "min_ms": 2.687,
+      "max_ms": 2.687,
+      "p95_ms": 2.687,
+      "p99_ms": 2.687
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0438",
+      "index": 438,
+      "section": 4,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "carts: recompute totals for cart 1 from items",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.75
+      ],
+      "median_ms": 3.75,
+      "min_ms": 3.75,
+      "max_ms": 3.75,
+      "p95_ms": 3.75,
+      "p99_ms": 3.75
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0439",
+      "index": 439,
+      "section": 4,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "carts: apply coupon to cart 42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.099
+      ],
+      "median_ms": 3.099,
+      "min_ms": 3.099,
+      "max_ms": 3.099,
+      "p95_ms": 3.099,
+      "p99_ms": 3.099
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0440",
+      "index": 440,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "carts: expire open carts batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        11.377
+      ],
+      "median_ms": 11.377,
+      "min_ms": 11.377,
+      "max_ms": 11.377,
+      "p95_ms": 11.377,
+      "p99_ms": 11.377
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0441",
+      "index": 441,
+      "section": 4,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "carts: mark cart 2 converted",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.638
+      ],
+      "median_ms": 3.638,
+      "min_ms": 3.638,
+      "max_ms": 3.638,
+      "p95_ms": 3.638,
+      "p99_ms": 3.638
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0442",
+      "index": 442,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "carts: normalize open cart totals batch",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.416
+      ],
+      "median_ms": 1.416,
+      "min_ms": 1.416,
+      "max_ms": 1.416,
+      "p95_ms": 1.416,
+      "p99_ms": 1.416
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0443",
+      "index": 443,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "carts: extend open carts for customer 42",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        0.818
+      ],
+      "median_ms": 0.818,
+      "min_ms": 0.818,
+      "max_ms": 0.818,
+      "p95_ms": 0.818,
+      "p99_ms": 0.818
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0444",
+      "index": 444,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "cart_items: update line cart=1 variant=5 price",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.808
+      ],
+      "median_ms": 3.808,
+      "min_ms": 3.808,
+      "max_ms": 3.808,
+      "p95_ms": 3.808,
+      "p99_ms": 3.808
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0445",
+      "index": 445,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "cart_items: normalize lines in cart 2",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.024
+      ],
+      "median_ms": 3.024,
+      "min_ms": 3.024,
+      "max_ms": 3.024,
+      "p95_ms": 3.024,
+      "p99_ms": 3.024
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0446",
+      "index": 446,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "cart_items: normalize line totals for variant 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.361
+      ],
+      "median_ms": 2.361,
+      "min_ms": 2.361,
+      "max_ms": 2.361,
+      "p95_ms": 2.361,
+      "p99_ms": 2.361
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0447",
+      "index": 447,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "cart_items: delete line cart=1 variant=5",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.847
+      ],
+      "median_ms": 2.847,
+      "min_ms": 2.847,
+      "max_ms": 2.847,
+      "p95_ms": 2.847,
+      "p99_ms": 2.847
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0448",
+      "index": 448,
+      "section": 4,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "cart_items: delete old lines of abandoned carts",
+      "rows_returned": 0,
+      "affected_rows": 64,
+      "durations_ms": [
+        6.64
+      ],
+      "median_ms": 6.64,
+      "min_ms": 6.64,
+      "max_ms": 6.64,
+      "p95_ms": 6.64,
+      "p99_ms": 6.64
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0449",
+      "index": 449,
+      "section": 4,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "carts: delete abandoned carts before 2025",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.808
+      ],
+      "median_ms": 2.808,
+      "min_ms": 2.808,
+      "max_ms": 2.808,
+      "p95_ms": 2.808,
+      "p99_ms": 2.808
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0450",
+      "index": 450,
+      "section": 4,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "cart_items: multi-table touch cart 1 lines",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.679
+      ],
+      "median_ms": 1.679,
+      "min_ms": 1.679,
+      "max_ms": 1.679,
+      "p95_ms": 1.679,
+      "p99_ms": 1.679
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0511",
+      "index": 511,
+      "section": 5,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "coupons: insert percent coupon REALECOM10",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 501,
+      "durations_ms": [
+        3.271
+      ],
+      "median_ms": 3.271,
+      "min_ms": 3.271,
+      "max_ms": 3.271,
+      "p95_ms": 3.271,
+      "p99_ms": 3.271
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0512",
+      "index": 512,
+      "section": 5,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "coupons: insert fixed coupon REALECOM20",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 502,
+      "durations_ms": [
+        2.913
+      ],
+      "median_ms": 2.913,
+      "min_ms": 2.913,
+      "max_ms": 2.913,
+      "p95_ms": 2.913,
+      "p99_ms": 2.913
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0513",
+      "index": 513,
+      "section": 5,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "coupons: multi-row insert REALECOM30/REALECOM40",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 503,
+      "durations_ms": [
+        3.099
+      ],
+      "median_ms": 3.099,
+      "min_ms": 3.099,
+      "max_ms": 3.099,
+      "p95_ms": 3.099,
+      "p99_ms": 3.099
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0514",
+      "index": 514,
+      "section": 5,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "coupons: insert auto id free-shipping coupon",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 505,
+      "durations_ms": [
+        3.458
+      ],
+      "median_ms": 3.458,
+      "min_ms": 3.458,
+      "max_ms": 3.458,
+      "p95_ms": 3.458,
+      "p99_ms": 3.458
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0515",
+      "index": 515,
+      "section": 5,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "coupons: upsert by code WELCOME10",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        3.02
+      ],
+      "median_ms": 3.02,
+      "min_ms": 3.02,
+      "max_ms": 3.02,
+      "p95_ms": 3.02,
+      "p99_ms": 3.02
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0516",
+      "index": 516,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: increment used_count id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.751
+      ],
+      "median_ms": 2.751,
+      "min_ms": 2.751,
+      "max_ms": 2.751,
+      "p95_ms": 2.751,
+      "p99_ms": 2.751
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0517",
+      "index": 517,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: increment used_count by code SAVE20",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.351
+      ],
+      "median_ms": 4.351,
+      "min_ms": 4.351,
+      "max_ms": 4.351,
+      "p95_ms": 4.351,
+      "p99_ms": 4.351
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0518",
+      "index": 518,
+      "section": 5,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "coupons: deactivate expired coupons batch",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.346
+      ],
+      "median_ms": 2.346,
+      "min_ms": 2.346,
+      "max_ms": 2.346,
+      "p95_ms": 2.346,
+      "p99_ms": 2.346
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0519",
+      "index": 519,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: extend and reactivate REALECOM10",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.072
+      ],
+      "median_ms": 3.072,
+      "min_ms": 3.072,
+      "max_ms": 3.072,
+      "p95_ms": 3.072,
+      "p99_ms": 3.072
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0520",
+      "index": 520,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: extend ends_at REALECOM20",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.504
+      ],
+      "median_ms": 4.504,
+      "min_ms": 4.504,
+      "max_ms": 4.504,
+      "p95_ms": 4.504,
+      "p99_ms": 4.504
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0521",
+      "index": 521,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: update fixed discount values id=2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.013
+      ],
+      "median_ms": 3.013,
+      "min_ms": 3.013,
+      "max_ms": 3.013,
+      "p95_ms": 3.013,
+      "p99_ms": 3.013
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0522",
+      "index": 522,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: update caps id=3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.15
+      ],
+      "median_ms": 3.15,
+      "min_ms": 3.15,
+      "max_ms": 3.15,
+      "p95_ms": 3.15,
+      "p99_ms": 3.15
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0523",
+      "index": 523,
+      "section": 5,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "coupons: archive descriptions inactive promos",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        3.475
+      ],
+      "median_ms": 3.475,
+      "min_ms": 3.475,
+      "max_ms": 3.475,
+      "p95_ms": 3.475,
+      "p99_ms": 3.475
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0524",
+      "index": 524,
+      "section": 5,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "coupons: sync used_count from orders ids 1/2",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.057
+      ],
+      "median_ms": 3.057,
+      "min_ms": 3.057,
+      "max_ms": 3.057,
+      "p95_ms": 3.057,
+      "p99_ms": 3.057
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0525",
+      "index": 525,
+      "section": 5,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "coupons: delete test coupon REALECOM40",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        6.077
+      ],
+      "median_ms": 6.077,
+      "min_ms": 6.077,
+      "max_ms": 6.077,
+      "p95_ms": 6.077,
+      "p99_ms": 6.077
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0526",
+      "index": 526,
+      "section": 5,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "coupons: delete expired unused inactive coupons",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.163
+      ],
+      "median_ms": 2.163,
+      "min_ms": 2.163,
+      "max_ms": 2.163,
+      "p95_ms": 2.163,
+      "p99_ms": 2.163
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0527",
+      "index": 527,
+      "section": 5,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "coupons: delete test coupon codes",
+      "rows_returned": 0,
+      "affected_rows": 4,
+      "durations_ms": [
+        3.138
+      ],
+      "median_ms": 3.138,
+      "min_ms": 3.138,
+      "max_ms": 3.138,
+      "p95_ms": 3.138,
+      "p99_ms": 3.138
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0528",
+      "index": 528,
+      "section": 5,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "coupons: insert copy coupon REALECOMCOPY",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 507,
+      "durations_ms": [
+        3.239
+      ],
+      "median_ms": 3.239,
+      "min_ms": 3.239,
+      "max_ms": 3.239,
+      "p95_ms": 3.239,
+      "p99_ms": 3.239
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0529",
+      "index": 529,
+      "section": 5,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "coupons: insert ignore duplicate WELCOME10 plus new",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 508,
+      "durations_ms": [
+        4.157
+      ],
+      "median_ms": 4.157,
+      "min_ms": 4.157,
+      "max_ms": 4.157,
+      "p95_ms": 4.157,
+      "p99_ms": 4.157
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0530",
+      "index": 530,
+      "section": 5,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "coupons: reactivate inactive coupons in window",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.277
+      ],
+      "median_ms": 2.277,
+      "min_ms": 2.277,
+      "max_ms": 2.277,
+      "p95_ms": 2.277,
+      "p99_ms": 2.277
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0646",
+      "index": 646,
+      "section": 6,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "orders: insert order ORD-900001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1102,
+      "durations_ms": [
+        3.148
+      ],
+      "median_ms": 3.148,
+      "min_ms": 3.148,
+      "max_ms": 3.148,
+      "p95_ms": 3.148,
+      "p99_ms": 3.148
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0647",
+      "index": 647,
+      "section": 6,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "orders: insert paid delivered order ORD-900002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1103,
+      "durations_ms": [
+        4.504
+      ],
+      "median_ms": 4.504,
+      "min_ms": 4.504,
+      "max_ms": 4.504,
+      "p95_ms": 4.504,
+      "p99_ms": 4.504
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0648",
+      "index": 648,
+      "section": 6,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "orders: insert processing order ORD-900003",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1104,
+      "durations_ms": [
+        5.983
+      ],
+      "median_ms": 5.983,
+      "min_ms": 5.983,
+      "max_ms": 5.983,
+      "p95_ms": 5.983,
+      "p99_ms": 5.983
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0649",
+      "index": 649,
+      "section": 6,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "orders: insert order auto id customer=1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1105,
+      "durations_ms": [
+        7.266
+      ],
+      "median_ms": 7.266,
+      "min_ms": 7.266,
+      "max_ms": 7.266,
+      "p95_ms": 7.266,
+      "p99_ms": 7.266
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0650",
+      "index": 650,
+      "section": 6,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "orders: multi-row insert orders 900005/900006",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1106,
+      "durations_ms": [
+        3.869
+      ],
+      "median_ms": 3.869,
+      "min_ms": 3.869,
+      "max_ms": 3.869,
+      "p95_ms": 3.869,
+      "p99_ms": 3.869
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0651",
+      "index": 651,
+      "section": 6,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "orders: upsert by order_number ORD-000001",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        2.847
+      ],
+      "median_ms": 2.847,
+      "min_ms": 2.847,
+      "max_ms": 2.847,
+      "p95_ms": 2.847,
+      "p99_ms": 2.847
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0652",
+      "index": 652,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "orders: insert-select new order ORD-900007",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1109,
+      "durations_ms": [
+        3.208
+      ],
+      "median_ms": 3.208,
+      "min_ms": 3.208,
+      "max_ms": 3.208,
+      "p95_ms": 3.208,
+      "p99_ms": 3.208
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0653",
+      "index": 653,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: mark order ORD-900001 paid",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.291
+      ],
+      "median_ms": 3.291,
+      "min_ms": 3.291,
+      "max_ms": 3.291,
+      "p95_ms": 3.291,
+      "p99_ms": 3.291
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0654",
+      "index": 654,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: ship order ORD-000042",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.034
+      ],
+      "median_ms": 4.034,
+      "min_ms": 4.034,
+      "max_ms": 4.034,
+      "p95_ms": 4.034,
+      "p99_ms": 4.034
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0655",
+      "index": 655,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "orders: cancel old pending orders batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        11.877
+      ],
+      "median_ms": 11.877,
+      "min_ms": 11.877,
+      "max_ms": 11.877,
+      "p95_ms": 11.877,
+      "p99_ms": 11.877
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0656",
+      "index": 656,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "orders: mark authorized processing orders paid",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        9.738
+      ],
+      "median_ms": 9.738,
+      "min_ms": 9.738,
+      "max_ms": 9.738,
+      "p95_ms": 9.738,
+      "p99_ms": 9.738
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0657",
+      "index": 657,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "orders: deliver old shipped orders batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        10.377
+      ],
+      "median_ms": 10.377,
+      "min_ms": 10.377,
+      "max_ms": 10.377,
+      "p95_ms": 10.377,
+      "p99_ms": 10.377
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0658",
+      "index": 658,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: update totals ORD-900001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.637
+      ],
+      "median_ms": 3.637,
+      "min_ms": 3.637,
+      "max_ms": 3.637,
+      "p95_ms": 3.637,
+      "p99_ms": 3.637
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0659",
+      "index": 659,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "orders: zero shipping on paid orders batch",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.418
+      ],
+      "median_ms": 1.418,
+      "min_ms": 1.418,
+      "max_ms": 1.418,
+      "p95_ms": 1.418,
+      "p99_ms": 1.418
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0660",
+      "index": 660,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: update addresses for order id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.012
+      ],
+      "median_ms": 3.012,
+      "min_ms": 3.012,
+      "max_ms": 3.012,
+      "p95_ms": 3.012,
+      "p99_ms": 3.012
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0661",
+      "index": 661,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: refund order id=1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.495
+      ],
+      "median_ms": 3.495,
+      "min_ms": 3.495,
+      "max_ms": 3.495,
+      "p95_ms": 3.495,
+      "p99_ms": 3.495
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0662",
+      "index": 662,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "order_items: update quantity line id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.708
+      ],
+      "median_ms": 2.708,
+      "min_ms": 2.708,
+      "max_ms": 2.708,
+      "p95_ms": 2.708,
+      "p99_ms": 2.708
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0663",
+      "index": 663,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "order_items: clear discount/tax line id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.211
+      ],
+      "median_ms": 3.211,
+      "min_ms": 3.211,
+      "max_ms": 3.211,
+      "p95_ms": 3.211,
+      "p99_ms": 3.211
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0664",
+      "index": 664,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "order_items: normalize lines for order 1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        2.958
+      ],
+      "median_ms": 2.958,
+      "min_ms": 2.958,
+      "max_ms": 2.958,
+      "p95_ms": 2.958,
+      "p99_ms": 2.958
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0665",
+      "index": 665,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "order_items: update price for order 1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.529
+      ],
+      "median_ms": 3.529,
+      "min_ms": 3.529,
+      "max_ms": 3.529,
+      "p95_ms": 3.529,
+      "p99_ms": 3.529
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0666",
+      "index": 666,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "orders: recompute subtotal order 1 from items",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        6.175
+      ],
+      "median_ms": 6.175,
+      "min_ms": 6.175,
+      "max_ms": 6.175,
+      "p95_ms": 6.175,
+      "p99_ms": 6.175
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0667",
+      "index": 667,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "orders: sync coupon_code from coupons ids 1/2",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.763
+      ],
+      "median_ms": 3.763,
+      "min_ms": 3.763,
+      "max_ms": 3.763,
+      "p95_ms": 3.763,
+      "p99_ms": 3.763
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0668",
+      "index": 668,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: refund order ORD-900002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.345
+      ],
+      "median_ms": 3.345,
+      "min_ms": 3.345,
+      "max_ms": 3.345,
+      "p95_ms": 3.345,
+      "p99_ms": 3.345
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0669",
+      "index": 669,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "orders: apply 5% discount to pending coupon orders",
+      "rows_returned": 0,
+      "affected_rows": 36,
+      "durations_ms": [
+        3.688
+      ],
+      "median_ms": 3.688,
+      "min_ms": 3.688,
+      "max_ms": 3.688,
+      "p95_ms": 3.688,
+      "p99_ms": 3.688
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0670",
+      "index": 670,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "order_items: delete lines for ORD-900006",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.001
+      ],
+      "median_ms": 2.001,
+      "min_ms": 2.001,
+      "max_ms": 2.001,
+      "p95_ms": 2.001,
+      "p99_ms": 2.001
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0671",
+      "index": 671,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "order_items: delete lines for ORD-900005",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.018
+      ],
+      "median_ms": 2.018,
+      "min_ms": 2.018,
+      "max_ms": 2.018,
+      "p95_ms": 2.018,
+      "p99_ms": 2.018
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0672",
+      "index": 672,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "order_items: multi-table delete for ORD-900007",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.564
+      ],
+      "median_ms": 1.564,
+      "min_ms": 1.564,
+      "max_ms": 1.564,
+      "p95_ms": 1.564,
+      "p99_ms": 1.564
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0673",
+      "index": 673,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "orders: delete test orders ORD-900005/ORD-900006",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.723
+      ],
+      "median_ms": 3.723,
+      "min_ms": 3.723,
+      "max_ms": 3.723,
+      "p95_ms": 3.723,
+      "p99_ms": 3.723
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0674",
+      "index": 674,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "orders: multi-table update with customers",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.011
+      ],
+      "median_ms": 5.011,
+      "min_ms": 5.011,
+      "max_ms": 5.011,
+      "p95_ms": 5.011,
+      "p99_ms": 5.011
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0675",
+      "index": 675,
+      "section": 6,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "order_items: insert-select from cart 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 2001,
+      "durations_ms": [
+        3.105
+      ],
+      "median_ms": 3.105,
+      "min_ms": 3.105,
+      "max_ms": 3.105,
+      "p95_ms": 3.105,
+      "p99_ms": 3.105
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0676",
+      "index": 676,
+      "section": 6,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "order_items: insert ignore duplicate pk and new line",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 2002,
+      "durations_ms": [
+        4.63
+      ],
+      "median_ms": 4.63,
+      "min_ms": 4.63,
+      "max_ms": 4.63,
+      "p95_ms": 4.63,
+      "p99_ms": 4.63
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0677",
+      "index": 677,
+      "section": 6,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "order_items: replace test line for order 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 2004,
+      "durations_ms": [
+        3.144
+      ],
+      "median_ms": 3.144,
+      "min_ms": 3.144,
+      "max_ms": 3.144,
+      "p95_ms": 3.144,
+      "p99_ms": 3.144
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0678",
+      "index": 678,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "order_items: delete test lines for order 1",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        2.989
+      ],
+      "median_ms": 2.989,
+      "min_ms": 2.989,
+      "max_ms": 2.989,
+      "p95_ms": 2.989,
+      "p99_ms": 2.989
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0679",
+      "index": 679,
+      "section": 6,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "orders: cancel order ORD-900002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.267
+      ],
+      "median_ms": 3.267,
+      "min_ms": 3.267,
+      "max_ms": 3.267,
+      "p95_ms": 3.267,
+      "p99_ms": 3.267
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0680",
+      "index": 680,
+      "section": 6,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "order_items: apply 10% discount to variant 1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.165
+      ],
+      "median_ms": 3.165,
+      "min_ms": 3.165,
+      "max_ms": 3.165,
+      "p95_ms": 3.165,
+      "p99_ms": 3.165
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0721",
+      "index": 721,
+      "section": 7,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "status_history: insert transition for order 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1110,
+      "durations_ms": [
+        5.839
+      ],
+      "median_ms": 5.839,
+      "min_ms": 5.839,
+      "max_ms": 5.839,
+      "p95_ms": 5.839,
+      "p99_ms": 5.839
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0722",
+      "index": 722,
+      "section": 7,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "status_history: insert transition for order 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1111,
+      "durations_ms": [
+        3.056
+      ],
+      "median_ms": 3.056,
+      "min_ms": 3.056,
+      "max_ms": 3.056,
+      "p95_ms": 3.056,
+      "p99_ms": 3.056
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0723",
+      "index": 723,
+      "section": 7,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "status_history: insert transition for order 42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1112,
+      "durations_ms": [
+        2.443
+      ],
+      "median_ms": 2.443,
+      "min_ms": 2.443,
+      "max_ms": 2.443,
+      "p95_ms": 2.443,
+      "p99_ms": 2.443
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0724",
+      "index": 724,
+      "section": 7,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "status_history: multi-row insert for orders 3/4",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1113,
+      "durations_ms": [
+        2.964
+      ],
+      "median_ms": 2.964,
+      "min_ms": 2.964,
+      "max_ms": 2.964,
+      "p95_ms": 2.964,
+      "p99_ms": 2.964
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0725",
+      "index": 725,
+      "section": 7,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "status_history: insert transition auto id order=1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1115,
+      "durations_ms": [
+        4.211
+      ],
+      "median_ms": 4.211,
+      "min_ms": 4.211,
+      "max_ms": 4.211,
+      "p95_ms": 4.211,
+      "p99_ms": 4.211
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0726",
+      "index": 726,
+      "section": 7,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "status_history: insert-select snapshot order=1001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1116,
+      "durations_ms": [
+        3.06
+      ],
+      "median_ms": 3.06,
+      "min_ms": 3.06,
+      "max_ms": 3.06,
+      "p95_ms": 3.06,
+      "p99_ms": 3.06
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0727",
+      "index": 727,
+      "section": 7,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "status_history: update note id=1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.981
+      ],
+      "median_ms": 2.981,
+      "min_ms": 2.981,
+      "max_ms": 2.981,
+      "p95_ms": 2.981,
+      "p99_ms": 2.981
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0728",
+      "index": 728,
+      "section": 7,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "status_history: update actor/note id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.615
+      ],
+      "median_ms": 2.615,
+      "min_ms": 2.615,
+      "max_ms": 2.615,
+      "p95_ms": 2.615,
+      "p99_ms": 2.615
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0729",
+      "index": 729,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: normalize cancellation notes",
+      "rows_returned": 0,
+      "affected_rows": 7,
+      "durations_ms": [
+        3.644
+      ],
+      "median_ms": 3.644,
+      "min_ms": 3.644,
+      "max_ms": 3.644,
+      "p95_ms": 3.644,
+      "p99_ms": 3.644
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0730",
+      "index": 730,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: mark old empty notes reconciled",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        4.534
+      ],
+      "median_ms": 4.534,
+      "min_ms": 4.534,
+      "max_ms": 4.534,
+      "p95_ms": 4.534,
+      "p99_ms": 4.534
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0731",
+      "index": 731,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: purge before Jun 2024",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        5.458
+      ],
+      "median_ms": 5.458,
+      "min_ms": 5.458,
+      "max_ms": 5.458,
+      "p95_ms": 5.458,
+      "p99_ms": 5.458
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0732",
+      "index": 732,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: delete test transition order 42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.899
+      ],
+      "median_ms": 2.899,
+      "min_ms": 2.899,
+      "max_ms": 2.899,
+      "p95_ms": 2.899,
+      "p99_ms": 2.899
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0733",
+      "index": 733,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: delete history for order 100001",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        0.922
+      ],
+      "median_ms": 0.922,
+      "min_ms": 0.922,
+      "max_ms": 0.922,
+      "p95_ms": 0.922,
+      "p99_ms": 0.922
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0734",
+      "index": 734,
+      "section": 7,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "status_history: multi-table delete cancelled old orders",
+      "rows_returned": 0,
+      "affected_rows": 11,
+      "durations_ms": [
+        3.79
+      ],
+      "median_ms": 3.79,
+      "min_ms": 3.79,
+      "max_ms": 3.79,
+      "p95_ms": 3.79,
+      "p99_ms": 3.79
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0735",
+      "index": 735,
+      "section": 7,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "status_history: multi-table update order 1 delivered",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.692
+      ],
+      "median_ms": 1.692,
+      "min_ms": 1.692,
+      "max_ms": 1.692,
+      "p95_ms": 1.692,
+      "p99_ms": 1.692
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0736",
+      "index": 736,
+      "section": 7,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "status_history: insert ignore duplicate id and new row",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1117,
+      "durations_ms": [
+        4.006
+      ],
+      "median_ms": 4.006,
+      "min_ms": 4.006,
+      "max_ms": 4.006,
+      "p95_ms": 4.006,
+      "p99_ms": 4.006
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0737",
+      "index": 737,
+      "section": 7,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "status_history: replace history for order 3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1119,
+      "durations_ms": [
+        4.033
+      ],
+      "median_ms": 4.033,
+      "min_ms": 4.033,
+      "max_ms": 4.033,
+      "p95_ms": 4.033,
+      "p99_ms": 4.033
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0738",
+      "index": 738,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: backfill delivered for order 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        6.361
+      ],
+      "median_ms": 6.361,
+      "min_ms": 6.361,
+      "max_ms": 6.361,
+      "p95_ms": 6.361,
+      "p99_ms": 6.361
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0739",
+      "index": 739,
+      "section": 7,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "status_history: annotate refund transitions",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        2.588
+      ],
+      "median_ms": 2.588,
+      "min_ms": 2.588,
+      "max_ms": 2.588,
+      "p95_ms": 2.588,
+      "p99_ms": 2.588
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0740",
+      "index": 740,
+      "section": 7,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "status_history: upsert duplicate pk id=1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        3.526
+      ],
+      "median_ms": 3.526,
+      "min_ms": 3.526,
+      "max_ms": 3.526,
+      "p95_ms": 3.526,
+      "p99_ms": 3.526
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0806",
+      "index": 806,
+      "section": 8,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "payments: insert payment stripe_realecom_0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1001,
+      "durations_ms": [
+        3.204
+      ],
+      "median_ms": 3.204,
+      "min_ms": 3.204,
+      "max_ms": 3.204,
+      "p95_ms": 3.204,
+      "p99_ms": 3.204
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0807",
+      "index": 807,
+      "section": 8,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "payments: insert captured payment paypal_realecom_0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1002,
+      "durations_ms": [
+        3.3
+      ],
+      "median_ms": 3.3,
+      "min_ms": 3.3,
+      "max_ms": 3.3,
+      "p95_ms": 3.3,
+      "p99_ms": 3.3
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0808",
+      "index": 808,
+      "section": 8,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "payments: multi-row insert adyen/braintree test refs",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1003,
+      "durations_ms": [
+        2.765
+      ],
+      "median_ms": 2.765,
+      "min_ms": 2.765,
+      "max_ms": 2.765,
+      "p95_ms": 2.765,
+      "p99_ms": 2.765
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0809",
+      "index": 809,
+      "section": 8,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "payments: insert auto id guest payment order=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1005,
+      "durations_ms": [
+        2.296
+      ],
+      "median_ms": 2.296,
+      "min_ms": 2.296,
+      "max_ms": 2.296,
+      "p95_ms": 2.296,
+      "p99_ms": 2.296
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0810",
+      "index": 810,
+      "section": 8,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "payments: insert-select payment for order 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1006,
+      "durations_ms": [
+        4.415
+      ],
+      "median_ms": 4.415,
+      "min_ms": 4.415,
+      "max_ms": 4.415,
+      "p95_ms": 4.415,
+      "p99_ms": 4.415
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0811",
+      "index": 811,
+      "section": 8,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "payments: upsert by provider_ref stripe_0000001",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        4.984
+      ],
+      "median_ms": 4.984,
+      "min_ms": 4.984,
+      "max_ms": 4.984,
+      "p95_ms": 4.984,
+      "p99_ms": 4.984
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0812",
+      "index": 812,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: capture payment stripe_realecom_0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.203
+      ],
+      "median_ms": 3.203,
+      "min_ms": 3.203,
+      "max_ms": 3.203,
+      "p95_ms": 3.203,
+      "p99_ms": 3.203
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0813",
+      "index": 813,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: refund by provider_ref",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.393
+      ],
+      "median_ms": 3.393,
+      "min_ms": 3.393,
+      "max_ms": 3.393,
+      "p95_ms": 3.393,
+      "p99_ms": 3.393
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0814",
+      "index": 814,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: void old pending payments batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        8.085
+      ],
+      "median_ms": 8.085,
+      "min_ms": 8.085,
+      "max_ms": 8.085,
+      "p95_ms": 8.085,
+      "p99_ms": 8.085
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0815",
+      "index": 815,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: mark failed retries exhausted",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.672
+      ],
+      "median_ms": 1.672,
+      "min_ms": 1.672,
+      "max_ms": 1.672,
+      "p95_ms": 1.672,
+      "p99_ms": 1.672
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0816",
+      "index": 816,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: clear failure codes on captured rows",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        4.343
+      ],
+      "median_ms": 4.343,
+      "min_ms": 4.343,
+      "max_ms": 4.343,
+      "p95_ms": 4.343,
+      "p99_ms": 4.343
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0817",
+      "index": 817,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: update amount/card stripe_realecom_0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.887
+      ],
+      "median_ms": 4.887,
+      "min_ms": 4.887,
+      "max_ms": 4.887,
+      "p95_ms": 4.887,
+      "p99_ms": 4.887
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0818",
+      "index": 818,
+      "section": 8,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "payments: set processed_at id=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        6.733
+      ],
+      "median_ms": 6.733,
+      "min_ms": 6.733,
+      "max_ms": 6.733,
+      "p95_ms": 6.733,
+      "p99_ms": 6.733
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0819",
+      "index": 819,
+      "section": 8,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "payments: align currency with order 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.39
+      ],
+      "median_ms": 3.39,
+      "min_ms": 3.39,
+      "max_ms": 3.39,
+      "p95_ms": 3.39,
+      "p99_ms": 3.39
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0820",
+      "index": 820,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: refund captured rows for order 2",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        0.992
+      ],
+      "median_ms": 0.992,
+      "min_ms": 0.992,
+      "max_ms": 0.992,
+      "p95_ms": 0.992,
+      "p99_ms": 0.992
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0821",
+      "index": 821,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: delete test payment braintree_realecom_0004",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.754
+      ],
+      "median_ms": 2.754,
+      "min_ms": 2.754,
+      "max_ms": 2.754,
+      "p95_ms": 2.754,
+      "p99_ms": 2.754
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0822",
+      "index": 822,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: delete failed before Jun 2024",
+      "rows_returned": 0,
+      "affected_rows": 28,
+      "durations_ms": [
+        3.947
+      ],
+      "median_ms": 3.947,
+      "min_ms": 3.947,
+      "max_ms": 3.947,
+      "p95_ms": 3.947,
+      "p99_ms": 3.947
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0823",
+      "index": 823,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: delete voided before 2025",
+      "rows_returned": 0,
+      "affected_rows": 35,
+      "durations_ms": [
+        6.065
+      ],
+      "median_ms": 6.065,
+      "min_ms": 6.065,
+      "max_ms": 6.065,
+      "p95_ms": 6.065,
+      "p99_ms": 6.065
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0824",
+      "index": 824,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: delete realecom test provider refs",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        6.539
+      ],
+      "median_ms": 6.539,
+      "min_ms": 6.539,
+      "max_ms": 6.539,
+      "p95_ms": 6.539,
+      "p99_ms": 6.539
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0825",
+      "index": 825,
+      "section": 8,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "payments: multi-table delete old pending on cancelled",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        5.188
+      ],
+      "median_ms": 5.188,
+      "min_ms": 5.188,
+      "max_ms": 5.188,
+      "p95_ms": 5.188,
+      "p99_ms": 5.188
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0826",
+      "index": 826,
+      "section": 8,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "payments: insert ignore duplicate provider_ref",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.923
+      ],
+      "median_ms": 1.923,
+      "min_ms": 1.923,
+      "max_ms": 1.923,
+      "p95_ms": 1.923,
+      "p99_ms": 1.923
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0827",
+      "index": 827,
+      "section": 8,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "payments: insert ignore duplicate plus new ref",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1009,
+      "durations_ms": [
+        2.821
+      ],
+      "median_ms": 2.821,
+      "min_ms": 2.821,
+      "max_ms": 2.821,
+      "p95_ms": 2.821,
+      "p99_ms": 2.821
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0828",
+      "index": 828,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: backfill processed_at on captured rows",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.596
+      ],
+      "median_ms": 1.596,
+      "min_ms": 1.596,
+      "max_ms": 1.596,
+      "p95_ms": 1.596,
+      "p99_ms": 1.596
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0829",
+      "index": 829,
+      "section": 8,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "payments: delete test realecom provider refs",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        4.259
+      ],
+      "median_ms": 4.259,
+      "min_ms": 4.259,
+      "max_ms": 4.259,
+      "p95_ms": 4.259,
+      "p99_ms": 4.259
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0830",
+      "index": 830,
+      "section": 8,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "payments: requeue card_declined failures",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        7.297
+      ],
+      "median_ms": 7.297,
+      "min_ms": 7.297,
+      "max_ms": 7.297,
+      "p95_ms": 7.297,
+      "p99_ms": 7.297
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0876",
+      "index": 876,
+      "section": 9,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "shipments: insert shipment TRK-ECOMTEST-0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1001,
+      "durations_ms": [
+        3.129
+      ],
+      "median_ms": 3.129,
+      "min_ms": 3.129,
+      "max_ms": 3.129,
+      "p95_ms": 3.129,
+      "p99_ms": 3.129
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0877",
+      "index": 877,
+      "section": 9,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "shipments: insert in-transit shipment TRK-ECOMTEST-0002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1002,
+      "durations_ms": [
+        3.772
+      ],
+      "median_ms": 3.772,
+      "min_ms": 3.772,
+      "max_ms": 3.772,
+      "p95_ms": 3.772,
+      "p99_ms": 3.772
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0878",
+      "index": 878,
+      "section": 9,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "shipments: multi-row insert TRK-ECOMTEST-0003/0004",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1003,
+      "durations_ms": [
+        3.814
+      ],
+      "median_ms": 3.814,
+      "min_ms": 3.814,
+      "max_ms": 3.814,
+      "p95_ms": 3.814,
+      "p99_ms": 3.814
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0879",
+      "index": 879,
+      "section": 9,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "shipments: insert shipment auto id order=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1005,
+      "durations_ms": [
+        2.925
+      ],
+      "median_ms": 2.925,
+      "min_ms": 2.925,
+      "max_ms": 2.925,
+      "p95_ms": 2.925,
+      "p99_ms": 2.925
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0880",
+      "index": 880,
+      "section": 9,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "shipments: insert-select shipment for order 5",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1006,
+      "durations_ms": [
+        3.133
+      ],
+      "median_ms": 3.133,
+      "min_ms": 3.133,
+      "max_ms": 3.133,
+      "p95_ms": 3.133,
+      "p99_ms": 3.133
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0881",
+      "index": 881,
+      "section": 9,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "shipments: mark TRK-ECOMTEST-0002 delivered",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.952
+      ],
+      "median_ms": 2.952,
+      "min_ms": 2.952,
+      "max_ms": 2.952,
+      "p95_ms": 2.952,
+      "p99_ms": 2.952
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0882",
+      "index": 882,
+      "section": 9,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "shipments: update carrier/tracking TRK-ECOMTEST-0001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.114
+      ],
+      "median_ms": 4.114,
+      "min_ms": 4.114,
+      "max_ms": 4.114,
+      "p95_ms": 4.114,
+      "p99_ms": 4.114
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0883",
+      "index": 883,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: push estimates for in-transit batch",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        12.785
+      ],
+      "median_ms": 12.785,
+      "min_ms": 12.785,
+      "max_ms": 12.785,
+      "p95_ms": 12.785,
+      "p99_ms": 12.785
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0884",
+      "index": 884,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: retry exception shipments with tracking",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        6.061
+      ],
+      "median_ms": 6.061,
+      "min_ms": 6.061,
+      "max_ms": 6.061,
+      "p95_ms": 6.061,
+      "p99_ms": 6.061
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0885",
+      "index": 885,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: backfill delivered_at from shipped_at",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.446
+      ],
+      "median_ms": 1.446,
+      "min_ms": 1.446,
+      "max_ms": 1.446,
+      "p95_ms": 1.446,
+      "p99_ms": 1.446
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0886",
+      "index": 886,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: add cost surcharge warehouse=1 delivered",
+      "rows_returned": 0,
+      "affected_rows": 17,
+      "durations_ms": [
+        3.82
+      ],
+      "median_ms": 3.82,
+      "min_ms": 3.82,
+      "max_ms": 3.82,
+      "p95_ms": 3.82,
+      "p99_ms": 3.82
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0887",
+      "index": 887,
+      "section": 9,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "shipments: multi-table update with warehouse WH-USE",
+      "rows_returned": 0,
+      "affected_rows": 20,
+      "durations_ms": [
+        3.809
+      ],
+      "median_ms": 3.809,
+      "min_ms": 3.809,
+      "max_ms": 3.809,
+      "p95_ms": 3.809,
+      "p99_ms": 3.809
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0888",
+      "index": 888,
+      "section": 9,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "shipments: delete test shipment TRK-ECOMTEST-0004",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        4.695
+      ],
+      "median_ms": 4.695,
+      "min_ms": 4.695,
+      "max_ms": 4.695,
+      "p95_ms": 4.695,
+      "p99_ms": 4.695
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0889",
+      "index": 889,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: purge old label_created shipments",
+      "rows_returned": 0,
+      "affected_rows": 67,
+      "durations_ms": [
+        6.984
+      ],
+      "median_ms": 6.984,
+      "min_ms": 6.984,
+      "max_ms": 6.984,
+      "p95_ms": 6.984,
+      "p99_ms": 6.984
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0890",
+      "index": 890,
+      "section": 9,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "shipments: delete test tracking prefix",
+      "rows_returned": 0,
+      "affected_rows": 5,
+      "durations_ms": [
+        2.598
+      ],
+      "median_ms": 2.598,
+      "min_ms": 2.598,
+      "max_ms": 2.598,
+      "p95_ms": 2.598,
+      "p99_ms": 2.598
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0916",
+      "index": 916,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "returns: insert return RET-900001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 101,
+      "durations_ms": [
+        2.665
+      ],
+      "median_ms": 2.665,
+      "min_ms": 2.665,
+      "max_ms": 2.665,
+      "p95_ms": 2.665,
+      "p99_ms": 2.665
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0917",
+      "index": 917,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "returns: insert approved return RET-900002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 102,
+      "durations_ms": [
+        3.34
+      ],
+      "median_ms": 3.34,
+      "min_ms": 3.34,
+      "max_ms": 3.34,
+      "p95_ms": 3.34,
+      "p99_ms": 3.34
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0918",
+      "index": 918,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "returns: multi-row insert RET-900003/900004",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 103,
+      "durations_ms": [
+        5.178
+      ],
+      "median_ms": 5.178,
+      "min_ms": 5.178,
+      "max_ms": 5.178,
+      "p95_ms": 5.178,
+      "p99_ms": 5.178
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0919",
+      "index": 919,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "returns: insert auto id return for order=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 105,
+      "durations_ms": [
+        4.906
+      ],
+      "median_ms": 4.906,
+      "min_ms": 4.906,
+      "max_ms": 4.906,
+      "p95_ms": 4.906,
+      "p99_ms": 4.906
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0920",
+      "index": 920,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "returns: insert-select return for order 5",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 106,
+      "durations_ms": [
+        3.971
+      ],
+      "median_ms": 3.971,
+      "min_ms": 3.971,
+      "max_ms": 3.971,
+      "p95_ms": 3.971,
+      "p99_ms": 3.971
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0921",
+      "index": 921,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "returns: upsert by return_number RET-000001",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1,
+      "durations_ms": [
+        4.196
+      ],
+      "median_ms": 4.196,
+      "min_ms": 4.196,
+      "max_ms": 4.196,
+      "p95_ms": 4.196,
+      "p99_ms": 4.196
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0922",
+      "index": 922,
+      "section": 10,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "returns: approve return RET-900001",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.511
+      ],
+      "median_ms": 3.511,
+      "min_ms": 3.511,
+      "max_ms": 3.511,
+      "p95_ms": 3.511,
+      "p99_ms": 3.511
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0923",
+      "index": 923,
+      "section": 10,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "returns: receive return RET-900002",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.264
+      ],
+      "median_ms": 3.264,
+      "min_ms": 3.264,
+      "max_ms": 3.264,
+      "p95_ms": 3.264,
+      "p99_ms": 3.264
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0924",
+      "index": 924,
+      "section": 10,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "returns: refund return RET-900003",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.203
+      ],
+      "median_ms": 3.203,
+      "min_ms": 3.203,
+      "max_ms": 3.203,
+      "p95_ms": 3.203,
+      "p99_ms": 3.203
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0925",
+      "index": 925,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "returns: reject old requested batch",
+      "rows_returned": 0,
+      "affected_rows": 18,
+      "durations_ms": [
+        3.437
+      ],
+      "median_ms": 3.437,
+      "min_ms": 3.437,
+      "max_ms": 3.437,
+      "p95_ms": 3.437,
+      "p99_ms": 3.437
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0926",
+      "index": 926,
+      "section": 10,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "returns: recompute refund for return 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.695
+      ],
+      "median_ms": 2.695,
+      "min_ms": 2.695,
+      "max_ms": 2.695,
+      "p95_ms": 2.695,
+      "p99_ms": 2.695
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0927",
+      "index": 927,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "returns: fill approved_at batch",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.706
+      ],
+      "median_ms": 1.706,
+      "min_ms": 1.706,
+      "max_ms": 1.706,
+      "p95_ms": 1.706,
+      "p99_ms": 1.706
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0928",
+      "index": 928,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "returns: normalize other reasons batch",
+      "rows_returned": 0,
+      "affected_rows": 4,
+      "durations_ms": [
+        3.683
+      ],
+      "median_ms": 3.683,
+      "min_ms": 3.683,
+      "max_ms": 3.683,
+      "p95_ms": 3.683,
+      "p99_ms": 3.683
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0929",
+      "index": 929,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "return_items: insert line return 1 item 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 101,
+      "durations_ms": [
+        2.546
+      ],
+      "median_ms": 2.546,
+      "min_ms": 2.546,
+      "max_ms": 2.546,
+      "p95_ms": 2.546,
+      "p99_ms": 2.546
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0930",
+      "index": 930,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "return_items: insert line return 2 item 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 102,
+      "durations_ms": [
+        3.395
+      ],
+      "median_ms": 3.395,
+      "min_ms": 3.395,
+      "max_ms": 3.395,
+      "p95_ms": 3.395,
+      "p99_ms": 3.395
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0931",
+      "index": 931,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "return_items: insert line return=42",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 103,
+      "durations_ms": [
+        3.081
+      ],
+      "median_ms": 3.081,
+      "min_ms": 3.081,
+      "max_ms": 3.081,
+      "p95_ms": 3.081,
+      "p99_ms": 3.081
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0932",
+      "index": 932,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "return_items: multi-row insert returns 1/2",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 104,
+      "durations_ms": [
+        3.798
+      ],
+      "median_ms": 3.798,
+      "min_ms": 3.798,
+      "max_ms": 3.798,
+      "p95_ms": 3.798,
+      "p99_ms": 3.798
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0933",
+      "index": 933,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "return_items: insert-select from order_item 3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 106,
+      "durations_ms": [
+        3.734
+      ],
+      "median_ms": 3.734,
+      "min_ms": 3.734,
+      "max_ms": 3.734,
+      "p95_ms": 3.734,
+      "p99_ms": 3.734
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0934",
+      "index": 934,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "return_items: inspect line return 1 item 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.29
+      ],
+      "median_ms": 3.29,
+      "min_ms": 3.29,
+      "max_ms": 3.29,
+      "p95_ms": 3.29,
+      "p99_ms": 3.29
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0935",
+      "index": 935,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "return_items: adjust refunds for return 1",
+      "rows_returned": 0,
+      "affected_rows": 4,
+      "durations_ms": [
+        3.681
+      ],
+      "median_ms": 3.681,
+      "min_ms": 3.681,
+      "max_ms": 3.681,
+      "p95_ms": 3.681,
+      "p99_ms": 3.681
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0936",
+      "index": 936,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "return_items: mark worn items damaged",
+      "rows_returned": 0,
+      "affected_rows": 25,
+      "durations_ms": [
+        5.271
+      ],
+      "median_ms": 5.271,
+      "min_ms": 5.271,
+      "max_ms": 5.271,
+      "p95_ms": 5.271,
+      "p99_ms": 5.271
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0937",
+      "index": 937,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "return_items: delete test line return 2 item 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.969
+      ],
+      "median_ms": 3.969,
+      "min_ms": 3.969,
+      "max_ms": 3.969,
+      "p95_ms": 3.969,
+      "p99_ms": 3.969
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0938",
+      "index": 938,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "returns: delete old rejected returns",
+      "rows_returned": 0,
+      "affected_rows": 12,
+      "durations_ms": [
+        4.433
+      ],
+      "median_ms": 4.433,
+      "min_ms": 4.433,
+      "max_ms": 4.433,
+      "p95_ms": 4.433,
+      "p99_ms": 4.433
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0939",
+      "index": 939,
+      "section": 10,
+      "kind": "write",
+      "class": "point_update_delete",
+      "label": "returns: delete test return RET-900006",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.902
+      ],
+      "median_ms": 2.902,
+      "min_ms": 2.902,
+      "max_ms": 2.902,
+      "p95_ms": 2.902,
+      "p99_ms": 2.902
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0940",
+      "index": 940,
+      "section": 10,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "return_items: multi-table restock received",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.033
+      ],
+      "median_ms": 1.033,
+      "min_ms": 1.033,
+      "max_ms": 1.033,
+      "p95_ms": 1.033,
+      "p99_ms": 1.033
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0941",
+      "index": 941,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "return_items: insert ignore duplicate id and new",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 107,
+      "durations_ms": [
+        2.654
+      ],
+      "median_ms": 2.654,
+      "min_ms": 2.654,
+      "max_ms": 2.654,
+      "p95_ms": 2.654,
+      "p99_ms": 2.654
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0942",
+      "index": 942,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "return_items: replace line return 1 item 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 109,
+      "durations_ms": [
+        2.549
+      ],
+      "median_ms": 2.549,
+      "min_ms": 2.549,
+      "max_ms": 2.549,
+      "p95_ms": 2.549,
+      "p99_ms": 2.549
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0943",
+      "index": 943,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "returns: refund received returns batch",
+      "rows_returned": 0,
+      "affected_rows": 19,
+      "durations_ms": [
+        4.09
+      ],
+      "median_ms": 4.09,
+      "min_ms": 4.09,
+      "max_ms": 4.09,
+      "p95_ms": 4.09,
+      "p99_ms": 4.09
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0944",
+      "index": 944,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "reviews: insert review for product 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1002,
+      "durations_ms": [
+        4.084
+      ],
+      "median_ms": 4.084,
+      "min_ms": 4.084,
+      "max_ms": 4.084,
+      "p95_ms": 4.084,
+      "p99_ms": 4.084
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0945",
+      "index": 945,
+      "section": 10,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "reviews: insert pending review for product 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "last_insert_id": 1003,
+      "durations_ms": [
+        2.63
+      ],
+      "median_ms": 2.63,
+      "min_ms": 2.63,
+      "max_ms": 2.63,
+      "p95_ms": 2.63,
+      "p99_ms": 2.63
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0946",
+      "index": 946,
+      "section": 10,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "reviews: multi-row insert products 3/4",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "last_insert_id": 1004,
+      "durations_ms": [
+        3.609
+      ],
+      "median_ms": 3.609,
+      "min_ms": 3.609,
+      "max_ms": 3.609,
+      "p95_ms": 3.609,
+      "p99_ms": 3.609
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0947",
+      "index": 947,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "reviews: approve pending review product 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.866
+      ],
+      "median_ms": 2.866,
+      "min_ms": 2.866,
+      "max_ms": 2.866,
+      "p95_ms": 2.866,
+      "p99_ms": 2.866
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0948",
+      "index": 948,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "reviews: bump helpful count product 1",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.064
+      ],
+      "median_ms": 3.064,
+      "min_ms": 3.064,
+      "max_ms": 3.064,
+      "p95_ms": 3.064,
+      "p99_ms": 3.064
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0949",
+      "index": 949,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "reviews: delete old rejected reviews",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.479
+      ],
+      "median_ms": 1.479,
+      "min_ms": 1.479,
+      "max_ms": 1.479,
+      "p95_ms": 1.479,
+      "p99_ms": 1.479
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0950",
+      "index": 950,
+      "section": 10,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "reviews: edit review for product 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.764
+      ],
+      "median_ms": 3.764,
+      "min_ms": 3.764,
+      "max_ms": 3.764,
+      "p95_ms": 3.764,
+      "p99_ms": 3.764
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0961",
+      "index": 961,
+      "section": 11,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "daily_sales: insert single row Dec 20 product 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.959
+      ],
+      "median_ms": 2.959,
+      "min_ms": 2.959,
+      "max_ms": 2.959,
+      "p95_ms": 2.959,
+      "p99_ms": 2.959
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0962",
+      "index": 962,
+      "section": 11,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "daily_sales: insert single row Dec 20 product 2",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.341
+      ],
+      "median_ms": 3.341,
+      "min_ms": 3.341,
+      "max_ms": 3.341,
+      "p95_ms": 3.341,
+      "p99_ms": 3.341
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0963",
+      "index": 963,
+      "section": 11,
+      "kind": "write",
+      "class": "single_row_insert",
+      "label": "daily_sales: insert single row Dec 21 product 3",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        5.465
+      ],
+      "median_ms": 5.465,
+      "min_ms": 5.465,
+      "max_ms": 5.465,
+      "p95_ms": 5.465,
+      "p99_ms": 5.465
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0964",
+      "index": 964,
+      "section": 11,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "daily_sales: multi-row insert Dec 20 products 4/5",
+      "rows_returned": 0,
+      "affected_rows": 2,
+      "durations_ms": [
+        3.922
+      ],
+      "median_ms": 3.922,
+      "min_ms": 3.922,
+      "max_ms": 3.922,
+      "p95_ms": 3.922,
+      "p99_ms": 3.922
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0965",
+      "index": 965,
+      "section": 11,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "daily_sales: insert ignore duplicate and new product 8",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        3.187
+      ],
+      "median_ms": 3.187,
+      "min_ms": 3.187,
+      "max_ms": 3.187,
+      "p95_ms": 3.187,
+      "p99_ms": 3.187
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0966",
+      "index": 966,
+      "section": 11,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "daily_sales: upsert rollup from delivered orders Dec 18-19",
+      "rows_returned": 0,
+      "affected_rows": 7,
+      "durations_ms": [
+        3.463
+      ],
+      "median_ms": 3.463,
+      "min_ms": 3.463,
+      "max_ms": 3.463,
+      "p95_ms": 3.463,
+      "p99_ms": 3.463
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0967",
+      "index": 967,
+      "section": 11,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "daily_sales: upsert rollup from delivered orders Dec 14-16",
+      "rows_returned": 0,
+      "affected_rows": 8,
+      "durations_ms": [
+        4.358
+      ],
+      "median_ms": 4.358,
+      "min_ms": 4.358,
+      "max_ms": 4.358,
+      "p95_ms": 4.358,
+      "p99_ms": 4.358
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0968",
+      "index": 968,
+      "section": 11,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "daily_sales: recompute refund cents from refunded returns",
+      "rows_returned": 0,
+      "affected_rows": 50,
+      "durations_ms": [
+        4.181
+      ],
+      "median_ms": 4.181,
+      "min_ms": 4.181,
+      "max_ms": 4.181,
+      "p95_ms": 4.181,
+      "p99_ms": 4.181
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0969",
+      "index": 969,
+      "section": 11,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "daily_sales: recompute gross revenue Dec 19",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        8.076
+      ],
+      "median_ms": 8.076,
+      "min_ms": 8.076,
+      "max_ms": 8.076,
+      "p95_ms": 8.076,
+      "p99_ms": 8.076
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0970",
+      "index": 970,
+      "section": 11,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "daily_sales: recompute gross revenue Dec 18",
+      "rows_returned": 0,
+      "affected_rows": 100,
+      "durations_ms": [
+        7.26
+      ],
+      "median_ms": 7.26,
+      "min_ms": 7.26,
+      "max_ms": 7.26,
+      "p95_ms": 7.26,
+      "p99_ms": 7.26
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0971",
+      "index": 971,
+      "section": 11,
+      "kind": "write",
+      "class": "rollup_recompute",
+      "label": "daily_sales: bump orders and discount Dec 19 product 1",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.43
+      ],
+      "median_ms": 2.43,
+      "min_ms": 2.43,
+      "max_ms": 2.43,
+      "p95_ms": 2.43,
+      "p99_ms": 2.43
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0972",
+      "index": 972,
+      "section": 11,
+      "kind": "write",
+      "class": "rollup_recompute",
+      "label": "daily_sales: bump units for category 1 on Dec 19",
+      "rows_returned": 0,
+      "affected_rows": 10,
+      "durations_ms": [
+        2.881
+      ],
+      "median_ms": 2.881,
+      "min_ms": 2.881,
+      "max_ms": 2.881,
+      "p95_ms": 2.881,
+      "p99_ms": 2.881
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0973",
+      "index": 973,
+      "section": 11,
+      "kind": "write",
+      "class": "rollup_recompute",
+      "label": "daily_sales: clear refunds on old rollups",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.141
+      ],
+      "median_ms": 1.141,
+      "min_ms": 1.141,
+      "max_ms": 1.141,
+      "p95_ms": 1.141,
+      "p99_ms": 1.141
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0974",
+      "index": 974,
+      "section": 11,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "daily_sales: delete rollups before Jun 2024",
+      "rows_returned": 0,
+      "affected_rows": 80,
+      "durations_ms": [
+        3.881
+      ],
+      "median_ms": 3.881,
+      "min_ms": 3.881,
+      "max_ms": 3.881,
+      "p95_ms": 3.881,
+      "p99_ms": 3.881
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0975",
+      "index": 975,
+      "section": 11,
+      "kind": "write",
+      "class": "multi_row_upsert_insert_select",
+      "label": "daily_sales: replace row Dec 20 product 9",
+      "rows_returned": 0,
+      "affected_rows": 1,
+      "durations_ms": [
+        2.53
+      ],
+      "median_ms": 2.53,
+      "min_ms": 2.53,
+      "max_ms": 2.53,
+      "p95_ms": 2.53,
+      "p99_ms": 2.53
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0986",
+      "index": 986,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: expire open carts past deadline",
+      "rows_returned": 0,
+      "affected_rows": 48,
+      "durations_ms": [
+        9.316
+      ],
+      "median_ms": 9.316,
+      "min_ms": 9.316,
+      "max_ms": 9.316,
+      "p95_ms": 9.316,
+      "p99_ms": 9.316
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0987",
+      "index": 987,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: reset stale reserved inventory",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        4.221
+      ],
+      "median_ms": 4.221,
+      "min_ms": 4.221,
+      "max_ms": 4.221,
+      "p95_ms": 4.221,
+      "p99_ms": 4.221
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0988",
+      "index": 988,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: archive old draft products",
+      "rows_returned": 0,
+      "affected_rows": 10,
+      "durations_ms": [
+        5.006
+      ],
+      "median_ms": 5.006,
+      "min_ms": 5.006,
+      "max_ms": 5.006,
+      "p95_ms": 5.006,
+      "p99_ms": 5.006
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0989",
+      "index": 989,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: fill delivered timestamps",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.949
+      ],
+      "median_ms": 1.949,
+      "min_ms": 1.949,
+      "max_ms": 1.949,
+      "p95_ms": 1.949,
+      "p99_ms": 1.949
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0990",
+      "index": 990,
+      "section": 12,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "maintenance: sync customer last_order_at",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        3.582
+      ],
+      "median_ms": 3.582,
+      "min_ms": 3.582,
+      "max_ms": 3.582,
+      "p95_ms": 3.582,
+      "p99_ms": 3.582
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0991",
+      "index": 991,
+      "section": 12,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "maintenance: sync product ratings/counts from reviews",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        3.168
+      ],
+      "median_ms": 3.168,
+      "min_ms": 3.168,
+      "max_ms": 3.168,
+      "p95_ms": 3.168,
+      "p99_ms": 3.168
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0992",
+      "index": 992,
+      "section": 12,
+      "kind": "write",
+      "class": "correlated_subquery_dml",
+      "label": "maintenance: sync coupon used_count from orders",
+      "rows_returned": 0,
+      "affected_rows": 3,
+      "durations_ms": [
+        2.832
+      ],
+      "median_ms": 2.832,
+      "min_ms": 2.832,
+      "max_ms": 2.832,
+      "p95_ms": 2.832,
+      "p99_ms": 2.832
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0993",
+      "index": 993,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: fill shipment delivered_at from shipped_at",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.781
+      ],
+      "median_ms": 1.781,
+      "min_ms": 1.781,
+      "max_ms": 1.781,
+      "p95_ms": 1.781,
+      "p99_ms": 1.781
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0994",
+      "index": 994,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: delete old cart items",
+      "rows_returned": 0,
+      "affected_rows": 88,
+      "durations_ms": [
+        8.076
+      ],
+      "median_ms": 8.076,
+      "min_ms": 8.076,
+      "max_ms": 8.076,
+      "p95_ms": 8.076,
+      "p99_ms": 8.076
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0995",
+      "index": 995,
+      "section": 12,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "maintenance: delete old abandoned carts",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.588
+      ],
+      "median_ms": 1.588,
+      "min_ms": 1.588,
+      "max_ms": 1.588,
+      "p95_ms": 1.588,
+      "p99_ms": 1.588
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0996",
+      "index": 996,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: delete old rejected reviews",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.065
+      ],
+      "median_ms": 1.065,
+      "min_ms": 1.065,
+      "max_ms": 1.065,
+      "p95_ms": 1.065,
+      "p99_ms": 1.065
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0997",
+      "index": 997,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: purge old order status history",
+      "rows_returned": 0,
+      "affected_rows": 43,
+      "durations_ms": [
+        4.746
+      ],
+      "median_ms": 4.746,
+      "min_ms": 4.746,
+      "max_ms": 4.746,
+      "p95_ms": 4.746,
+      "p99_ms": 4.746
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0998",
+      "index": 998,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: purge old inventory movements",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.806
+      ],
+      "median_ms": 1.806,
+      "min_ms": 1.806,
+      "max_ms": 1.806,
+      "p95_ms": 1.806,
+      "p99_ms": 1.806
+    },
+    {
+      "engine": "mysql",
+      "id": "Q0999",
+      "index": 999,
+      "section": 12,
+      "kind": "write",
+      "class": "join_multitable_dml",
+      "label": "maintenance: purge old daily sales rollups",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.244
+      ],
+      "median_ms": 1.244,
+      "min_ms": 1.244,
+      "max_ms": 1.244,
+      "p95_ms": 1.244,
+      "p99_ms": 1.244
+    },
+    {
+      "engine": "mysql",
+      "id": "Q1000",
+      "index": 1000,
+      "section": 12,
+      "kind": "write",
+      "class": "predicate_multirow_update_delete",
+      "label": "maintenance: delete inactive expired unused coupons",
+      "rows_returned": 0,
+      "affected_rows": 0,
+      "durations_ms": [
+        1.949
+      ],
+      "median_ms": 1.949,
+      "min_ms": 1.949,
+      "max_ms": 1.949,
+      "p95_ms": 1.949,
+      "p99_ms": 1.949
+    }
+  ],
+  "class_summary": {
+    "correlated_subquery_dml": {
+      "queries": 8,
+      "requests": 8,
+      "total_ms": 35.906,
+      "median_ms": 3.666,
+      "p95_ms": 7.7904,
+      "p99_ms": 8.01888
+    },
+    "join_multitable_dml": {
+      "queries": 30,
+      "requests": 30,
+      "total_ms": 109.48399999999998,
+      "median_ms": 3.593,
+      "p95_ms": 6.430749999999998,
+      "p99_ms": 9.009980000000002
+    },
+    "multi_row_upsert_insert_select": {
+      "queries": 53,
+      "requests": 53,
+      "total_ms": 182.89100000000002,
+      "median_ms": 3.157,
+      "p95_ms": 4.984,
+      "p99_ms": 5.914319999999995
+    },
+    "point_update_delete": {
+      "queries": 50,
+      "requests": 50,
+      "total_ms": 347.40500000000003,
+      "median_ms": 3.7705,
+      "p95_ms": 11.347149999999978,
+      "p99_ms": 72.22148999999985
+    },
+    "predicate_multirow_update_delete": {
+      "queries": 99,
+      "requests": 99,
+      "total_ms": 453.49200000000013,
+      "median_ms": 3.82,
+      "p95_ms": 10.469299999999997,
+      "p99_ms": 11.914759999999998
+    },
+    "rollup_recompute": {
+      "queries": 3,
+      "requests": 3,
+      "total_ms": 6.452,
+      "median_ms": 2.43,
+      "p95_ms": 2.8359,
+      "p99_ms": 2.8719799999999998
+    },
+    "single_row_insert": {
+      "queries": 57,
+      "requests": 57,
+      "total_ms": 218.47100000000006,
+      "median_ms": 3.366,
+      "p95_ms": 5.8678,
+      "p99_ms": 9.781919999999987
+    }
+  },
+  "query_count": 300,
+  "read_count": 0,
+  "write_count": 300,
+  "error_count": 0,
+  "table_state_sha256": {
+    "addresses": "1202:70d5b79fda78056d3a66ab7d839b960c6f7353e0e5fa4afb3cc6f801a779c37f",
+    "cart_items": "958:85c727856ec8ad32001df4d5afa6885d692007a15d07d372694b2ceca992917b",
+    "carts": "1104:d14ef7149a8582983fa6468fcbe156c45a35bbb8a52d455249f083ee42604526",
+    "categories": "251:926cb275a2eb93219c10eb7dab697397789a6036689c180e292b9bde84102d76",
+    "coupons": "502:e6fda4e7bb7f2fd22e2e4cb112d143bf831ab158a9a507fa66d0c96aa450d23b",
+    "customers": "5006:33c875599e6aed5a62e7c23ef5e603ce2019ace7bf430f0f46c61de9bd48bbe4",
+    "daily_sales": "738:b68d20647b75970939422b9548000580b86e32ac13fbeab473ebf9ffa5666042",
+    "inventory": "4804:faf168e339c7dbab313a6769e49645fd4b7558ed8c6c22734bbadf0936755af6",
+    "inventory_movements": "433:9badd9928e579c8dadb8642a1ce6b99207f0193614b19ef9a0650756f69447b7",
+    "order_items": "2000:3592a8f47fb1f29b1dfdbb5562b4c903518a002232f5c857fd7709c82ba611c0",
+    "order_status_history": "963:0ed915cc7b394ebe48ae65d67ad53a2b113ba7ebe967dd9401df4b96e1bdfedb",
+    "orders": "1106:87c6716834cbb1151a998bc94b6e9e32c00a2380416b98a2c9f5526572afa84e",
+    "payments": "936:f0bf444795364918fc4a6cb575a624e55d9239f51021b0cfb2073d7725ff729d",
+    "product_variants": "1206:4fdaf95c1ee39e1f3e507834a62f57195a45539ceea35f37cf25af820420f86e",
+    "products": "1104:ca487d36795179cdf6590b040eb2f49c352e684ec6337c5374daa969849dd280",
+    "return_items": "95:c3d61d7b93f87c8670c160de3204832ecf6262b102cdde87805074f3cb1ec5ad",
+    "returns": "93:f43cb6a2a05e1526f2c7e930c76398b5c703bfb8e7dfe342e660f3b3e24f0d11",
+    "reviews": "1005:3508bfb5bcfd27a01ee2e64b6cbf2925895d5ef68d09e89be90ead76804769e6",
+    "shipments": "933:c6365994986d57484d61fd37988fe3c841abb6b99c26b5e43141b53552de85ff",
+    "warehouses": "13:cfdc25b0c21a7ce32259f3f6f571b4af314ccd1698317cb546fc272cbaa2ae90"
+  }
+}

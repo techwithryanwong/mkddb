@@ -1,0 +1,12 @@
+# IF [NOT] EXISTS notes and CAST/decimal warnings.
+CREATE TABLE mtr_warn (id INT PRIMARY KEY);
+--echo # create if not exists note
+CREATE TABLE IF NOT EXISTS mtr_warn (id INT PRIMARY KEY);
+--sorted_result
+SHOW WARNINGS;
+--echo # cast truncation warning
+SELECT CAST('abc' AS UNSIGNED) AS v;
+SHOW WARNINGS;
+--disable_warnings
+DROP TABLE IF EXISTS mtr_warn;
+--enable_warnings
