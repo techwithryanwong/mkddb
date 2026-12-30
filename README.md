@@ -51,8 +51,6 @@ A database is just a directory (here `./data/demo`); delete it to remove the dat
 - [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) — table width optimization, `backfill_row`, and `TRUNCATEROW`.
 - [WHYUS.md](WHYUS.md), [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) — benchmark and compatibility evidence.
 
-> **Historical/internal notes:** [HANDOFF.md](HANDOFF.md), [TASKS.md](TASKS.md), [WRITEPATH_IMPL_TASKS.md](WRITEPATH_IMPL_TASKS.md), and [REPORT.md](REPORT.md) are snapshots of earlier development passes. They are kept for engineering history and are not required for setup or onboarding.
-
 ## Tests
 
 ```bash
