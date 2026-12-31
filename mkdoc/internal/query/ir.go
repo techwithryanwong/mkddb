@@ -166,9 +166,12 @@ type SortField struct {
 	Descending bool
 }
 
-// AggSpec is one typed aggregation accumulator specification.
+// AggSpec is one typed aggregation accumulator specification. Name is the
+// accumulator operator (e.g. "$sum"); As is the output field name for $group
+// stages (empty for SQL projection-typed accumulators).
 type AggSpec struct {
 	Name     string
+	As       string
 	Args     []Expr
 	Expr     Expr
 	Distinct bool
@@ -201,6 +204,21 @@ type JoinSpec struct {
 	AsField         string
 	Pipeline        []PipelineStage
 	Predicate       Expr
+	// Strategy is chosen by the optimizer: "index_nested_loop" or "hash".
+	Strategy string
+	// RuntimeFilter describes a runtime bloom/min-max filter built from the
+	// smaller (build) side and pushed to the probe side.
+	RuntimeFilter *RuntimeFilterSpec
+}
+
+// RuntimeFilterSpec is a bloom/min-max filter built from a join build side.
+type RuntimeFilterSpec struct {
+	Field      string
+	Min        []byte
+	Max        []byte
+	Bloom      []byte
+	BuildSide  string
+	BuildField string
 }
 
 // SearchSpec is the typed search/vector/geo search description.
@@ -385,7 +403,7 @@ func copyAggSpecs(in []AggSpec) []AggSpec {
 	}
 	out := make([]AggSpec, len(in))
 	for i, a := range in {
-		out[i] = AggSpec{Name: a.Name, Args: copyExprSlice(a.Args), Expr: DeepCopy(a.Expr), Distinct: a.Distinct}
+		out[i] = AggSpec{Name: a.Name, As: a.As, Args: copyExprSlice(a.Args), Expr: DeepCopy(a.Expr), Distinct: a.Distinct}
 	}
 	return out
 }
@@ -448,6 +466,13 @@ func (p *LogicalPlan) DeepCopy() *LogicalPlan {
 		j.Predicate = DeepCopy(p.Join.Predicate)
 		if p.Join.Pipeline != nil {
 			j.Pipeline = append([]PipelineStage(nil), p.Join.Pipeline...)
+		}
+		if p.Join.RuntimeFilter != nil {
+			rf := *p.Join.RuntimeFilter
+			rf.Min = copyBytes(rf.Min)
+			rf.Max = copyBytes(rf.Max)
+			rf.Bloom = copyBytes(rf.Bloom)
+			j.RuntimeFilter = &rf
 		}
 		cp.Join = &j
 	}
@@ -752,7 +777,7 @@ func validatePlanRec(p *LogicalPlan, stack map[*LogicalPlan]bool) error {
 			return core.Newf(core.KindValidation, "invalid plan: %s requires at least one index", p.Kind)
 		}
 	case PlanUnion:
-		if len(p.Inputs) == 0 {
+		if len(p.Inputs) == 0 && (p.Input == nil || p.RightCollection == "") {
 			return core.Newf(core.KindValidation, "invalid plan: Union requires at least one input")
 		}
 	case PlanFilter:

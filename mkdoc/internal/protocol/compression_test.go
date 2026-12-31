@@ -141,6 +141,13 @@ func TestCompressionMalformedInputs(t *testing.T) {
 	if _, err := Decompress(CompZlib, z, 1<<20); err == nil {
 		t.Fatal("zlib corrupted trailer accepted")
 	}
+	// Appending garbage to a complete frame must not be silently ignored.
+	for _, algo := range []Compressor{CompSnappy, CompZlib, CompZstd} {
+		withGarbage := append(append([]byte(nil), valid[algo]...), 0x00)
+		if out, err := Decompress(algo, withGarbage, 1<<20); err == nil {
+			t.Errorf("%s accepted trailing zero (%d bytes out)", algo, len(out))
+		}
+	}
 	// Unknown compressor and negative limits.
 	if _, err := Compress(Compressor(99), []byte("x")); !core.IsKind(err, core.KindValidation) {
 		t.Fatalf("unknown Compress err=%v", err)

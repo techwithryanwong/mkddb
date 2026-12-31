@@ -15,3 +15,13 @@
 //
 // Planned deps: encoding/json (MQL parsing), regexp, maybe golang.org/x/text.
 package query
+
+import (
+	"context"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
+)
+
+func Execute(ctx context.Context, executor *Executor, plan *LogicalPlan, snapshot storage.SnapshotTS) (*QueryCursor, error) {
+	return executor.ExecuteContext(ctx, plan, snapshot)
+}

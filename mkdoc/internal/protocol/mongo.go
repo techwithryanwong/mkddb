@@ -47,10 +47,15 @@ type Engine interface {
 	RunCommand(ctx context.Context, session *Session, db, cmd string, args wireDoc) (wireDoc, error)
 }
 
-// Session is the logical session associated with a connection. It aliases the
-// session record in session.go so dispatch, retryable writes and Engine share
-// one concrete type.
-type Session = LogicalSession
+// Session is the per-connection command state visible to Engine and protocol
+// handlers. It is a copyable value (no embedded lock) so REST contexts and
+// transaction bookkeeping can carry it by value; SessionManager owns the
+// concurrency-safe LogicalSession records separately.
+type Session struct {
+	ID        SessionID
+	TxnNumber uint64
+	Cache     map[uint64]CachedReply
+}
 
 // AuthConfig configures Mongo wire authentication gating.
 type AuthConfig struct {

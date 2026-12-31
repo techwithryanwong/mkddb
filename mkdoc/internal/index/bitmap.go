@@ -1,6 +1,7 @@
 package index
 
 import (
+	"math/bits"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -112,13 +113,9 @@ func (s *BitmapSet) DocIDs() []uint64 {
 		word := s.words[w]
 		base := w << 6
 		for word != 0 {
-			// Lowest set bit via bits.TrailingZeros64 behavior.
-			for b := uint64(0); b < 64; b++ {
-				if word&(uint64(1)<<b) != 0 {
-					out = append(out, base+b)
-				}
-			}
-			word = 0
+			b := bits.TrailingZeros64(word)
+			out = append(out, base+uint64(b))
+			word &= word - 1
 		}
 	}
 	return out
@@ -224,21 +221,14 @@ func (s *BitmapSet) Compact() int {
 	return removed
 }
 
-func popcount64(v uint64) int {
-	n := 0
-	for v != 0 {
-		v &= v - 1
-		n++
-	}
-	return n
-}
+func popcount64(v uint64) int { return bits.OnesCount64(v) }
 
 // IsEmpty reports whether the set has no members.
 func (s *BitmapSet) IsEmpty() bool { return s.Cardinality() == 0 }
 
 type bitmapEntry struct {
 	set  *BitmapSet
-	refs map[uint64]DocRef // DocID -> DocRef (version)
+	refs map[uint64]map[uint64]DocRef // DocID -> Version -> DocRef
 }
 
 // BitmapIndex indexes low-cardinality fields by distinct encoded value.
@@ -263,7 +253,12 @@ func NewBitmapIndex(spec IndexSpec) *BitmapIndex {
 }
 
 // Spec returns the index specification.
-func (b *BitmapIndex) Spec() *IndexSpec { return &b.spec }
+func (b *BitmapIndex) Spec() *IndexSpec {
+	if b == nil {
+		return nil
+	}
+	return &b.spec
+}
 
 func (b *BitmapIndex) ensureLocked() {
 	if b.entries == nil {
@@ -283,26 +278,24 @@ func (b *BitmapIndex) Insert(k IndexKey, d DocRef) error {
 	b.ensureLocked()
 	e := b.entries[ks]
 	if e == nil {
-		e = &bitmapEntry{set: NewBitmapSet(), refs: make(map[uint64]DocRef)}
+		e = &bitmapEntry{set: NewBitmapSet(), refs: make(map[uint64]map[uint64]DocRef)}
 		b.entries[ks] = e
 	}
-	if old, ok := e.refs[d.DocID]; ok {
-		_ = old
-		e.refs[d.DocID] = d
-		if e.set.Add(d.DocID) {
-			b.totalPairs++
-		}
-		return nil
+	versions := e.refs[d.DocID]
+	if versions == nil {
+		versions = make(map[uint64]DocRef)
+		e.refs[d.DocID] = versions
 	}
-	e.refs[d.DocID] = d
-	if e.set.Add(d.DocID) {
-		b.totalPairs++
+	if _, exists := versions[d.Version]; exists {
+		return nil // idempotent exact DocRef
 	}
+	versions[d.Version] = d
+	e.set.Add(d.DocID)
+	b.totalPairs++
 	return nil
 }
 
-// Remove removes key -> doc. A zero doc.Version matches any stored version for
-// that DocID; otherwise versions must match. Missing entries are a no-op.
+// Remove removes the exact key -> doc DocRef. Missing entries are a no-op.
 func (b *BitmapIndex) Remove(k IndexKey, d DocRef) error {
 	if b == nil {
 		return core.Newf(core.KindInternal, "nil bitmap index")
@@ -314,16 +307,18 @@ func (b *BitmapIndex) Remove(k IndexKey, d DocRef) error {
 	if e == nil {
 		return nil
 	}
-	cur, ok := e.refs[d.DocID]
+	versions, ok := e.refs[d.DocID]
 	if !ok {
 		return nil
 	}
-	if d.Version != 0 && cur.Version != d.Version {
+	if _, exists := versions[d.Version]; !exists {
 		return nil
 	}
-	delete(e.refs, d.DocID)
-	if e.set.Remove(d.DocID) {
-		b.totalPairs--
+	delete(versions, d.Version)
+	b.totalPairs--
+	if len(versions) == 0 {
+		delete(e.refs, d.DocID)
+		e.set.Remove(d.DocID)
 	}
 	if e.set.Cardinality() == 0 {
 		delete(b.entries, ks)
@@ -334,10 +329,16 @@ func (b *BitmapIndex) Remove(k IndexKey, d DocRef) error {
 func (b *BitmapIndex) entryDocRefs(e *bitmapEntry, docIDs []uint64) []DocRef {
 	out := make([]DocRef, 0, len(docIDs))
 	for _, id := range docIDs {
-		if ref, ok := e.refs[id]; ok {
+		for _, ref := range e.refs[id] {
 			out = append(out, ref)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DocID != out[j].DocID {
+			return out[i].DocID < out[j].DocID
+		}
+		return out[i].Version < out[j].Version
+	})
 	return out
 }
 
@@ -381,8 +382,10 @@ func (b *BitmapIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 		if !bitmapKeyInRange([]byte(ks), lo, hi) {
 			continue
 		}
-		for _, ref := range e.refs {
-			seen[ref] = struct{}{}
+		for _, versions := range e.refs {
+			for _, ref := range versions {
+				seen[ref] = struct{}{}
+			}
 		}
 	}
 	out := make([]DocRef, 0, len(seen))
@@ -445,20 +448,15 @@ func (b *BitmapIndex) LookupOr(keys ...IndexKey) ([]DocRef, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	seen := make(map[DocRef]struct{})
-	var acc *BitmapSet
 	for _, k := range keys {
 		e := b.entries[string(k.Bytes)]
 		if e == nil {
 			continue
 		}
-		if acc == nil {
-			acc = NewBitmapSet()
-		}
-		for id := range e.refs {
-			acc.Add(id)
-		}
-		for _, ref := range e.refs {
-			seen[ref] = struct{}{}
+		for _, versions := range e.refs {
+			for _, ref := range versions {
+				seen[ref] = struct{}{}
+			}
 		}
 	}
 	out := make([]DocRef, 0, len(seen))
@@ -477,12 +475,25 @@ func (b *BitmapIndex) LookupOr(keys ...IndexKey) ([]DocRef, error) {
 // And returns a new bitmap index whose per-key sets are the intersections of
 // this index's and other's docs (keys absent from either are omitted).
 func (b *BitmapIndex) And(other *BitmapIndex) *BitmapIndex {
+	if b == nil {
+		return NewBitmapIndex(IndexSpec{})
+	}
 	out := NewBitmapIndex(b.spec)
-	if b == nil || other == nil {
+	if other == nil {
 		return out
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if other == b {
+		for ks, e := range b.entries {
+			for _, versions := range e.refs {
+				for _, ref := range versions {
+					_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+				}
+			}
+		}
+		return out
+	}
 	other.mu.RLock()
 	defer other.mu.RUnlock()
 	for ks, ea := range b.entries {
@@ -490,15 +501,26 @@ func (b *BitmapIndex) And(other *BitmapIndex) *BitmapIndex {
 		if eb == nil {
 			continue
 		}
-		for id, refA := range ea.refs {
-			if refB, ok := eb.refs[id]; ok {
-				// Prefer the higher version when both index entries exist.
-				ref := refA
-				if refB.Version > ref.Version {
-					ref = refB
-				}
-				_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+		for id, va := range ea.refs {
+			vb := eb.refs[id]
+			if len(vb) == 0 {
+				continue
 			}
+			var best DocRef
+			have := false
+			for _, ref := range va {
+				if !have || ref.Version > best.Version {
+					best = ref
+					have = true
+				}
+			}
+			for _, ref := range vb {
+				if !have || ref.Version > best.Version {
+					best = ref
+					have = true
+				}
+			}
+			_ = out.Insert(IndexKey{Bytes: []byte(ks)}, best)
 		}
 	}
 	return out
@@ -506,15 +528,17 @@ func (b *BitmapIndex) And(other *BitmapIndex) *BitmapIndex {
 
 // Or returns a new bitmap index with per-key unions of this index and other.
 func (b *BitmapIndex) Or(other *BitmapIndex) *BitmapIndex {
-	out := NewBitmapIndex(b.spec)
 	if b == nil {
-		return out
+		return NewBitmapIndex(IndexSpec{})
 	}
+	out := NewBitmapIndex(b.spec)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for ks, e := range b.entries {
-		for _, ref := range e.refs {
-			_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+		for _, versions := range e.refs {
+			for _, ref := range versions {
+				_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+			}
 		}
 	}
 	if other == nil || other == b {
@@ -523,8 +547,10 @@ func (b *BitmapIndex) Or(other *BitmapIndex) *BitmapIndex {
 	other.mu.RLock()
 	defer other.mu.RUnlock()
 	for ks, e := range other.entries {
-		for _, ref := range e.refs {
-			_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+		for _, versions := range e.refs {
+			for _, ref := range versions {
+				_ = out.Insert(IndexKey{Bytes: []byte(ks)}, ref)
+			}
 		}
 	}
 	return out
@@ -577,7 +603,9 @@ func (b *BitmapIndex) Compact() int {
 	// Recompute the pair count in case entries were repaired.
 	total := 0
 	for _, e := range b.entries {
-		total += len(e.refs)
+		for _, versions := range e.refs {
+			total += len(versions)
+		}
 	}
 	b.totalPairs = total
 	return removed
@@ -593,7 +621,9 @@ func (b *BitmapIndex) Stats() IndexStats {
 	bytes := uint64(len(b.entries) * 48)
 	for _, e := range b.entries {
 		bytes += uint64(len(e.set.words) * 8)
-		bytes += uint64(len(e.refs) * 24)
+		for _, versions := range e.refs {
+			bytes += uint64(len(versions) * 24)
+		}
 	}
 	b.mu.RUnlock()
 	return IndexStats{

@@ -467,7 +467,7 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 	if idx.Spec() == nil || idx.Spec().Name != "status_bitmap" || idx.Spec().Kind != KindBitmap {
 		t.Fatalf("Spec() = %+v", idx.Spec())
 	}
-	model := make(map[string]map[uint64]DocRef)
+	model := make(map[string]map[DocRef]bool)
 	rng := rand.New(rand.NewSource(42))
 	keys := []string{"active", "pending", "closed", "deleted", "z"}
 	for i := 0; i < 3000; i++ {
@@ -482,20 +482,17 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 				t.Fatalf("Insert: %v", err)
 			}
 			if model[ks] == nil {
-				model[ks] = make(map[uint64]DocRef)
+				model[ks] = make(map[DocRef]bool)
 			}
-			model[ks][id] = ref
+			model[ks][ref] = true
 		case 5, 6:
 			rem := ref
-			if rng.Intn(2) == 0 {
-				rem.Version = 0 // wildcard version
-			}
 			if err := idx.Remove(k, rem); err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
 			if m := model[ks]; m != nil {
-				if cur, ok := m[id]; ok && (rem.Version == 0 || cur.Version == rem.Version) {
-					delete(m, id)
+				if m[rem] {
+					delete(m, rem)
 				}
 				if len(m) == 0 {
 					delete(model, ks)
@@ -506,7 +503,7 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LookupEq: %v", err)
 			}
-			want := bitmapOracleRefs(model[ks])
+			want := hashRefSetSorted(model[ks])
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("LookupEq(%s) = %v want %v", ks, got, want)
 			}
@@ -522,7 +519,7 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 	}
 	wantAllSet := map[DocRef]struct{}{}
 	for _, m := range model {
-		for _, ref := range m {
+		for ref := range m {
 			wantAllSet[ref] = struct{}{}
 		}
 	}
@@ -543,7 +540,7 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 	wantRangeSet := map[DocRef]struct{}{}
 	for ks, m := range model {
 		if ks >= loKey && ks <= hiKey {
-			for _, ref := range m {
+			for ref := range m {
 				wantRangeSet[ref] = struct{}{}
 			}
 		}
@@ -574,8 +571,8 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 			wantAnd = append(wantAnd, r)
 		}
 	}
-	if len(andRefs) != len(wantAnd) {
-		t.Fatalf("LookupAnd len=%d want %d", len(andRefs), len(wantAnd))
+	if !reflect.DeepEqual(andRefs, wantAnd) {
+		t.Fatalf("LookupAnd=%v want %v", andRefs, wantAnd)
 	}
 	orRefs, err := idx.LookupOr(IndexKey{Bytes: []byte("active")}, IndexKey{Bytes: []byte("pending")})
 	if err != nil {
@@ -600,21 +597,29 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 	if missing, err := idx.LookupAnd(IndexKey{Bytes: []byte("active")}, IndexKey{Bytes: []byte("nope")}); err != nil || len(missing) != 0 {
 		t.Fatalf("LookupAnd missing = %v,%v", missing, err)
 	}
-	// Cardinality + Stats.
+	// Cardinality counts distinct DocIDs per key; Stats counts DocRefs.
 	for ks, m := range model {
-		if got := idx.Cardinality(IndexKey{Bytes: []byte(ks)}); got != len(m) {
-			t.Fatalf("Cardinality(%s)=%d want %d", ks, got, len(m))
+		ids := map[uint64]bool{}
+		for ref := range m {
+			ids[ref.DocID] = true
+		}
+		if got := idx.Cardinality(IndexKey{Bytes: []byte(ks)}); got != len(ids) {
+			t.Fatalf("Cardinality(%s)=%d want %d", ks, got, len(ids))
 		}
 	}
+	var wantTotalPairs uint64
+	for _, m := range model {
+		wantTotalPairs += uint64(len(m))
+	}
 	st := idx.Stats()
-	if st.Entries == 0 || st.Bytes == 0 || st.Lookups == 0 || st.RangeScans == 0 {
-		t.Fatalf("Stats = %+v", st)
+	if st.Entries != wantTotalPairs || st.Entries == 0 || st.Bytes == 0 || st.Lookups == 0 || st.RangeScans == 0 {
+		t.Fatalf("Stats = %+v entries want %d", st, wantTotalPairs)
 	}
 
 	// Compact after removing everything.
 	for ks, m := range model {
-		for id, ref := range m {
-			_ = idx.Remove(IndexKey{Bytes: []byte(ks)}, DocRef{DocID: id, Version: ref.Version})
+		for ref := range m {
+			_ = idx.Remove(IndexKey{Bytes: []byte(ks)}, ref)
 		}
 	}
 	if idx.DistinctValues() != 0 {
@@ -644,8 +649,8 @@ func TestBitmapIndexModelOracleAndRanges(t *testing.T) {
 	if orIdx.DistinctValues() != 3 {
 		t.Fatalf("Or distinct values=%d want 3", orIdx.DistinctValues())
 	}
-	if refs, _ := orIdx.LookupEq(IndexKey{Bytes: []byte("a")}); len(refs) != 3 {
-		t.Fatalf("Or(a) len=%d want 3", len(refs))
+	if refs, _ := orIdx.LookupEq(IndexKey{Bytes: []byte("a")}); len(refs) != 4 {
+		t.Fatalf("Or(a) len=%d want 4", len(refs))
 	}
 	// Nil receiver guards.
 	var nilIdx *BitmapIndex

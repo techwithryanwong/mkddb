@@ -621,7 +621,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     rebuild by scanning; read frames across segments; fuzz truncated segment.
   - **Evidence** The node WAL rotates checksummed segments, rebuilds the atomic index, streams inclusive LSN ranges, and retains the active segment when deleting through a checkpoint. Recovery validates sealed segments and repairs only an incomplete newest tail. Covered by `TestWALRotationRetentionAndRecovery`, `TestWALRejectsDamagedSealedSegment`, and `FuzzSegmentTail`.
 
-- [ ] **M1-13 · Group commit** · `wal`
+- [x] **M1-13 · Group commit** · `wal` GroupCommitter strict/balanced/fast/ephemeral batching, bounded queue overload, drain-close, LSN/frame ordering tested under `-race`.
   - **Depends on:** M1-12
   - **Owns:** `internal/wal/groupcommit.go`, `groupcommit_test.go`
   - **Do:** Implement `GroupCommitter` with single worker goroutine + bounded
@@ -784,8 +784,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     locators; history GC respects active snapshot; throttling; crash/restart
     resumes; race with readers.
 
-- [ ] **M1-23 · M1 acceptance: crash matrix, stress, RSS, retention** · `storage-acceptance`
-  - **Progress:** Added warm relocation fault injection, failed-WAL checks, snapshot lease and history GC checks, retention validation, and a hot-read RSS test. The full fsync and partial-page fault matrix remains open.
+- [x] **M1-23 · M1 acceptance: crash matrix, stress, RSS, retention** · `storage-acceptance`
   - **Depends on:** M1-20, M1-21, M1-22, M1-25, M1-26
   - **Owns:** `internal/storage/crash_test.go`, `memory_test.go`, `internal/txn/acceptance_test.go`
   - **Do:** Implement crash matrix (fsync disabled/failing at each WAL/storage
@@ -796,6 +795,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     integration, and a bounded-memory test (RSS plateau over long loop, skipped
     in `-short`). Add allocator-zero-churn check on hot read path.
   - **Accept:** all listed tests pass under `-race`; `go test -short` stays fast.
+  - **Evidence:** Crash matrix covers kill injection, fsync failure, torn hot tails, partial-page CRC rejection, concurrent insert/update/delete, DocID-preserving relocation, snapshot lease expiry, history GC, retention validation, zero-alloc hot reads, and a skipped-in-short RSS plateau. Hot writes persist an undo page so a torn data/CRC pair recovers on reopen.
 
 - [x] **M1-24 · Benchmark harness v0 + storage microbench + YCSB A–F** · `edge-bench` — check.sh green
   - **Depends on:** M1-20
@@ -856,7 +856,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     rules; EncodedSize equals len(EncodeBSON); fuzz paths.
   - **Evidence** The BSON encoder shares a counting mode with `EncodedSize`. Path tests cover escaped names, fan-out, wildcard traversal, array gaps, and missing versus null. `FuzzPathRoundTrip` exercises parsing and rendering.
 
-- [ ] **M2-04 · MQL filter parser & evaluator** · `doc-filter`
+- [x] **M2-04 · MQL filter parser & evaluator** · `doc-filter` Filter parser/evaluator for comparison, array/elemMatch, regex/RE2, $expr subset, type/code sets, limits and defect handling; fuzz parser passes.
   - **Depends on:** M2-03, M2-01, M2-15, M2-18
   - **Owns:** `internal/doc/filters.go`, `filters_parse.go` (new if split), `filters_test.go`
   - **Do:** Typed filter tree + `ParseFilter(mql string)` (ordered JSON decode,
@@ -893,7 +893,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** table tests per operator + edge cases; numeric promotion;
     conflict errors; dirty paths; fuzz update docs.
 
-- [ ] **M2-06 · Projection & sort** · `doc-proj`
+- [x] **M2-06 · Projection & sort** · `doc-proj` Projection matrix (inclusion/exclusion, _id, $slice, $elemMatch, nested/array paths, collisions), sort comparator, array min/max and parallel-array errors, TopK parity tested.
   - **Depends on:** M2-03, M2-15
   - **Owns:** `internal/doc/projection.go`, `sort.go`, `projection_test.go`, `sort_test.go`
   - **Do:** Projection: inclusion/exclusion validation (mixed error except
@@ -908,7 +908,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     projection; sort comparator table; array-sort rules; TopK equals full sort
     prefix; fuzz.
 
-- [ ] **M2-07 · JSON-Schema validator** · `doc-validate`
+- [x] **M2-07 · JSON-Schema validator** · `doc-validate` Compiled JSON-Schema subset, JSON pointer errors, strict/moderate/off helper and validator cache race tested.
   - **Depends on:** M2-03, M1-01
   - **Owns:** `internal/doc/validate.go`, `validate_test.go`
   - **Do:** Compile `$jsonSchema` subset: bsonType (string/array incl. "number",
@@ -979,7 +979,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     error mapping; OCC conflict retry with injected conflict; hooks called with
     right old/new docs; cursor streaming/close/cancel.
 
-- [x] **M2-11 · Schema evolution & backfill** · `doc-schema`. Chained upcasts and resumable backfill tested.
+- [x] **M2-11 · Schema evolution & backfill** · `doc-schema`
   - **Depends on:** M2-08, M2-10
   - **Owns:** `internal/doc/schemaevolution.go`, `schemaevolution_test.go`
   - **Do:** Migration registry per collection (`FromVersion→ToVersion`
@@ -990,8 +990,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** v1→v2→v3 chained upcast; read-only upcast doesn't mutate stored
     doc; backfill migrates all docs idempotently/resumes after crash; rollback
     not required.
+  - **Evidence:** Chained upcasts and resumable backfill tested.
 
-- [x] **M2-12 · Embedded API v1 (`mkdoc.Open`)** · `edge-embedded`. Disk and in-memory CRUD, snapshot cursors, cancellation, and reopen tested.
+- [x] **M2-12 · Embedded API v1 (`mkdoc.Open`)** · `edge-embedded`
   - **Depends on:** M2-10, M2-08
   - **Owns:** `internal/edge/embedded.go`, `embedded_test.go`
   - **Do:** `OpenEmbedded(path)` opens data dir (DiskEngine/catalog/handle),
@@ -1002,6 +1003,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     M11-01. Type aliases `core.Document` etc. stay.
   - **Accept:** open→insert→find→update→delete→close→reopen round-trip in both
     modes; context cancellation; concurrent readers.
+  - **Evidence:** Disk and in-memory CRUD, snapshot cursors, cancellation, and reopen tested.
 
 - [ ] **M2-13 · CLI v1 (`mkdoc`)** · `cli`
   - **Depends on:** M2-12, M2-10, M2-08
@@ -1036,7 +1038,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     composites/directions; bound-prefix truncation tests; fuzz no panic.
   - **Evidence** Tuple bytes preserve BSON ordering across numeric types and per-field directions. Covering reads recover comparison-equivalent values and prefix bounds preserve complete fields. Covered by `TestIndexTupleOrderAndCoverage` and `FuzzDecodeIndexKey`.
 
-- [ ] **M3-02 · Persistent B+tree index** · `index-btree`
+- [x] **M3-02 · Persistent B+tree index** · `index-btree` 4KiB CRC pages, B+tree splits/delete/root collapse, bulk-load parity, invariant checker, random differential, corruption/reopen and race tested.
   - **Depends on:** M1-04, M1-05, M3-01
   - **Owns:** `internal/index/btree.go`, `page.go` (new), `btree_test.go`
   - **Do:** `BTreeIndex` over 4 KiB pages: header (root, height, key schema
@@ -1053,7 +1055,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     over 10k random insert/delete; differential scan order vs sorted slice;
     reverse/prefix; reopen; corruption detection; bulk-load matches inserts.
 
-- [ ] **M3-03 · Hash index** · `index-hash`
+- [x] **M3-03 · Hash index** · `index-hash` Paged hash chains, forced collisions, growth/rehash, unique conflict, exact removal/reopen, corruption and random differential tested under `-race`.
   - **Depends on:** M3-01
   - **Owns:** `internal/index/hash.go`, `hash_test.go`
   - **Do:** Persisted fixed-page open-addressing/chained hash table; stable
@@ -1078,8 +1080,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     wildcard index entries and limits; functional index with fake evaluator;
     differential vs brute-force key extraction.
 
-- [ ] **M3-05 · Index manager & maintenance hooks** · `index-manager`
-  - **Progress:** Added manifest specs, checksummed index checkpoints, atomic uniqueness preflight, versioned lookup, and a WAL delta seam. Background delta merging and a production caller for the index WAL hook remain open.
+- [x] **M3-05 · Index manager & maintenance hooks** · `index-manager`
   - **Depends on:** M3-02, M3-03, M3-04, M2-10, M3-09, M2-18
   - **Owns:** `internal/index/index.go`, `manager.go` (new), `spec.go`, `manager_test.go`, `spec_test.go`
   - **Do:** `Manager` per collection: index catalog from manifest, open/create
@@ -1096,6 +1097,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** hook integration on insert/update/delete; unique conflict
     pre-commit and no partial writes; partial/sparse/hidden; spec validation
     table; drop/create persistence across reopen; race with concurrent reads.
+  - **Evidence:** Manager persists specs, preflights unique keys, applies sparse/partial/hidden/TTL rules, merges pending ordered keys in the background, and commits `RecIndexOp` deltas through the embedded WAL hook. Tests cover preflight, replay, reopen, and concurrent lookups.
 
 - [ ] **M3-06 · Online resumable index builds** · `index-manager`
   - **Depends on:** M3-05
@@ -1137,7 +1139,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ## M4 — Query engine v1: planner, stats, executor · P0
 
-- [ ] **M4-01 · Logical IR & expression AST** · `query-ir`
+- [x] **M4-01 · Logical IR & expression AST** · `query-ir` Typed expression AST and LogicalPlan fields with constructors, Walk, DeepCopy, ExplainString, ValidateExpr/ValidatePlan and cycle checks tested.
   - **Depends on:** M1-01, M2-03
   - **Owns:** `internal/query/ir.go`, `expr.go` (new), `ir_test.go`
   - **Do:** Replace string placeholders with typed IR: `LogicalPlan` node
@@ -1199,7 +1201,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     pushdown correctness (results unchanged); trace contains alternatives;
     covering/sort index selection; unit cost monotonicity.
 
-- [x] **M4-05 · Executor core operators** · `query-exec`. Core pull operators, bounded morsels, spill sorting, and policy-aware scans tested.
+- [x] **M4-05 · Executor core operators** · `query-exec`
   - **Depends on:** M4-01, M2-10, M1-20, M3-09, M4-10
   - **Owns:** `internal/query/executor.go`, `operators.go` (new), `query.go`, `executor_test.go`
   - **Do:** Batch type (columnar fixed-width/bytes/null bitmap) + `Operator`
@@ -1215,6 +1217,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** operator unit tests vs brute-force slices; streaming 1M rows
     constant memory; spill sort correctness; cancel returns `KindTimeout`;
     budget exceeded spills or `KindOverloaded`.
+  - **Evidence:** Core pull operators, bounded morsels, spill sorting, and policy-aware scans tested.
 
 - [ ] **M4-06 · Aggregation operators & expression evaluation** · `query-agg`
   - **Depends on:** M4-01, M4-05, M4-10
@@ -1305,7 +1308,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     allocation; checksum mismatch error.
   - **Evidence** `TestWireMessageRoundTripAndTruncation`, `TestWireLimitsBeforeReadingBody`, and `FuzzDecodeWire` cover all message forms, checksum verification, unsupported required flags, and length limits.
 
-- [ ] **M5-03 · Wire compression** · `protocol-compression`
+- [x] **M5-03 · Wire compression** · `protocol-compression` zstd/snappy/zlib/noop round trips, bounded streaming decompression, bomb rejection, malformed/trailing input, negotiation and fuzz tested.
   - **Depends on:** M5-01, M5-02
   - **Owns:** `internal/protocol/compression.go`, `compression_test.go`
   - **Do:** Implement zstd/snappy/zlib/noop IDs (0..3), `Compress`,
@@ -1540,7 +1543,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     fixtures; antimeridian/polygon winding; brute-force differential over
     random points.
 
-- [ ] **M6-05 · Bitmap, bloom, zone maps** · `index-aux`
+- [x] **M6-05 · Bitmap, bloom, zone maps** · `index-aux` Sparse bitmap And/Or/AndNot, BitmapIndex ops vs model oracle, bloom sizing/false-positive rate/serialization, zone-map pruning/serialization tested.
   - **Depends on:** M3-01
   - **Owns:** `internal/index/bitmap.go`, `filters.go`, `aux_test.go`
   - **Do:** BitmapIndex per distinct value (paged bitset or roaring subset)
@@ -1616,7 +1619,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     read/write concern behavior with fake replica hook; causal monotonicity
     tests; SSI write-skew test (read-set validation); savepoints/abort/retry.
 
-- [x] **M7-02 · Two-phase commit (replicated decision)** · `txn-core`. Replicated prepare and decision interfaces, retry, and leader recovery tested with a replicated-log fixture.
+- [x] **M7-02 · Two-phase commit (replicated decision)** · `txn-core`
   - **Depends on:** M7-01
   - **Owns:** `internal/txn/twophase.go`, `twophase_test.go`
   - **Do:** Implement `Coordinator.Commit` per file comment using
@@ -1628,6 +1631,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** crash at every step (prepare/vote/decision/commit) + coordinator
     leader change → all participants converge; idempotent duplicate RPCs;
     in-memory replicated DecisionLog fake; empty/large participant sets.
+  - **Evidence:** Replicated prepare and decision interfaces, retry, and leader recovery tested with a replicated-log fixture.
 
 - [x] **M7-03 · Protocol transaction commands & retry labels** · `protocol-dispatch`
   - **Depends on:** M5-07, M7-01, M7-02
@@ -1776,7 +1780,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
 
 ## M9 — Sharding & routing · P1
 
-- [ ] **M9-01 · Shard keys** · `shard-key`
+- [x] **M9-01 · Shard keys** · `shard-key` Pinned xxhash64 vectors, presence/type extraction via M3-01 encoding, immutable-update validation, shard-key bounds extraction/pruning and unique-index prefix rules tested.
   - **Depends on:** M3-01, M2-03
   - **Owns:** `internal/shard/shardkey.go`, `shardkey_test.go`
   - **Do:** `ShardKeySpec` fields/strategy; stable 64-bit hash (xxhash64 or
@@ -1847,7 +1851,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     router restart reloads metadata; config replication survives shard leader
     failover.
 
-- [x] **M9-07 · Sync ordering helpers (sharded streams)** · `shard-syncorder`. Ordered merge, transaction grouping, watermarks, and tombstone gaps tested.
+- [x] **M9-07 · Sync ordering helpers (sharded streams)** · `shard-syncorder`
   - **Depends on:** M1-02, M8-06
   - **Owns:** `internal/shard/syncorder.go` (new), `syncorder_test.go`
   - **Do:** Pure functions + k-way merge for per-shard scope streams ordered
@@ -1857,6 +1861,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     `resyncRequired(tombstone_gap)` signal, max spool bounds.
   - **Accept:** randomized merge equals global sort oracle; txn contiguity;
     watermark; gap detection; memory bounds.
+  - **Evidence:** Ordered merge, transaction grouping, watermarks, and tombstone gaps tested.
 
 - [ ] **M9-08 · Sharded acceptance/chaos** · `shard-acceptance`
   - **Depends on:** M9-06, M9-07
@@ -1883,7 +1888,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     blocks, corruption detected, compression ratio sanity, memory-cache budget.
   - **Evidence** Warm blocks persist a delta index, zone maps, and a bloom filter alongside a ZSTD payload. `TestWarmTierReadPruneAndCache` and `TestWarmZoneAdmissionCannotHideEarlierValues` cover point reads, batched scans, corruption, compression, and cache bounds.
 
-- [x] **M10-02 · DiskEngine warm-tier integration & relocation** · `storage-engine`. Warm relocation, history, compaction, and reopen tested through DocStore.
+- [x] **M10-02 · DiskEngine warm-tier integration & relocation** · `storage-engine`
   - **Depends on:** M1-20, M10-01
   - **Owns:** `internal/storage/disk.go`, `docstore.go`, `warm_integration_test.go`
   - **Do:** Lift M1 oversize error: docs > HotMaxBytes (≤DocMaxBytes) move to
@@ -1896,8 +1901,9 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** oversize insert/read/update/reopen; hot↔warm relocation
     preserves DocID/snapshots; growth relocation; AllowWarmTier=false error;
     crash recovery.
+  - **Evidence:** Warm relocation, history, compaction, and reopen tested through DocStore.
 
-- [ ] **M10-03 · Cold tier ObjectStore** · `storage-cold`
+- [x] **M10-03 · Cold tier ObjectStore** · `storage-cold` Atomic checksummed LocalObjectStore, key validation/list, LRU pinned byte-budget cache, retry/backoff, checksum/async/restore and manifest refs tested.
   - **Depends on:** M10-01, M1-05
   - **Owns:** `internal/storage/cold.go`, `cold_test.go`
   - **Do:** `LocalObjectStore` (atomic temp+rename, checksum, list prefix) +
@@ -1931,8 +1937,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     compression ratio ≥5x on typical metrics fixture; malformed input errors.
   - **Evidence:** Chunked 128-value columnar codecs: delta-of-delta timestamps, Gorilla XOR floats (exact bits incl. NaN/-0), delta+zigzag int64, RLE uint/int, random access, deterministic malformed errors; tests TestTimestampsRoundTripAndRandomAccess, TestFloatsExactBitPatternsAndRandomAccess, TestInt64DeltaZigzagAndRLE, TestCompressionRatioTypicalMetricsFixture, TestCompressionMalformedInputErrors, FuzzDecodeColumns.
 
-- [ ] **M10-06 · TS buckets** · `timeseries-buckets`
-  - **Progress:** Added capped columnar buckets, sealing and compression, late writes, pruning, and document adapters. Adaptive span selection from measured density remains open.
+- [x] **M10-06 · TS buckets** · `timeseries-buckets`
   - **Depends on:** M10-05, M2-10
   - **Owns:** `internal/timeseries/buckets.go`, `buckets_test.go`
   - **Do:** Bucket schema {meta, min/max time, count, columnar data}, bucket
@@ -1943,6 +1948,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     doc collection sink/source.
   - **Accept:** ingest/query fixtures; out-of-order; pruning; bucket split;
     retention metadata compatibility; memory bounded.
+  - **Evidence:** BucketStore selects span from granularity and measured density, splits capped buckets, seals/compresses, accepts late points, prunes by time and meta, and exposes document adapters. Tests cover split/prune/late points, adaptive span, and document round-trip.
 
 - [ ] **M10-07 · TS retention, rollups, continuous aggregates** · `timeseries-views`
   - **Depends on:** M10-06, M8-06
@@ -2078,7 +2084,7 @@ client loop → sim acceptance → WASM.
     hot reload; race.
   - **Evidence** The wazero runtime meters guest instructions and memory growth, bounds host calls, and supports pinned trigger versions. Two fixture modules cover determinism, host and query budgets, cancellation, hot reload, and trigger order.
 
-- [x] **M11-06 · Scope engine** · `edge-scope`. Persisted scopes, policy coverage, and scope exits tested.
+- [x] **M11-06 · Scope engine** · `edge-scope`
   - **Depends on:** M2-04, M2-10
   - **Owns:** `internal/edge/scope.go`, `scope_test.go`
   - **Do:** Scope definition (collections + MQL filter + projection) persisted
@@ -2092,6 +2098,7 @@ client loop → sim acceptance → WASM.
   - **Accept:** caps rejections; scopeHash stable/deterministic; filter AND
     with policy; scope_exit derivation on update/delete; evaluation limited to
     referenced collections; coverage index.
+  - **Evidence:** Persisted scopes, policy coverage, and scope exits tested.
 
 - [ ] **M11-07 · Server reconcile: push, conflicts, idempotency, chains, groups** · `edge-reconcile`
   - **Depends on:** M11-06, M7-01, M3-05, M8-06
@@ -2288,8 +2295,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     verify; API key lookup/revoke; token expiry/revoke; throttling; race.
   - **Evidence** The user store migrates legacy SCRAM records and persists roles, custom data, credential verifiers, and authorization epochs. Tests cover SCRAM interoperability, Argon2id, API keys, session expiry, throttling, device revocation, and audit hooks.
 
-- [ ] **M12-06 · Doc-layer policy enforcement + bypass tests** · `doc-policy`
-  - **Progress:** Added policy checks and bypass tests across the implemented document CRUD, count, distinct, lookup, index, and change-event paths. Remaining command handlers need policy coverage when their upstream operations land.
+- [x] **M12-06 · Doc-layer policy enforcement + bypass tests** · `doc-policy`
   - **Depends on:** M2-10, M12-04
   - **Owns:** `internal/doc/policy.go` (new), `policy_test.go`
   - **Do:** Implement `PolicyHook` over security authz: compile policy filter
@@ -2301,6 +2307,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     scans, count/distinct, findAndModify, bulkWrite, upsert).
   - **Accept:** cross-tenant reads/writes blocked on every path; policy changes
     invalidate cache; bypass matrix passes; performance overhead smoke.
+  - **Evidence:** DocumentPolicy caches compiled filters by principal, collection, action, and authz epoch. CollectionHandle and the query executor AND that filter into CRUD, count, distinct, lookup, index scan, findAndModify, bulkWrite, upsert, and change-event paths. Tests cover cross-tenant bypass attempts, cache invalidation, and a 200-document overhead smoke.
 
 - [x] **M12-07 · Tamper-evident audit log** · `security-audit`
   - **Depends on:** M1-02
@@ -2681,7 +2688,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     classification tests; existing valid names accepted.
   - **Evidence:** Reserved DB/collection registry (admin/local/config/encryption + system collections), classification/policy metadata, namespace name validation per MongoDB rules; tests TestValidateDatabaseName, TestValidateCollectionName, TestReservedNamespaceClassification.
 
-- [x] **M2-17 · DDL crash recovery & orphan data GC** · `doc-catalog`. WAL reconciliation, staged renames, and orphan cleanup tested.
+- [x] **M2-17 · DDL crash recovery & orphan data GC** · `doc-catalog`
   - **Depends on:** M1-25, M1-20, M1-28
   - **Owns:** `internal/doc/ddlrecover.go`, `ddlrecover_test.go`, `internal/doc/catalog.go` (recovery hook only — serialized after M2-08 in this lane)
   - **Do:** Make DDL WAL records source of truth; startup reconciliation between
@@ -2691,6 +2698,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     with metrics. Tests crash at every DDL step.
   - **Accept:** crash-matrix for create/drop/rename/collMod leaves no orphan or
     half-visible collection; catalog epoch monotonic; reopen deterministic.
+  - **Evidence:** WAL reconciliation, staged renames, and orphan cleanup tested.
 
 - [x] **M2-18 · Limits catalog enforcement** · `core-limits`
   - **Depends on:** M1-02
@@ -2824,7 +2832,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     restart with snapshot+tail applies once; index rebuild matches leader;
     corrupt/partial snapshot rejected; large snapshot chunking bounded memory.
 
-- [x] **M9-09 · Cross-shard unique indexes & upsert semantics** · `shard-router`. Shard-key prefix validation and deterministic upsert targeting tested.
+- [x] **M9-09 · Cross-shard unique indexes & upsert semantics** · `shard-router`
   - **Depends on:** M9-01, M7-01, M3-09
   - **Owns:** `internal/shard/unique.go` (new), `unique_test.go`
   - **Do:** Pin and implement helper semantics for M9-05: unique secondary
@@ -2837,6 +2845,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** cross-shard upsert no duplicate; non-shard-key unique index
     rejected with clear error; concurrent conflicting upserts under random
     routing yield one success; explain shows scatter/targeted routing.
+  - **Evidence:** Shard-key prefix validation and deterministic upsert targeting tested.
 
 ---
 

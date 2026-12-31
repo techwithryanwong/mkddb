@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
@@ -24,10 +25,15 @@ type DDLCrashRecoveryReport struct {
 
 func ReconcileDDL(dataDir string) (DDLCrashRecoveryReport, error) {
 	c := newCatalog(dataDir)
-	if err := c.load(); err != nil {
+	if _, err := os.Stat(dataDir); os.IsNotExist(err) {
+		return DDLCrashRecoveryReport{}, nil
+	}
+	unlock, err := c.lockDDL()
+	if err != nil {
 		return DDLCrashRecoveryReport{}, err
 	}
-	return c.reconcile()
+	defer unlock()
+	return c.loadAndReconcile()
 }
 
 func appendCatalogDDL(dir string, data []byte) error {
@@ -86,6 +92,11 @@ func (c *Catalog) reconcile() (DDLCrashRecoveryReport, error) {
 		if err != nil {
 			return report, err
 		}
+		n, err := c.cleanOrphanCollections(latest, known)
+		if err != nil {
+			return report, err
+		}
+		report.OrphansRemoved += n
 		if latest.Epoch > c.epoch {
 			if err = writeCatalogImage(c.path(), data); err != nil {
 				return report, err
@@ -124,7 +135,25 @@ func validateCatalogImage(image catalogFile) error {
 }
 
 func safeCatalogSegment(s string) bool {
-	return s != "" && s != "." && s != ".." && filepath.Base(s) == s
+	return s != "" && s != "." && s != ".." && filepath.Base(s) == s && !strings.ContainsAny(s, "\\/\x00")
+}
+
+func (c *Catalog) databaseDir(db string) (string, error) {
+	if !safeCatalogSegment(db) || db == storage.WALDirName {
+		return "", core.Newf(core.KindValidation, "invalid catalog database path %q", db)
+	}
+	path := filepath.Join(c.dataDir, db)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", core.Newf(core.KindCorrupt, "invalid catalog database directory %q", db)
+	}
+	return path, nil
 }
 
 func (c *Catalog) reconcileImage(image catalogFile, known map[string]CatalogEntry) (DDLCrashRecoveryReport, error) {
@@ -141,7 +170,11 @@ func (c *Catalog) reconcileImage(image catalogFile, known map[string]CatalogEntr
 		if !safeCatalogSegment(e.Database) || !safeCatalogSegment(e.Name) {
 			return report, core.Newf(core.KindCorrupt, "invalid catalog path")
 		}
-		path := filepath.Join(c.dataDir, e.Database, e.Name)
+		parent, err := c.databaseDir(e.Database)
+		if err != nil {
+			return report, err
+		}
+		path := filepath.Join(parent, e.Name)
 		// Lstat avoids following a collection symlink into an unrelated tree.
 		fi, err := os.Lstat(path)
 		if os.IsNotExist(err) {
@@ -182,8 +215,11 @@ func (c *Catalog) reconcileImage(image catalogFile, known map[string]CatalogEntr
 		report.OrphansRemoved++
 	}
 	for _, e := range image.Entries {
-		path := filepath.Join(c.dataDir, e.Database, e.Name)
-		parent := filepath.Dir(path)
+		parent, err := c.databaseDir(e.Database)
+		if err != nil {
+			return report, err
+		}
+		path := filepath.Join(parent, e.Name)
 		if err := os.MkdirAll(parent, 0755); err != nil {
 			return report, err
 		}
@@ -263,4 +299,70 @@ func removeCatalogTemp(path string) error {
 		return err
 	}
 	return storage.DefaultVFS.SyncDir(filepath.Dir(path))
+}
+
+func (c *Catalog) cleanOrphanCollections(image catalogFile, known map[string]CatalogEntry) (int, error) {
+	dbs := make(map[string]bool)
+	for _, e := range known {
+		dbs[e.Database] = true
+	}
+	for _, db := range image.Databases {
+		if safeCatalogSegment(db) {
+			dbs[db] = true
+		}
+	}
+	live := make(map[string]bool, len(image.Entries))
+	for _, e := range image.Entries {
+		live[c.key(e.Database, e.Name)] = true
+	}
+	removed := 0
+	for db := range dbs {
+		parent, err := c.databaseDir(db)
+		if err != nil {
+			return removed, err
+		}
+		entries, err := os.ReadDir(parent)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return removed, err
+		}
+		dirty := false
+		for _, entry := range entries {
+			if !entry.IsDir() || live[c.key(db, entry.Name())] {
+				continue
+			}
+			path := filepath.Join(parent, entry.Name())
+			manifest, err := storage.LoadManifest(path)
+			if err != nil {
+				return removed, err
+			}
+			if manifest == nil {
+				_, err := os.Stat(storage.ManifestPath(path) + ".tmp")
+				if os.IsNotExist(err) {
+					_, err = os.Stat(filepath.Join(path, storage.LocatorFileName))
+				}
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil {
+					return removed, err
+				}
+			} else if manifest.Name != db+"."+entry.Name() {
+				continue
+			}
+			if err = os.RemoveAll(path); err != nil {
+				return removed, err
+			}
+			dirty = true
+			removed++
+		}
+		if dirty {
+			if err = storage.DefaultVFS.SyncDir(parent); err != nil {
+				return removed, err
+			}
+		}
+	}
+	return removed, nil
 }

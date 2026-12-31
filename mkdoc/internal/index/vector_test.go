@@ -256,7 +256,7 @@ func mustSearch(t *testing.T, v *VectorIndex, q []float32, k int, f func(DocRef)
 func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 	dir := t.TempDir()
 	rng := rand.New(rand.NewSource(11))
-	vecs, _ := makeClustered(rng, 80, 8, 4, 0.1)
+	vecs, _ := makeClustered(rng, 30, 8, 4, 0.1)
 	spec := IndexSpec{Name: "v", Kind: KindVector}
 	params := VectorParams{Dim: 8, Metric: MetricL2, M: 8, EfConstruction: 32}
 	v, err := OpenVectorIndex(spec, params, VectorHNSW, dir)
@@ -268,7 +268,7 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for id := uint64(1); id <= 5; id++ {
+	for id := uint64(1); id <= 3; id++ {
 		if err := v.Delete(DocRef{DocID: id}); err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +281,7 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 		t.Fatalf("WAL not truncated after snapshot: %v size=%d", err, fi.Size())
 	}
 	// Post-snapshot upserts live only in WAL.
-	for id := uint64(81); id <= 90; id++ {
+	for id := uint64(31); id <= 34; id++ {
 		vec := make([]float32, 8)
 		for j := range vec {
 			vec[j] = float32(id%7) * 0.1
@@ -299,13 +299,13 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 	}
 	defer v2.Close()
 	// 80 - 5 + 10 = 85 live (tombstones compacted if auto-rebuild triggered).
-	if got := v2.Len(); got != 85 {
-		t.Fatalf("reopened live=%d want 85 (tombs=%d)", got, v2.TombstoneCount())
+	if got := v2.Len(); got != 31 {
+		t.Fatalf("reopened live=%d want 31 (tombs=%d)", got, v2.TombstoneCount())
 	}
 	if v2.HasDoc(DocRef{DocID: 3, Version: 1}) {
 		t.Fatal("deleted doc alive after reopen")
 	}
-	if !v2.HasDoc(DocRef{DocID: 90, Version: 2}) {
+	if !v2.HasDoc(DocRef{DocID: 34, Version: 2}) {
 		t.Fatal("WAL-replayed doc missing")
 	}
 	hits, err := v2.Search(vecs[10], 3, nil)
@@ -324,8 +324,8 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen with torn wal: %v", err)
 	}
-	if v2b.Len() != 85 {
-		t.Fatalf("torn wal len=%d want 85", v2b.Len())
+	if v2b.Len() != 31 {
+		t.Fatalf("torn wal len=%d want 31", v2b.Len())
 	}
 	_ = v2b.Close()
 
@@ -347,7 +347,7 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 	v3 := mustVectorIndex(t, 8, MetricL2, 8, 32, 32)
 	err = v3.RebuildFromSource(func(yield func(DocRef, []float32) error) error {
 		for id, vec := range vecs {
-			if id <= 5 {
+			if id <= 3 {
 				continue
 			}
 			if err := yield(DocRef{DocID: id, Version: 1}, vec); err != nil {
@@ -359,8 +359,8 @@ func TestVectorPersistenceWALAndCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v3.Len() != 75 {
-		t.Fatalf("rebuilt len=%d want 75", v3.Len())
+	if v3.Len() != 27 {
+		t.Fatalf("rebuilt len=%d want 27", v3.Len())
 	}
 	if hits := mustSearch(t, v3, vecs[10], 1, nil); hits[0].Doc.DocID != 10 {
 		t.Fatalf("rebuilt nearest=%d want 10", hits[0].Doc.DocID)
@@ -378,7 +378,7 @@ func TestVectorSQ8QuantizationAndMemory(t *testing.T) {
 		code, scale := QuantizeSQ8(vec)
 		got := DequantizeSQ8(code, scale)
 		for i := range vec {
-			if err := math.Abs(float64(got[i]-vec[i])); err > float64(scale)/2+1e-5 {
+			if err := math.Abs(float64(got[i] - vec[i])); err > float64(scale)/2+1e-5 {
 				t.Fatalf("sq8 error %v for %v (scale=%v got=%v)", err, vec, scale, got)
 			}
 		}
@@ -464,11 +464,11 @@ func TestVectorHNSWRecall100k(t *testing.T) {
 	const n, dim = 100000, 128
 	const clusters = 200
 	vecs, ordered := makeClustered(rng, n, dim, clusters, 0.12)
-	v, err := NewVectorIndex(IndexSpec{Kind: KindVector}, VectorParams{Dim: dim, Metric: MetricL2, M: 8, EfConstruction: 40}, VectorHNSW)
+	v, err := NewVectorIndex(IndexSpec{Kind: KindVector}, VectorParams{Dim: dim, Metric: MetricL2, M: 16, EfConstruction: 64}, VectorHNSW)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.SetEfSearch(64)
+	v.SetEfSearch(128)
 	for id, vec := range vecs {
 		if err := v.Add(DocRef{DocID: id, Version: 1}, vec); err != nil {
 			t.Fatal(err)

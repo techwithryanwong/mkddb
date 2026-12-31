@@ -26,6 +26,7 @@ type SyncSource struct {
 }
 
 type SyncCheckpoint struct {
+	Watermark txn.ClusterTime
 	Sequences map[string]uint64
 }
 
@@ -84,7 +85,7 @@ func (h *syncHeap) Pop() any {
 // to one transaction are emitted together, in order of the group's first entry.
 // The callback must atomically apply the group and any checkpoint it persists.
 func MergeSync(sources []SyncSource, checkpoint SyncCheckpoint, maxEntries int, maxBytes int64, emit func([]SyncEntry) error) (SyncMergeResult, error) {
-	result := SyncMergeResult{Checkpoint: SyncCheckpoint{Sequences: make(map[string]uint64)}}
+	result := SyncMergeResult{Checkpoint: SyncCheckpoint{Sequences: make(map[string]uint64), Watermark: checkpoint.Watermark}}
 	for shard, seq := range checkpoint.Sequences {
 		result.Checkpoint.Sequences[shard] = seq
 	}
@@ -182,6 +183,7 @@ func MergeSync(sources []SyncSource, checkpoint SyncCheckpoint, maxEntries int, 
 				spoolBytes -= syncEntrySize(e)
 			}
 		}
+		result.Checkpoint.Watermark = clock
 	}
 	return result, nil
 }

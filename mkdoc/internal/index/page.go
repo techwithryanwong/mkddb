@@ -58,24 +58,24 @@ const (
 	btreePageLeaf     uint8 = 3
 	btreePageFree     uint8 = 4
 
-	btreeMagic              = "MKBT"
-	btreeFormatVersion      = uint32(1)
-	btreeKeySchemaVersion   = uint32(1)
-	btreeLeafEntryOverhead  = 2 + 8 + 8     // keyLen + docID + version
+	btreeMagic               = "MKBT"
+	btreeFormatVersion       = uint32(1)
+	btreeKeySchemaVersion    = uint32(1)
+	btreeLeafEntryOverhead   = 2 + 8 + 8     // keyLen + docID + version
 	btreeInternalSepOverhead = 2 + 8 + 8 + 4 // keyLen + docID + version + rightChild
-	btreeMaxKeyLen          = core.MaxIndexKeyBytes
+	btreeMaxKeyLen           = core.MaxIndexKeyBytes
 )
 
 // meta body offsets
 const (
-	btreeMetaVersionOff     = 40
-	btreeMetaKeySchemaOff   = 44
-	btreeMetaRootOff        = 48
-	btreeMetaHeightOff      = 52
-	btreeMetaEntryCountOff  = 56
-	btreeMetaSpecHashOff    = 64
-	btreeMetaPageAllocOff   = 72
-	btreeMetaFreeHeadOff    = 76
+	btreeMetaVersionOff    = 40
+	btreeMetaKeySchemaOff  = 44
+	btreeMetaRootOff       = 48
+	btreeMetaHeightOff     = 52
+	btreeMetaEntryCountOff = 56
+	btreeMetaSpecHashOff   = 64
+	btreeMetaPageAllocOff  = 72
+	btreeMetaFreeHeadOff   = 76
 )
 
 var btreeCRCTable = crc32.MakeTable(crc32.Castagnoli)

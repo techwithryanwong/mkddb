@@ -262,7 +262,8 @@ func Decompress(algo Compressor, b []byte, maxOut int) ([]byte, error) {
 		}
 		return out, nil
 	case CompZlib:
-		zr, err := zlib.NewReader(bytes.NewReader(b))
+		br := bytes.NewReader(b)
+		zr, err := zlib.NewReader(br)
 		if err != nil {
 			return nil, core.Wrap(core.KindCorrupt, err, "zlib decompress: invalid stream")
 		}
@@ -273,6 +274,9 @@ func Decompress(algo Compressor, b []byte, maxOut int) ([]byte, error) {
 		}
 		if cerr != nil {
 			return nil, core.Wrap(core.KindCorrupt, cerr, "zlib decompress: checksum failure")
+		}
+		if br.Len() != 0 {
+			return nil, core.Newf(core.KindCorrupt, "zlib decompress: %d trailing bytes after stream", br.Len())
 		}
 		return out, nil
 	case CompZstd:

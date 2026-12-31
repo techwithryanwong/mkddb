@@ -922,6 +922,22 @@ func (d *DiskEngine) manifestFilesLocked(cp *diskCollection) []ManifestFile {
 		}
 		files = append(files, ManifestFile{Kind: kind, Name: name, SizeBytes: fi.Size(), Path: name})
 	}
+	if cp.warm != nil {
+		if entries, err := d.vfs.ReadDir(filepath.Join(cp.dir, "warm")); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if entry.IsDir() || !strings.HasPrefix(name, "warm-") ||
+					!(strings.HasSuffix(name, ".blk") || strings.HasSuffix(name, ".blk.version")) {
+					continue
+				}
+				rel := filepath.Join("warm", name)
+				if info, err := d.vfs.Stat(filepath.Join(cp.dir, rel)); err == nil {
+					files = append(files, ManifestFile{Kind: "warm", Name: name, Path: rel, SizeBytes: info.Size()})
+				}
+			}
+			sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+		}
+	}
 	return files
 }
 
@@ -1005,6 +1021,18 @@ func (d *DiskEngine) Stats() EngineStats {
 					}
 					return nil
 				})
+			}
+			if cp.warm != nil {
+				cp.warm.mu.RLock()
+				for _, block := range cp.warm.blocks {
+					stats.WarmBytes += uint64(block.meta.CompressedLen)
+				}
+				cp.warm.mu.RUnlock()
+				for pos := uint64(1); pos <= cp.locator.Slots(); pos++ {
+					if loc, ok, _ := cp.locator.Lookup(core.DocID(pos)); ok && loc.Tier == TierWarm {
+						stats.Docs++
+					}
+				}
 			}
 		}
 		cp.mu.RUnlock()
@@ -1270,5 +1298,26 @@ func (d *DiskEngine) AttachCollection(name string) error {
 	}
 	d.collections[name] = cp
 	d.nextCollectionID = max(d.nextCollectionID, m.CollectionID)
+	return nil
+}
+
+// StoreIndexSpecs updates the authoritative index definitions without racing a
+// storage checkpoint or replacing the rest of the collection manifest.
+func (d *DiskEngine) StoreIndexSpecs(name string, encoded []byte) error {
+	cp, err := d.getCollection(name)
+	if err != nil {
+		return err
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if cp.closed {
+		return os.ErrClosed
+	}
+	updated := *cp.manifest
+	updated.IndexSpecs = append(json.RawMessage(nil), encoded...)
+	if err = storeManifestVFS(d.vfs, cp.dir, &updated); err != nil {
+		return err
+	}
+	cp.manifest = &updated
 	return nil
 }

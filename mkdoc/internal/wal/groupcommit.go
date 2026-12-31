@@ -229,10 +229,13 @@ func (g *GroupCommitter) Commit(payload []byte, level core.DurabilityLevel) (cor
 	if err := level.Validate(); err != nil {
 		return 0, err
 	}
-	if len(payload) > MaxFramePayload {
+	if len(payload) > MaxFramePayload+FrameHeaderSize {
 		return 0, core.Newf(core.KindValidation, "WAL payload %d exceeds maximum frame payload %d", len(payload), MaxFramePayload)
 	}
 	body := framePayloadOf(payload)
+	if len(body) > MaxFramePayload {
+		return 0, core.Newf(core.KindValidation, "WAL frame payload %d exceeds maximum %d", len(body), MaxFramePayload)
+	}
 	frame, err := encodeFrameForLSN(0, body)
 	if err != nil {
 		return 0, err
@@ -274,8 +277,11 @@ func framePayloadOf(payload []byte) []byte {
 	if len(payload) >= FrameHeaderSize+recordCommonHeaderSize {
 		plen := int(binary.LittleEndian.Uint32(payload[0:4]))
 		if plen == len(payload)-FrameHeaderSize && plen >= recordCommonHeaderSize && plen <= MaxFramePayload {
-			if typ := payload[FrameHeaderSize]; typ <= byte(RecCheckpoint) {
-				return payload[FrameHeaderSize:]
+			body := payload[FrameHeaderSize:]
+			lsn := core.LSN(binary.LittleEndian.Uint64(payload[4:12]))
+			if typ := body[0]; typ <= byte(RecCheckpoint) &&
+				checksumPayload(lsn, body) == binary.LittleEndian.Uint32(payload[12:16]) {
+				return body
 			}
 		}
 	}

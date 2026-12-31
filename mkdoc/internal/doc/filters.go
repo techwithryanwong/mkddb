@@ -22,8 +22,11 @@ import (
 //     $mod, $expr (aggregation expression subset)
 //   - array: $all $elemMatch $size
 //   - bitwise: reserved for a later milestone (KindUnsupported today)
-//   - $text and geo operators are reserved for M6 (KindUnsupported today);
-//     $where is never supported.
+//   - evaluation: $text (fallback Unicode token/phrase/negation match) and
+//     field-level geo operators $near/$nearSphere/$geoWithin/$geoIntersects
+//     (exact GeoJSON/legacy-coordinate geometry fallback; planner metadata via
+//     Filter.Metadata/RequiresTextIndex/RequiresGeoIndex); $where is never
+//     supported.
 //
 // Semantics implemented (Mongo-compatible):
 //   - an array field matches a scalar predicate if any element (recursively
@@ -48,6 +51,7 @@ type filterState struct {
 	fields  []string
 	explain string
 	empty   bool
+	meta    searchFilterMeta
 }
 
 type filterNode interface {
@@ -125,9 +129,23 @@ func (f *Filter) Match(doc core.Document) (bool, error) {
 	return st.node.match(doc)
 }
 
-// MatchesBSON decodes raw BSON and evaluates the filter. Malformed BSON returns
+// MatchesBSON reads a single top-level field directly when possible. Malformed BSON returns
 // its decode error (KindCorrupt/KindValidation).
 func (f *Filter) MatchesBSON(raw []byte) (bool, error) {
+	state, err := f.ensureState()
+	if err != nil {
+		return false, err
+	}
+	if field, ok := state.node.(*filterField); ok && len(field.path.Segments) == 1 {
+		value, present, err := codec.DecodeBSONField(raw, field.path.Segments[0].Raw)
+		if err != nil {
+			return false, err
+		}
+		if !present {
+			return field.matchValues(nil)
+		}
+		return field.matchValues([]core.Value{value})
+	}
 	doc, err := codec.DecodeBSON(raw)
 	if err != nil {
 		return false, err
@@ -175,6 +193,9 @@ func mqBuildFilterState(node filterNode) *filterState {
 	}
 	fieldSet := make(map[string]struct{})
 	node.collectFields(fieldSet)
+	if collector, ok := node.(interface{ collectSearchMeta(*searchFilterMeta) }); ok {
+		collector.collectSearchMeta(&st.meta)
+	}
 	st.fields = make([]string, 0, len(fieldSet))
 	for k := range fieldSet {
 		st.fields = append(st.fields, k)
@@ -218,6 +239,13 @@ func (n filterAnd) collectFields(dst map[string]struct{}) {
 		c.collectFields(dst)
 	}
 }
+func (n filterAnd) collectSearchMeta(meta *searchFilterMeta) {
+	for _, c := range n {
+		if collector, ok := c.(interface{ collectSearchMeta(*searchFilterMeta) }); ok {
+			collector.collectSearchMeta(meta)
+		}
+	}
+}
 func (n filterAnd) explainInto(b *strings.Builder, indent int) {
 	mqWriteIndent(b, indent)
 	b.WriteString("AND\n")
@@ -243,6 +271,13 @@ func (n filterOr) match(doc core.Document) (bool, error) {
 func (n filterOr) collectFields(dst map[string]struct{}) {
 	for _, c := range n {
 		c.collectFields(dst)
+	}
+}
+func (n filterOr) collectSearchMeta(meta *searchFilterMeta) {
+	for _, c := range n {
+		if collector, ok := c.(interface{ collectSearchMeta(*searchFilterMeta) }); ok {
+			collector.collectSearchMeta(meta)
+		}
 	}
 }
 func (n filterOr) explainInto(b *strings.Builder, indent int) {
@@ -272,6 +307,13 @@ func (n filterNor) collectFields(dst map[string]struct{}) {
 		c.collectFields(dst)
 	}
 }
+func (n filterNor) collectSearchMeta(meta *searchFilterMeta) {
+	for _, c := range n {
+		if collector, ok := c.(interface{ collectSearchMeta(*searchFilterMeta) }); ok {
+			collector.collectSearchMeta(meta)
+		}
+	}
+}
 func (n filterNor) explainInto(b *strings.Builder, indent int) {
 	mqWriteIndent(b, indent)
 	b.WriteString("NOR\n")
@@ -287,7 +329,10 @@ type filterField struct {
 }
 
 func (n *filterField) match(doc core.Document) (bool, error) {
-	vals := mqPathValues(doc, n.path)
+	return n.matchValues(mqPathValues(doc, n.path))
+}
+
+func (n *filterField) matchValues(vals []core.Value) (bool, error) {
 	for _, p := range n.preds {
 		ok, err := p.fn(vals)
 		if err != nil {
@@ -301,6 +346,15 @@ func (n *filterField) match(doc core.Document) (bool, error) {
 }
 func (n *filterField) collectFields(dst map[string]struct{}) {
 	dst[n.pathStr] = struct{}{}
+}
+func (n *filterField) collectSearchMeta(meta *searchFilterMeta) {
+	for _, p := range n.preds {
+		if p.geo != nil {
+			info := *p.geo
+			info.Field = n.pathStr
+			meta.geo = append(meta.geo, info)
+		}
+	}
 }
 func (n *filterField) explainInto(b *strings.Builder, indent int) {
 	mqWriteIndent(b, indent)
@@ -349,6 +403,7 @@ type fieldPredicate struct {
 	name    string
 	fn      func(vals []core.Value) (bool, error)
 	explain string
+	geo     *GeoPredicateInfo
 }
 
 // --- value / path matching primitives ---

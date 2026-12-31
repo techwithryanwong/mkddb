@@ -976,6 +976,45 @@ func retryOp(ctx context.Context, policy RetryPolicy, sleep func(context.Context
 	return err
 }
 
+// ManifestFile converts a verified block ref into a manifest file record.
+func (r ColdBlockRef) ManifestFile(data []byte) (ManifestFile, error) {
+	if err := r.Verify(data); err != nil {
+		return ManifestFile{}, err
+	}
+	return ManifestFile{
+		Kind:      "cold",
+		Name:      r.Key,
+		Path:      r.Key,
+		SizeBytes: r.Size,
+		Checksum:  Checksum(data),
+	}, nil
+}
+
+// ColdRefFromManifest reconstructs and verifies a cold block ref from a
+// manifest file record and its downloaded payload.
+func ColdRefFromManifest(file ManifestFile, data []byte) (ColdBlockRef, error) {
+	if file.Kind != "" && file.Kind != "cold" {
+		return ColdBlockRef{}, core.Newf(core.KindValidation, "manifest file kind %q is not cold", file.Kind)
+	}
+	key := file.Path
+	if key == "" {
+		key = file.Name
+	}
+	if err := ValidateObjectKey(key); err != nil {
+		return ColdBlockRef{}, err
+	}
+	if file.Checksum != 0 {
+		if got := Checksum(data); got != file.Checksum {
+			return ColdBlockRef{}, core.Newf(core.KindCorrupt, "cold object %q checksum mismatch: got %08x want %08x", key, got, file.Checksum)
+		}
+	}
+	ref := NewColdBlockRef(key, data)
+	if file.SizeBytes != 0 && int64(len(data)) != file.SizeBytes {
+		return ColdBlockRef{}, core.Newf(core.KindCorrupt, "cold object %q size mismatch: got %d want %d", key, len(data), file.SizeBytes)
+	}
+	return ref, nil
+}
+
 // RetryingObjectStore wraps an ObjectStore with bounded retry/backoff for
 // transient failures. It implements ObjectStore directly; callers that need
 // context-aware cancellation use ColdClient.

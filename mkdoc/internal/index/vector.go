@@ -339,7 +339,11 @@ func (v *VectorIndex) Search(query []float32, k int, filter func(DocRef) bool) (
 	}
 	hits := make([]VectorHit, len(res))
 	for i, r := range res {
-		hits[i] = VectorHit{Doc: v.nodes[r.idx].doc, Distance: r.dist}
+		d := r.dist
+		if v.metric == MetricL2 {
+			d = float32(math.Sqrt(float64(d)))
+		}
+		hits[i] = VectorHit{Doc: v.nodes[r.idx].doc, Distance: d}
 	}
 	return hits, nil
 }

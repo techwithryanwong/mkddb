@@ -728,3 +728,37 @@ func decodeValue(b []byte, pos int, end int, typ byte, depth int, maxBytes int) 
 		return core.Value{}, 0, bsonCorrupt("unknown element type 0x%02x at offset %d", typ, pos)
 	}
 }
+
+// DecodeBSONField reads a top-level field without building a document slice.
+// It validates the whole document and uses the same value decoder as DecodeBSON.
+func DecodeBSONField(b []byte, field string) (core.Value, bool, error) {
+	if len(b) < 5 || len(b) > MaxBSONBytes || int(binary.LittleEndian.Uint32(b[:4])) != len(b) || b[len(b)-1] != 0 {
+		_, err := DecodeBSON(b)
+		return core.Value{}, false, err
+	}
+	end := len(b) - 1
+	var selected core.Value
+	found := false
+	for pos := 4; pos < end; {
+		typ := b[pos]
+		if typ == 0 {
+			return core.Value{}, false, bsonCorrupt("premature terminator at offset %d", pos)
+		}
+		name, offset, err := readCString(b, pos+1, end)
+		if err != nil {
+			return core.Value{}, false, err
+		}
+		if err = core.ValidateFieldName(name); err != nil {
+			return core.Value{}, false, core.Wrap(core.KindCorrupt, err, "BSON invalid field name")
+		}
+		value, next, err := decodeValue(b, offset, end, typ, 0, MaxBSONBytes)
+		if err != nil {
+			return core.Value{}, false, err
+		}
+		if !found && name == field {
+			selected, found = value, true
+		}
+		pos = next
+	}
+	return selected, found, nil
+}

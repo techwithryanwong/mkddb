@@ -44,11 +44,11 @@ func (s *MemStore) collMap(coll string) map[core.DocID][]storage.DocRecord {
 }
 
 func visibleVersion(versions []storage.DocRecord, snapshot uint64) (storage.DocRecord, bool) {
-	// newest version with Version <= snapshot (or any if snapshot==0)
+	// newest version with Version <= snapshot
 	var chosen *storage.DocRecord
 	for i := range versions {
 		v := &versions[i]
-		if snapshot > 0 && v.Version > snapshot {
+		if v.Version > snapshot {
 			continue
 		}
 		if chosen == nil || v.Version >= chosen.Version {
@@ -79,7 +79,6 @@ func (s *MemStore) GetDoc(coll string, id core.DocID, snapshot uint64) (storage.
 	if !ok {
 		return storage.DocRecord{}, false, nil
 	}
-	rec.Bytes = append([]byte(nil), rec.Bytes...)
 	return rec, true, nil
 }
 
@@ -131,29 +130,19 @@ func (s *MemStore) DeleteDoc(coll string, id core.DocID, version uint64) (bool, 
 }
 
 func (s *MemStore) ScanDocs(coll string, snapshot uint64, fn func(storage.DocRecord) error) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	m := s.docs[coll]
-	ids := make([]core.DocID, 0, len(m))
-	for id := range m {
-		ids = append(ids, id)
-	}
-	for _, id := range ids {
-		versions := m[id]
-		rec, ok := visibleVersion(versions, snapshot)
-		if !ok {
-			continue
+	next := s.DocIteratorAfter(coll, snapshot, 0)
+	for {
+		rec, err := next()
+		if err == io.EOF {
+			return nil
 		}
-		if rec.Deleted {
-			continue
+		if err != nil {
+			return err
 		}
-		cp := rec
-		cp.Bytes = append([]byte(nil), rec.Bytes...)
-		if err := fn(cp); err != nil {
+		if err = fn(rec); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 func (s *MemStore) CommitWAL(payload []byte, level core.DurabilityLevel) (core.LSN, error) {

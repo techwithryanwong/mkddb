@@ -327,9 +327,8 @@ func TestFilterParserValidationErrors(t *testing.T) {
 		{`{"$expr":{"$$UNKNOWN":1}}`, core.KindValidation},
 		{`{"$expr":{"$divide":[1]}}`, core.KindValidation},
 		{`{"$where":"1==1"}`, core.KindUnsupported},
-		{`{"$text":{"$search":"x"}}`, core.KindUnsupported},
-		{`{"$near":{"$geometry":{}}}`, core.KindUnsupported},
-		{`{"a":{"$near":{"$geometry":{}}}}`, core.KindUnsupported},
+		{`{"$near":{"$geometry":{}}}`, core.KindValidation},
+		{`{"a":{"$near":{"$geometry":{}}}}`, core.KindValidation},
 		{`{"a":{"$bitsAllSet":1}}`, core.KindUnsupported},
 	}
 	pathBads := []string{

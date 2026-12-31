@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/doc"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/txn"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/wal"
@@ -27,6 +29,7 @@ type EmbeddedDB struct {
 	wal     *wal.WAL
 	walMu   sync.Mutex
 	walErr  error
+	lastLSN core.LSN
 	unlock  func() error
 	handles map[string]*doc.CollectionHandle
 }
@@ -73,15 +76,17 @@ func (db *EmbeddedDB) openDisk() error {
 	for _, entry := range catalog.Collections() {
 		names[entry.ID] = entry.Database + "." + entry.Name
 	}
-	if _, err = wal.Recover(filepath.Join(logDir, storage.WALDirName), 0, func(record *wal.Record) error {
+	report, err := wal.Recover(filepath.Join(logDir, storage.WALDirName), disk.LastCheckpoint(), func(record *wal.Record) error {
 		name, ok := names[uint64(record.CollectionID)]
 		if !ok {
 			return nil
 		}
 		return db.replay(name, record)
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	db.lastLSN = max(disk.LastCheckpoint(), report.LastLSN)
 	db.wal, err = wal.Open(logDir, wal.Options{})
 	return err
 }
@@ -126,6 +131,9 @@ func (db *EmbeddedDB) replay(name string, r *wal.Record) error {
 
 type embeddedMemStore struct{ *txn.MemStore }
 
+func (m embeddedMemStore) GetDoc(name string, id core.DocID, snapshot storage.SnapshotTS) (storage.DocRecord, bool, error) {
+	return m.MemStore.GetDoc(name, id, uint64(snapshot))
+}
 func (m embeddedMemStore) ScanDocs(name string, snapshot storage.SnapshotTS, fn func(storage.DocRecord) error) error {
 	return m.MemStore.ScanDocs(name, uint64(snapshot), fn)
 }
@@ -146,10 +154,22 @@ func (db *EmbeddedDB) Close() error {
 	db.closed = true
 	var errs []error
 	if db.wal != nil {
+		syncErr := db.wal.Sync()
+		errs = append(errs, syncErr)
+		if syncErr == nil && db.walErr == nil && db.disk != nil {
+			errs = append(errs, db.disk.FlushUpTo(db.lastLSN))
+		}
 		errs = append(errs, db.wal.Close())
 	}
 	if db.disk != nil {
-		errs = append(errs, db.disk.Flush(), db.disk.Close())
+		checkpointed := make(map[*doc.CollectionHandle]bool)
+		for _, h := range db.handles {
+			if !checkpointed[h] {
+				checkpointed[h] = true
+				errs = append(errs, h.Hooks.Index.(*index.Manager).Checkpoint())
+			}
+		}
+		errs = append(errs, db.disk.Close())
 	}
 	if db.unlock != nil {
 		errs = append(errs, db.unlock())
@@ -224,17 +244,49 @@ func (c *EmbeddedCollection) handle(ctx context.Context) (*doc.CollectionHandle,
 				}
 				opts = entry.Options
 			}
-			validator, err := doc.CompileValidator(opts.Validator)
+			var validator *doc.Validator
+			var err error
+			if opts.Validator != "" {
+				validator, err = doc.CompileValidator(opts.Validator)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			var dir string
+			if db.disk != nil {
+				dir, err = db.disk.CollectionDir(qualified)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			manager, err := index.OpenManager(qualified, dir, db.store)
 			if err != nil {
 				return nil, nil, err
 			}
-			h = doc.NewCollectionHandle(qualified, db.store, doc.Hooks{Validator: validator, Schema: doc.NewSchemaRegistry(opts.SchemaVersion)})
+			h = doc.NewCollectionHandle(qualified, db.store, doc.Hooks{Index: manager, Validator: validator, Schema: doc.NewSchemaRegistry(opts.SchemaVersion)})
 			if entry != nil {
-				h.Commit = func(change doc.DocumentChange, data []byte) error {
-					if len(data) > opts.DocMaxBytes || (!opts.AllowWarmTier && len(data) > opts.HotMaxBytes) {
-						return core.Newf(core.KindValidation, "document exceeds configured size limit")
+				manager.WALCommit = func(change doc.DocumentChange, deltas []wal.IndexOpPayload, commit func() error) error {
+					var data []byte
+					if change.After != nil {
+						var err error
+						data, err = codec.EncodeBSON(change.After)
+						if err != nil {
+							return err
+						}
+						if len(data) > opts.DocMaxBytes || !opts.AllowWarmTier && len(data) > opts.HotMaxBytes {
+							return core.Newf(core.KindValidation, "document exceeds configured size limit")
+						}
 					}
-					return db.append(entry.ID, change, data)
+					if err := db.append(core.CollectionID(entry.ID), change, data, deltas); err != nil {
+						return err
+					}
+					if err := commit(); err != nil {
+						db.walMu.Lock()
+						db.walErr = err
+						db.walMu.Unlock()
+						return err
+					}
+					return nil
 				}
 			}
 			db.handles[qualified] = h
@@ -245,7 +297,7 @@ func (c *EmbeddedCollection) handle(ctx context.Context) (*doc.CollectionHandle,
 	return h, db.mu.Unlock, nil
 }
 
-func (db *EmbeddedDB) append(id uint64, change doc.DocumentChange, data []byte) error {
+func (db *EmbeddedDB) append(id core.CollectionID, change doc.DocumentChange, data []byte, deltas []wal.IndexOpPayload) error {
 	db.walMu.Lock()
 	defer db.walMu.Unlock()
 	if db.walErr != nil {
@@ -260,9 +312,37 @@ func (db *EmbeddedDB) append(id uint64, change doc.DocumentChange, data []byte) 
 	default:
 		p = wal.UpdatePayload{DocID: change.DocID, Version: change.Version, PostImage: data}
 	}
-	_, err := db.wal.Append(&wal.Record{CollectionID: core.CollectionID(id), Type: p.RecordType(), Payload: p.EncodePayload()})
+	var lsn core.LSN
+	var err error
+	if len(deltas) == 0 {
+		lsn, err = db.wal.Append(&wal.Record{CollectionID: id, Type: p.RecordType(), Payload: p.EncodePayload()})
+	} else {
+		tx := core.TxnID(db.lastLSN + 1)
+		appendRecord := func(kind wal.RecordType, payload []byte) error {
+			var err error
+			lsn, err = db.wal.Append(&wal.Record{CollectionID: id, HasTxn: true, TxnID: tx, Type: kind, Payload: payload})
+			return err
+		}
+		err = appendRecord(wal.RecTxBegin, nil)
+		if err == nil {
+			err = appendRecord(p.RecordType(), p.EncodePayload())
+		}
+		for _, delta := range deltas {
+			if err != nil {
+				break
+			}
+			err = appendRecord(wal.RecIndexOp, delta.EncodePayload())
+		}
+		if err == nil {
+			err = appendRecord(wal.RecTxCommit, nil)
+		}
+	}
+
 	if err == nil {
 		err = db.wal.Sync()
+	}
+	if err == nil {
+		db.lastLSN = lsn
 	}
 	db.walErr = err
 	return err
@@ -342,4 +422,29 @@ func (c *EmbeddedCollection) DeleteOne(ctx context.Context, filter string) (doc.
 	}
 	defer release()
 	return h.DeleteOne(ctx, f)
+}
+
+func (c *EmbeddedCollection) CreateIndex(ctx context.Context, spec index.IndexSpec) error {
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return h.Hooks.Index.(*index.Manager).CreateIndex(spec)
+}
+func (c *EmbeddedCollection) DropIndex(ctx context.Context, name string) error {
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return h.Hooks.Index.(*index.Manager).DropIndex(name)
+}
+func (c *EmbeddedCollection) ListIndexes(ctx context.Context) ([]index.IndexSpec, error) {
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return h.Hooks.Index.(*index.Manager).ListIndexes(), nil
 }

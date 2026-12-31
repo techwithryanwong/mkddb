@@ -1,6 +1,10 @@
 package edge
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"sync"
+)
 
 // Offline sync protocol v1. Full specification and best practices:
 // docs/OFFLINE_SYNC.md (normative for M11); decisions D24/D25/D26.
@@ -63,6 +67,16 @@ type SyncError struct {
 	RetryAfterSec int // seconds, for rate_limited/overloaded
 }
 
+func (e *SyncError) Error() string {
+	if e == nil {
+		return "sync error"
+	}
+	if e.Message != "" {
+		return string(e.Code) + ": " + e.Message
+	}
+	return string(e.Code)
+}
+
 // HandshakeRequest is the first sync request.
 type HandshakeRequest struct {
 	ProtocolVersion int
@@ -84,6 +98,7 @@ type HandshakeResponse struct {
 	MaxPullChanges             int
 	MaxPullBytes               int
 	MaxScopesPerClient         int
+	MaxTxnGroupOps             int
 	TombstoneRetentionSecs     int
 	OplogRetentionSecs         int
 	IdempotencyRetentionSecs   int
@@ -220,6 +235,17 @@ type BootstrapPage struct {
 	DocsTotal  uint64
 }
 
+// SyncClientTransport is the client-side transport seam for sync protocol v1.
+// The HTTP/SSE implementation lives in the server transport layer; tests and
+// embedded clients inject fakes. All methods carry the per-device client id.
+type SyncClientTransport interface {
+	Handshake(ctx context.Context, clientID string, req HandshakeRequest) (HandshakeResponse, error)
+	Bootstrap(ctx context.Context, clientID string, scope Scope, pageToken string, pageSize int) (BootstrapPage, error)
+	Pull(ctx context.Context, clientID string, scope Scope, checkpoint string, limit, maxBytes int) (ChangeBatch, error)
+	Push(ctx context.Context, clientID string, scope Scope, req PushRequest) (PushResult, error)
+	Stream(ctx context.Context, clientID string, scope Scope, checkpoint string) (<-chan ChangeBatch, error)
+}
+
 // SyncSession is per-(client, scope) sync state. A real implementation persists
 // Outbox/AckWatermark/PullCheckpoint with the local database; the server side
 // exposes the same operations over /sync/v1/scopes/{scopeId}/{bootstrap,pull,push,stream}.
@@ -229,44 +255,307 @@ type SyncSession struct {
 	ProtocolVersion int
 	PullCheckpoint  string
 	AckWatermark    string
+	// Transport is the client-side protocol transport. Required for network
+	// operations (Handshake/Bootstrap/Pull/Push/StreamChanges).
+	Transport SyncClientTransport
+	// Limits caches the server handshake limits after Handshake.
+	Limits HandshakeResponse
+
+	mu                  sync.Mutex
+	handshakeDone       bool
+	bootstrapToken      string
+	bootstrapCheckpoint string
+	bootstrapPageDone   uint64
+}
+
+// Checkpoint returns the current persisted pull checkpoint.
+func (s *SyncSession) Checkpoint() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.PullCheckpoint
+}
+
+// SetCheckpoint sets the pull checkpoint.
+func (s *SyncSession) SetCheckpoint(checkpoint string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.PullCheckpoint = checkpoint
+}
+
+// ResetCheckpoint discards the pull checkpoint and bootstrap progress (used by
+// resync after tombstone_gap/scope_changed/authz_changed/server_restored).
+func (s *SyncSession) ResetCheckpoint() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.PullCheckpoint = ""
+	s.bootstrapToken = ""
+	s.bootstrapCheckpoint = ""
+	s.bootstrapPageDone = 0
+}
+
+// HandshakeDone reports whether a successful handshake was recorded.
+func (s *SyncSession) HandshakeDone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handshakeDone
 }
 
 // Handshake negotiates protocol version/capabilities and learns server limits.
-// TODO(M11): implement.
 func (s *SyncSession) Handshake(req HandshakeRequest) (HandshakeResponse, error) {
-	panic("TODO(M11): sync handshake")
+	return s.HandshakeContext(context.Background(), req)
+}
+
+// HandshakeContext is Handshake with cancellation support.
+func (s *SyncSession) HandshakeContext(ctx context.Context, req HandshakeRequest) (HandshakeResponse, error) {
+	if s.Transport == nil {
+		return HandshakeResponse{}, fmt.Errorf("sync session has no transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req.ProtocolVersion <= 0 {
+		req.ProtocolVersion = 1
+	}
+	if req.ClientID == "" {
+		req.ClientID = s.ClientID
+	}
+	if req.ClientID == "" {
+		return HandshakeResponse{}, &SyncError{Code: ErrBadRequest, Message: "handshake requires clientId"}
+	}
+	resp, err := s.Transport.Handshake(ctx, req.ClientID, req)
+	if err != nil {
+		return HandshakeResponse{}, err
+	}
+	if resp.ProtocolVersion <= 0 || resp.MinSupportedClientProtocol > req.ProtocolVersion {
+		return HandshakeResponse{}, &SyncError{
+			Code:    ErrSchemaOutdated,
+			Message: fmt.Sprintf("unsupported sync protocol: client %d, server min %d", req.ProtocolVersion, resp.MinSupportedClientProtocol),
+		}
+	}
+	negotiated := min(req.ProtocolVersion, resp.ProtocolVersion)
+	if negotiated < resp.MinSupportedClientProtocol {
+		return HandshakeResponse{}, &SyncError{Code: ErrSchemaOutdated, Message: "no mutually supported sync protocol version"}
+	}
+	s.mu.Lock()
+	s.ClientID = req.ClientID
+	s.ProtocolVersion = negotiated
+	s.Limits = resp
+	s.handshakeDone = true
+	s.mu.Unlock()
+	return resp, nil
 }
 
 // Bootstrap starts or resumes a paginated initial snapshot for the scope.
 // pageToken is empty for the first page. A frozen checkpoint is returned; when
 // HasMore is false the client stores Checkpoint and switches to incremental Pull.
-// TODO(M11): implement frozen-checkpoint snapshot pages keyed by pageToken.
 func (s *SyncSession) Bootstrap(pageToken string, pageSize int) (BootstrapPage, error) {
-	panic("TODO(M11): scope bootstrap snapshot page")
+	return s.BootstrapContext(context.Background(), pageToken, pageSize)
+}
+
+// BootstrapContext is Bootstrap with cancellation support.
+func (s *SyncSession) BootstrapContext(ctx context.Context, pageToken string, pageSize int) (BootstrapPage, error) {
+	if s.Transport == nil {
+		return BootstrapPage{}, fmt.Errorf("sync session has no transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pageSize <= 0 {
+		pageSize = 500
+	}
+	s.mu.Lock()
+	clientID := s.ClientID
+	scope := s.Scope
+	if pageToken == "" {
+		s.bootstrapToken = ""
+		s.bootstrapCheckpoint = ""
+		s.bootstrapPageDone = 0
+	}
+	s.mu.Unlock()
+	page, err := s.Transport.Bootstrap(ctx, clientID, scope, pageToken, pageSize)
+	if err != nil {
+		return BootstrapPage{}, err
+	}
+	if page.HasMore && page.PageToken == "" {
+		return BootstrapPage{}, &SyncError{Code: ErrInternal, Message: "bootstrap page missing pageToken"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if page.Checkpoint != "" {
+		s.bootstrapCheckpoint = page.Checkpoint
+	}
+	if page.DocsDone != 0 {
+		s.bootstrapPageDone = page.DocsDone
+	}
+	if page.HasMore {
+		s.bootstrapToken = page.PageToken
+	} else {
+		cp := page.Checkpoint
+		if cp == "" {
+			cp = s.bootstrapCheckpoint
+		}
+		if cp != "" {
+			s.PullCheckpoint = cp
+		}
+		s.bootstrapToken = ""
+	}
+	return page, nil
 }
 
 // Pull fetches changes since checkpoint (limit/maxBytes bounded), resumably.
 // ResyncRequired is set when the token is stale/invalid (reason included).
-// TODO(M11): implement by querying the oplog/change log by (scopeHash, seq).
 func (s *SyncSession) Pull(checkpoint string, limit, maxBytes int) (ChangeBatch, error) {
-	panic("TODO(M11): scope pull")
+	return s.PullContext(context.Background(), checkpoint, limit, maxBytes)
+}
+
+// PullContext is Pull with cancellation support.
+func (s *SyncSession) PullContext(ctx context.Context, checkpoint string, limit, maxBytes int) (ChangeBatch, error) {
+	if s.Transport == nil {
+		return ChangeBatch{}, fmt.Errorf("sync session has no transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	clientID := s.ClientID
+	scope := s.Scope
+	limits := s.Limits
+	cp := checkpoint
+	s.mu.Unlock()
+	if cp == "" {
+		cp = s.Checkpoint()
+	}
+	if limit <= 0 {
+		limit = limits.MaxPullChanges
+		if limit <= 0 {
+			limit = 1000
+		}
+	}
+	if maxBytes <= 0 {
+		maxBytes = limits.MaxPullBytes
+		if maxBytes <= 0 {
+			maxBytes = 2 << 20
+		}
+	}
+	batch, err := s.Transport.Pull(ctx, clientID, scope, cp, limit, maxBytes)
+	if err != nil {
+		return ChangeBatch{}, err
+	}
+	if batch.ResyncRequired && batch.ResyncReason == "" {
+		batch.ResyncReason = "unknown"
+	}
+	return batch, nil
 }
 
 // Push submits a batch of outbox ops (optionally an atomic txn group); returns
 // per-op results in request order. Retries with the same (ClientID, OpID) return
 // the stored result without re-applying (idempotency retention >= offline window).
-// TODO(M11): implement validation, scope authz, conflict policy, dependency
-// chaining (PrevOpID / same-client same-doc order), txn group atomicity,
-// idempotency store, transaction apply + oplog write.
 func (s *SyncSession) Push(req PushRequest) (PushResult, error) {
-	panic("TODO(M11): scope push")
+	return s.PushContext(context.Background(), req)
+}
+
+// PushContext is Push with cancellation support and client-side limit checks.
+func (s *SyncSession) PushContext(ctx context.Context, req PushRequest) (PushResult, error) {
+	if s.Transport == nil {
+		return PushResult{}, fmt.Errorf("sync session has no transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	clientID := s.ClientID
+	scope := s.Scope
+	limits := s.Limits
+	s.mu.Unlock()
+	if req.Atomic && req.TxnGroupID == "" {
+		return PushResult{}, &SyncError{Code: ErrBadRequest, Message: "atomic push requires txnGroupID"}
+	}
+	maxOps := limits.MaxPushOps
+	if maxOps <= 0 {
+		maxOps = 256
+	}
+	maxBytes := limits.MaxPushBytes
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	if len(req.Ops) == 0 {
+		return PushResult{}, &SyncError{Code: ErrBadRequest, Message: "push request has no ops"}
+	}
+	if len(req.Ops) > maxOps {
+		return PushResult{}, &SyncError{Code: ErrBadRequest, Message: fmt.Sprintf("push batch %d exceeds max %d", len(req.Ops), maxOps)}
+	}
+	if req.Atomic {
+		maxGroup := limits.MaxTxnGroupOps
+		if maxGroup <= 0 {
+			maxGroup = 100
+		}
+		if len(req.Ops) > maxGroup {
+			return PushResult{}, &SyncError{Code: ErrBadRequest, Message: fmt.Sprintf("atomic group %d exceeds max %d", len(req.Ops), maxGroup)}
+		}
+	}
+	total := 0
+	for i := range req.Ops {
+		op := &req.Ops[i]
+		if op.OpID == "" || op.Namespace == "" || op.ID == "" {
+			return PushResult{}, &SyncError{Code: ErrBadRequest, Message: "push op requires opId, namespace and id"}
+		}
+		switch op.Op {
+		case OpInsert, OpUpdate, OpReplace, OpDelete:
+		default:
+			return PushResult{}, &SyncError{Code: ErrBadRequest, Message: fmt.Sprintf("invalid push op %q", op.Op)}
+		}
+		total += len(op.Doc) + len(op.UpdatedFields) + len(op.ID) + len(op.Namespace) + len(op.OpID)
+	}
+	if total > maxBytes {
+		return PushResult{}, &SyncError{Code: ErrPayloadTooLarge, Message: fmt.Sprintf("push payload %d exceeds max %d", total, maxBytes)}
+	}
+	result, err := s.Transport.Push(ctx, clientID, scope, req)
+	if err != nil {
+		return PushResult{}, err
+	}
+	if len(result.Results) != len(req.Ops) {
+		return PushResult{}, &SyncError{Code: ErrInternal, Message: fmt.Sprintf("push response results %d != ops %d", len(result.Results), len(req.Ops))}
+	}
+	for i := range result.Results {
+		if result.Results[i].OpID == "" {
+			result.Results[i].OpID = req.Ops[i].OpID
+		} else if result.Results[i].OpID != req.Ops[i].OpID {
+			return PushResult{}, &SyncError{Code: ErrInternal, Message: "push response order does not match request ops"}
+		}
+	}
+	if req.TxnGroupID != "" && req.Atomic {
+		switch result.GroupStatus {
+		case GroupApplied, GroupConflict, GroupRejected:
+		default:
+			return PushResult{}, &SyncError{Code: ErrInternal, Message: fmt.Sprintf("atomic group missing groupStatus (%q)", result.GroupStatus)}
+		}
+	}
+	return result, nil
 }
 
 // StreamChanges tails the oplog/change log for the scope starting at checkpoint
 // (SSE/WebSocket transport maps to this). The stream is an optimization only:
 // correctness always falls back to Pull from the last checkpoint.
-// TODO(M11): implement bounded per-cursor queue, heartbeats, disconnect on slow
-// consumer; cross-shard merge ordering per OFFLINE_SYNC §9.4.
 func (s *SyncSession) StreamChanges(ctx context.Context, checkpoint string) (<-chan ChangeBatch, error) {
-	panic("TODO(M11): live change stream")
+	if s.Transport == nil {
+		return nil, fmt.Errorf("sync session has no transport")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	clientID := s.ClientID
+	scope := s.Scope
+	s.mu.Unlock()
+	if checkpoint == "" {
+		checkpoint = s.Checkpoint()
+	}
+	ch, err := s.Transport.Stream(ctx, clientID, scope, checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil {
+		return nil, &SyncError{Code: ErrInternal, Message: "stream transport returned nil channel"}
+	}
+	return ch, nil
 }

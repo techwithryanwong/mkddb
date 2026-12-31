@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -104,11 +105,15 @@ type HotTier struct {
 	class                   SizeClass
 	cache                   *PageCache
 	namespace               uint64
+	vfs                     VFS
+	path                    string
 	data, crc, bitmap       *PagedFile
 	capacity, cursor, epoch uint64
 	free                    []uint64
 	failed                  error
 }
+
+const hotUndoMagic = "MKDUND01"
 
 func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotTier, error) {
 	valid := false
@@ -118,7 +123,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	if !valid || path == "" || len(options) > 1 {
 		return nil, core.Newf(core.KindValidation, "invalid hot-tier class or options")
 	}
-	h := &HotTier{class: class}
+	h := &HotTier{class: class, path: path}
 	vfs := DefaultVFS
 	if len(options) == 1 {
 		if options[0].VFS != nil {
@@ -129,6 +134,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 			h.namespace = hotCacheNamespace.Add(1)
 		}
 	}
+	h.vfs = vfs
 	var err error
 	if h.data, err = OpenPagedFile(vfs, path); err != nil {
 		return nil, err
@@ -172,6 +178,9 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 		}
 		return h, nil
 	}
+	if err = h.recoverUndo(); err != nil {
+		return fail(err)
+	}
 	var header [FileHeaderSize]byte
 	if size < FileHeaderSize {
 		return fail(core.Newf(core.KindCorrupt, "hot header truncated"))
@@ -184,6 +193,10 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 		return fail(core.Newf(core.KindCorrupt, "hot header invalid"))
 	}
 	h.capacity, h.cursor, h.epoch = le.Uint64(header[16:]), le.Uint64(header[24:]), le.Uint64(header[32:])
+	size, err = h.data.Size()
+	if err != nil {
+		return fail(err)
+	}
 	if h.capacity == 0 || h.capacity&(h.capacity-1) != 0 || h.cursor > h.capacity || h.capacity > uint64((math.MaxInt64-FileHeaderSize)/int64(class.Width)) || size != int64(SlotOffset(h.capacity, class)) {
 		return fail(core.Newf(core.KindCorrupt, "hot file geometry invalid"))
 	}
@@ -227,10 +240,16 @@ func (h *HotTier) header() error {
 	le.PutUint64(buf[24:], h.cursor)
 	le.PutUint64(buf[32:], h.epoch)
 	le.PutUint32(buf[40:], Checksum(buf[:40]))
+	if err := h.persistUndo([]int64{0}); err != nil {
+		return err
+	}
 	if err := h.data.WriteFull(buf[:], 0); err != nil {
 		return err
 	}
-	return h.sealPage(0, buf[:])
+	if err := h.sealPage(0, buf[:]); err != nil {
+		return err
+	}
+	return h.clearUndo()
 }
 
 func (h *HotTier) grow() error {
@@ -247,6 +266,9 @@ func (h *HotTier) grow() error {
 	}
 	var page [PageSize]byte
 	for off := int64(SlotOffset(h.capacity, h.class)); off < end; off += PageSize {
+		if err := h.data.WriteFull(page[:], off); err != nil {
+			return err
+		}
 		if err := h.sealPage(off, page[:]); err != nil {
 			return err
 		}
@@ -398,6 +420,13 @@ func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err err
 	clear(b)
 	EncodeSlotHeaderTo(b, header)
 	copy(b[SlotHeaderBytes:], payload)
+	offsets := make([]int64, 0, len(pages)/PageSize)
+	for i := 0; i < len(pages); i += PageSize {
+		offsets = append(offsets, first+int64(i))
+	}
+	if err := h.persistUndo(offsets); err != nil {
+		return err
+	}
 	if err := h.data.WriteFull(b, off); err != nil {
 		return err
 	}
@@ -408,6 +437,9 @@ func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err err
 		if h.cache != nil {
 			h.cache.Insert(h.cacheKey(first+int64(i)), pages[i:i+PageSize])
 		}
+	}
+	if err := h.clearUndo(); err != nil {
+		return err
 	}
 	var bits [1]byte
 	n, err := h.bitmap.Size()
@@ -510,6 +542,98 @@ func (h *HotTier) RebuildBitmap() error {
 	return nil
 }
 
+func (h *HotTier) undoPath() string {
+	return strings.TrimSuffix(h.path, ".dat") + ".undo"
+}
+
+func (h *HotTier) persistUndo(offsets []int64) error {
+	if h.vfs == nil || h.path == "" || len(offsets) == 0 {
+		return nil
+	}
+	buf := make([]byte, 12+len(offsets)*(8+PageSize)+4)
+	copy(buf[:8], hotUndoMagic)
+	binary.LittleEndian.PutUint32(buf[8:], uint32(len(offsets)))
+	pos := 12
+	for _, off := range offsets {
+		binary.LittleEndian.PutUint64(buf[pos:], uint64(off))
+		pos += 8
+		page := buf[pos : pos+PageSize]
+		if err := h.data.ReadFull(page, off); err != nil {
+			clear(page)
+		}
+		pos += PageSize
+	}
+	binary.LittleEndian.PutUint32(buf[pos:], Checksum(buf[:pos]))
+	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return MapStorageError(err)
+	}
+	_, err = f.WriteAt(buf, 0)
+	if err == nil {
+		err = f.Sync()
+	}
+	return MapStorageError(errors.Join(err, f.Close()))
+}
+
+func (h *HotTier) clearUndo() error {
+	if h.vfs == nil || h.path == "" {
+		return nil
+	}
+	err := h.vfs.Remove(h.undoPath())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return MapStorageError(err)
+	}
+	return nil
+}
+
+func (h *HotTier) recoverUndo() error {
+	if h.vfs == nil || h.path == "" {
+		return nil
+	}
+	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return MapStorageError(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return MapStorageError(err)
+	}
+	raw := make([]byte, info.Size())
+	if _, err = f.ReadAt(raw, 0); err != nil && info.Size() > 0 {
+		return MapStorageError(err)
+	}
+	if len(raw) < 16 || string(raw[:8]) != hotUndoMagic {
+		return h.clearUndo()
+	}
+	count := int(binary.LittleEndian.Uint32(raw[8:]))
+	need := 12 + count*(8+PageSize) + 4
+	if count < 0 || need != len(raw) || binary.LittleEndian.Uint32(raw[need-4:]) != Checksum(raw[:need-4]) {
+		return h.clearUndo()
+	}
+	pos := 12
+	for range count {
+		off := int64(binary.LittleEndian.Uint64(raw[pos:]))
+		pos += 8
+		old := raw[pos : pos+PageSize]
+		pos += PageSize
+		var current [PageSize]byte
+		if err = h.readPage(off, current[:], true); err == nil {
+			continue
+		}
+		if err = h.data.WriteFull(old, off); err != nil {
+			return err
+		}
+		if err = h.sealPage(off, old); err != nil {
+			return err
+		}
+	}
+	return h.clearUndo()
+}
+
 func (h *HotTier) Sync() error {
 	if h.failed != nil {
 		return h.failed
@@ -525,4 +649,48 @@ func (h *HotTier) Close() error {
 		}
 	}
 	return err
+}
+
+// ReadSlotInto reads a live payload into caller-owned buffers. scratch must
+// fit one page. The cache hit path reuses the buffers without allocations.
+func (h *HotTier) ReadSlotInto(slot uint64, dst, scratch []byte) (int, bool, error) {
+	if h.failed != nil {
+		return 0, false, h.failed
+	}
+	if slot >= h.cursor {
+		return 0, false, nil
+	}
+	if len(scratch) < PageSize {
+		return 0, false, io.ErrShortBuffer
+	}
+	scratch = scratch[:PageSize]
+	start := int64(SlotOffset(slot, h.class))
+	offset, index := start/PageSize*PageSize, int(start%PageSize)
+	if err := h.copySlotPage(offset, scratch); err != nil {
+		return 0, false, err
+	}
+	header, err := DecodeSlotHeader(scratch[index:], h.class.Width)
+	if err != nil || header.Status != SlotLive {
+		return 0, false, err
+	}
+	size := int(header.PayloadLen)
+	if len(dst) < size {
+		return 0, false, io.ErrShortBuffer
+	}
+	n := copy(dst[:size], scratch[index+SlotHeaderBytes:])
+	for n < size {
+		offset += PageSize
+		if err = h.copySlotPage(offset, scratch); err != nil {
+			return 0, false, err
+		}
+		n += copy(dst[n:size], scratch)
+	}
+	return n, true, nil
+}
+
+func (h *HotTier) copySlotPage(offset int64, dst []byte) error {
+	if h.cache != nil && h.cache.getInto(h.cacheKey(offset), dst) {
+		return nil
+	}
+	return h.readSlotPage(offset, dst)
 }

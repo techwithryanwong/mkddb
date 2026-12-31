@@ -132,9 +132,6 @@ func hashPageCRC(raw []byte) uint32 {
 }
 
 func finishHashPage(raw []byte, pageType uint32, pageID, next, count, used uint32) []byte {
-	if len(raw) != hashPageSize {
-		panic("hash page must be 4096 bytes")
-	}
 	copy(raw[0:4], hashMagic)
 	raw[4] = byte(pageType)
 	raw[5], raw[6], raw[7] = 0, 0, 0
@@ -689,12 +686,18 @@ func (h *HashIndex) loadAndValidateLocked() error {
 	return nil
 }
 
-func (h *HashIndex) Spec() *IndexSpec { return &h.spec }
+func (h *HashIndex) Spec() *IndexSpec {
+	if h == nil {
+		return nil
+	}
+	return &h.spec
+}
 
-// Insert adds key -> doc. In unique mode a conflicting DocRef (same key,
-// different DocID) returns core.KindDuplicateKey; inserting the same key/docID
-// updates the stored version in place. Insert is idempotent for an identical
-// DocRef.
+// Insert adds key -> doc. Non-unique indexes store each distinct DocRef
+// (multiple versions of one document may coexist for MVCC snapshots); an exact
+// duplicate DocRef is idempotent. In unique mode a conflicting DocRef (same
+// key, different DocID) returns core.KindDuplicateKey and the same DocID with a
+// new version updates the stored entry in place.
 func (h *HashIndex) Insert(k IndexKey, d DocRef) error {
 	if h == nil {
 		return core.Newf(core.KindInternal, "nil hash index")
@@ -736,22 +739,24 @@ func (h *HashIndex) Insert(k IndexKey, d DocRef) error {
 			if string(recs[i].key) != string(key) {
 				continue
 			}
-			if recs[i].ref.DocID == d.DocID {
-				if recs[i].ref.Version == d.Version {
-					return nil // idempotent
-				}
-				recs[i].ref = d
-				rawOut, eerr := encodeBucketPage(pageID, next, recs)
-				if eerr != nil {
-					return eerr
-				}
-				if werr := h.writePageLocked(pageID, rawOut); werr != nil {
-					return werr
-				}
-				changed = true
-				return h.finishWriteLocked(changed, false)
+			if recs[i].ref == d {
+				return nil // idempotent exact DocRef
 			}
 			if h.unique {
+				if recs[i].ref.DocID == d.DocID {
+					// Same document, newer version: keep a single entry per
+					// unique key and update the stored version in place.
+					recs[i].ref = d
+					rawOut, eerr := encodeBucketPage(pageID, next, recs)
+					if eerr != nil {
+						return eerr
+					}
+					if werr := h.writePageLocked(pageID, rawOut); werr != nil {
+						return werr
+					}
+					changed = true
+					return h.finishWriteLocked(changed, false)
+				}
 				return &core.Error{
 					Kind: core.KindDuplicateKey,
 					Msg:  fmt.Sprintf("duplicate key in unique hash index %q", h.spec.Name),
@@ -881,8 +886,8 @@ func (h *HashIndex) finishWriteLocked(changed bool, skipMeta bool) error {
 	return nil
 }
 
-// Remove deletes key -> doc. A zero version in d matches any stored version for
-// that DocID. Removing a missing entry is a no-op.
+// Remove deletes key -> doc (exact DocRef match). Removing a missing entry is
+// a no-op.
 func (h *HashIndex) Remove(k IndexKey, d DocRef) error {
 	if h == nil {
 		return core.Newf(core.KindInternal, "nil hash index")
@@ -916,8 +921,7 @@ func (h *HashIndex) Remove(k IndexKey, d DocRef) error {
 		kept := recs[:0]
 		pageRemoved := false
 		for _, rec := range recs {
-			if string(rec.key) == string(k.Bytes) && rec.ref.DocID == d.DocID &&
-				(d.Version == 0 || rec.ref.Version == d.Version) {
+			if string(rec.key) == string(k.Bytes) && rec.ref.DocID == d.DocID && rec.ref.Version == d.Version {
 				pageRemoved = true
 				continue
 			}

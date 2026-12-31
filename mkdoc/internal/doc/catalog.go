@@ -52,10 +52,12 @@ func OpenCatalog(dataDir string) (*Catalog, error) {
 		return nil, core.Newf(core.KindIO, "mkdir data dir: %v", err)
 	}
 	c := newCatalog(dataDir)
-	if err := c.load(); err != nil {
+	unlock, err := c.lockDDL()
+	if err != nil {
 		return nil, err
 	}
-	if _, err := c.reconcile(); err != nil {
+	defer unlock()
+	if _, err = c.loadAndReconcile(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -63,6 +65,25 @@ func OpenCatalog(dataDir string) (*Catalog, error) {
 
 func newCatalog(dataDir string) *Catalog {
 	return &Catalog{dataDir: dataDir, entries: make(map[string]*CatalogEntry), dbs: make(map[string]bool), nextID: 1}
+}
+
+func (c *Catalog) lockDDL() (func() error, error) {
+	return storage.DefaultVFS.Lock(filepath.Join(c.dataDir, ".catalog.lock"))
+}
+
+func (c *Catalog) loadAndReconcile() (DDLCrashRecoveryReport, error) {
+	loadErr := c.load()
+	if loadErr != nil && !core.IsKind(loadErr, core.KindCorrupt) {
+		return DDLCrashRecoveryReport{}, loadErr
+	}
+	report, err := c.reconcile()
+	if err != nil {
+		return report, err
+	}
+	if loadErr != nil && c.epoch == 0 {
+		return report, loadErr
+	}
+	return report, nil
 }
 
 func (c *Catalog) path() string { return filepath.Join(c.dataDir, "catalog.json") }
@@ -123,6 +144,21 @@ func (c *Catalog) image() catalogFile {
 }
 
 func (c *Catalog) persist(previous catalogFile) error {
+	unlock, err := c.lockDDL()
+	if err != nil {
+		c.applyImage(previous)
+		return err
+	}
+	defer unlock()
+	current := newCatalog(c.dataDir)
+	if _, err = current.loadAndReconcile(); err != nil {
+		c.applyImage(previous)
+		return err
+	}
+	if current.epoch != previous.Epoch {
+		c.applyImage(current.image())
+		return core.Newf(core.KindConflict, "catalog changed before DDL commit")
+	}
 	c.epoch++
 	image := c.image()
 	if err := validateCatalogImage(image); err != nil {
@@ -146,9 +182,13 @@ func (c *Catalog) persist(previous catalogFile) error {
 		known[c.key(e.Database, e.Name)] = e
 	}
 	if _, err = c.reconcileImage(image, known); err != nil {
+		c.applyImage(previous)
 		return err
 	}
-	return writeCatalogImage(c.path(), data)
+	if err = writeCatalogImage(c.path(), data); err != nil {
+		c.applyImage(previous)
+	}
+	return err
 }
 
 func writeCatalogImage(path string, data []byte) error {

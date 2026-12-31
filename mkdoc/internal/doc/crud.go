@@ -69,6 +69,7 @@ type Hooks struct {
 }
 
 type CollectionStore interface {
+	GetDoc(string, core.DocID, storage.SnapshotTS) (storage.DocRecord, bool, error)
 	ScanDocs(string, storage.SnapshotTS, func(storage.DocRecord) error) error
 	PutDoc(string, *core.DocID, []byte, uint64) (core.DocID, error)
 	DeleteDoc(string, core.DocID, uint64) (bool, error)
@@ -105,15 +106,6 @@ func contextError(ctx context.Context) error {
 	return nil
 }
 
-func documentField(d core.Document, key string) (core.Value, bool) {
-	for _, f := range d {
-		if f.Key == key {
-			return f.Value, true
-		}
-	}
-	return core.Value{}, false
-}
-
 func (h *CollectionHandle) initialize(ctx context.Context) error {
 	if h.ready {
 		return nil
@@ -132,7 +124,7 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		id, ok := documentField(document, "_id")
+		id, ok := codec.Get(document, "_id")
 		if !ok {
 			return core.Newf(core.KindCorrupt, "document %d has no _id", r.DocID)
 		}
@@ -158,6 +150,13 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 			return err
 		}
 		last = max(last, high)
+	}
+	if store, ok := h.Store.(interface{ DocVersionHighWater(string) (uint64, error) }); ok {
+		high, err := store.DocVersionHighWater(h.Name)
+		if err != nil {
+			return err
+		}
+		version = max(version, high)
 	}
 	h.primary, h.nextID, h.version, h.ready = primary, last, version, true
 	return nil
@@ -211,7 +210,7 @@ func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Va
 	if d == nil {
 		d = core.Document{}
 	}
-	id, ok := documentField(d, "_id")
+	id, ok := codec.Get(d, "_id")
 	if !ok {
 		id = core.Value{Kind: core.KindObjectIDValue, OID: core.NewObjectID()}
 		d = append(d, core.Field{Key: "_id", Value: id})
@@ -274,10 +273,10 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 	// live rows. Wall time supplies a floor for reopened handles.
 	h.version = max(h.version+1, uint64(time.Now().UnixNano()))
 	change := DocumentChange{Collection: h.Name, DocID: id, Version: h.version, Before: before, After: after}
+	if err := contextError(ctx); err != nil {
+		return DocumentChange{}, err
+	}
 	apply := func() error {
-		if err := contextError(ctx); err != nil {
-			return err
-		}
 		if h.Commit != nil {
 			if err := h.Commit(change, data); err != nil {
 				return err
@@ -332,6 +331,7 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
+	epoch := h.PolicyEpoch()
 	policy, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if err != nil {
 		return nil, err
 	}
-	cursor := &findCursor{handle: h, read: next, filter: policy, projection: projection, skip: opts.Skip, limit: opts.Limit}
+	cursor := &findCursor{policyEpoch: epoch, handle: h, read: next, filter: policy, projection: projection, skip: opts.Skip, limit: opts.Limit}
 	if opts.SingleBatch {
 		size := opts.BatchSize
 		if size == 0 {
@@ -388,6 +388,7 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 }
 
 type findCursor struct {
+	policyEpoch           uint64
 	handle                *CollectionHandle
 	read                  func() (storage.DocRecord, error)
 	filter                *Filter
@@ -439,6 +440,10 @@ func (c *findCursor) match(ctx context.Context) (core.Document, bool, error) {
 func (c *findCursor) Next(ctx context.Context) (core.Document, bool, error) {
 	if c.closed {
 		return nil, false, nil
+	}
+	if c.policyEpoch != c.handle.PolicyEpoch() {
+		_ = c.Close()
+		return nil, false, core.Newf(core.KindConflict, "authorization changed during cursor")
 	}
 	if c.limit != 0 && c.returned == c.limit {
 		_ = c.Close()
@@ -559,10 +564,8 @@ func (h *CollectionHandle) UpdateOneWithOptions(ctx context.Context, filter *Fil
 	if err != nil || !modified {
 		return WriteResult{MatchedCount: 1}, err
 	}
-	a, _ := documentField(before, "_id")
-	b, ok := documentField(after, "_id")
-	if !ok || !core.EqualBSON(a, b) {
-		return WriteResult{}, core.Newf(core.KindValidation, "_id is immutable")
+	if err = preserveID(before, after); err != nil {
+		return WriteResult{}, err
 	}
 	change, err := h.write(ctx, rec.DocID, before, after)
 	if err != nil {
@@ -585,7 +588,7 @@ func (h *CollectionHandle) DeleteOne(ctx context.Context, filter *Filter) (Write
 	if err != nil {
 		return WriteResult{}, err
 	}
-	id, _ := documentField(before, "_id")
+	id, _ := codec.Get(before, "_id")
 	hash := core.HashValue(id)
 	list := h.primary[hash]
 	for i, e := range list {
@@ -657,4 +660,147 @@ func (h *CollectionHandle) Distinct(ctx context.Context, path string, filter *Fi
 			}
 		}
 	}
+}
+
+// FindOneAndUpdate evaluates read and write authorization under the same lock
+// as the update. A caller asking for the post-image must be able to read it.
+func (h *CollectionHandle) FindOneAndUpdate(ctx context.Context, filter *Filter, spec *UpdateSpec, returnAfter bool) (core.Document, error) {
+	if spec == nil {
+		return nil, core.Newf(core.KindValidation, "missing update specification")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.initialize(ctx); err != nil {
+		return nil, err
+	}
+	readFilter, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
+	if err != nil {
+		return nil, err
+	}
+	rec, before, err := h.first(ctx, readFilter, security.ActionUpdate)
+	if err != nil || before == nil {
+		return nil, err
+	}
+	after := before.Clone()
+	changed, _, err := spec.Apply(&after, UpdateOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return before, nil
+	}
+	if err = preserveID(before, after); err != nil {
+		return nil, err
+	}
+	if returnAfter {
+		if err = matchPolicyForRead(h, ctx, after); err != nil {
+			return nil, err
+		}
+	}
+	change, err := h.write(ctx, rec.DocID, before, after)
+	if err != nil {
+		return nil, err
+	}
+	if returnAfter {
+		return change.After, h.notify(change)
+	}
+	return before, h.notify(change)
+}
+
+func matchPolicyForRead(h *CollectionHandle, ctx context.Context, document core.Document) error {
+	f, err := h.AuthorizedFilter(ctx, nil, security.ActionFind)
+	if err != nil {
+		return err
+	}
+	return matchPolicy(f, document)
+}
+
+func preserveID(before, after core.Document) error {
+	old, _ := codec.Get(before, "_id")
+	next, ok := codec.Get(after, "_id")
+	if !ok || !core.EqualBSON(old, next) {
+		return core.Newf(core.KindValidation, "_id is immutable")
+	}
+	return nil
+}
+
+func (h *CollectionHandle) ReplaceOne(ctx context.Context, filter *Filter, replacement core.Document) (WriteResult, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.initialize(ctx); err != nil {
+		return WriteResult{}, err
+	}
+	rec, before, err := h.first(ctx, filter, security.ActionUpdate)
+	if err != nil || before == nil {
+		return WriteResult{}, err
+	}
+	after := replacement.Clone()
+	if _, ok := codec.Get(after, "_id"); !ok {
+		id, _ := codec.Get(before, "_id")
+		after = append(after, core.Field{Key: "_id", Value: id})
+	}
+	if err = preserveID(before, after); err != nil {
+		return WriteResult{}, err
+	}
+	if core.EqualBSON(core.Value{Kind: core.KindDocument, Doc: before}, core.Value{Kind: core.KindDocument, Doc: after}) {
+		return WriteResult{MatchedCount: 1}, nil
+	}
+	change, err := h.write(ctx, rec.DocID, before, after)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	return WriteResult{MatchedCount: 1, ModifiedCount: 1}, h.notify(change)
+}
+
+type WriteOperation uint8
+
+const (
+	WriteInsert WriteOperation = iota
+	WriteUpdate
+	WriteReplace
+	WriteDelete
+)
+
+type WriteModel struct {
+	Operation WriteOperation
+	Document  core.Document
+	Filter    *Filter
+	Update    *UpdateSpec
+	Upsert    bool
+	Seed      core.Document
+}
+
+type BulkResult struct {
+	Result WriteResult
+	Error  error
+}
+
+// BulkWrite sends each statement through the same authorization and mutation
+// paths as a standalone call. In ordered mode the first failure ends the batch.
+func (h *CollectionHandle) BulkWrite(ctx context.Context, models []WriteModel, ordered bool) []BulkResult {
+	result := make([]BulkResult, 0, len(models))
+	for _, model := range models {
+		var r BulkResult
+		switch model.Operation {
+		case WriteInsert:
+			id, err := h.InsertOne(ctx, model.Document)
+			r.Error = err
+			if err == nil {
+				r.Result.InsertedIDs = []core.Value{id}
+			}
+		case WriteUpdate:
+			r.Result, r.Error = h.UpdateOneWithOptions(ctx, model.Filter, model.Update, model.Upsert, model.Seed)
+		case WriteReplace:
+			r.Result, r.Error = h.ReplaceOne(ctx, model.Filter, model.Document)
+		case WriteDelete:
+			r.Result, r.Error = h.DeleteOne(ctx, model.Filter)
+		default:
+			r.Error = core.Newf(core.KindValidation, "unknown write operation %d", model.Operation)
+		}
+		result = append(result, r)
+		if ordered && r.Error != nil {
+			break
+		}
+	}
+	return result
 }

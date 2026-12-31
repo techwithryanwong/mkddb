@@ -226,6 +226,21 @@ var (
 	_ Expr = *new(BinaryOp)
 )
 
+// Convenience aliases for alternate naming styles.
+type (
+	MapExpr    = Map
+	FilterExpr = Filter
+	ReduceExpr = Reduce
+	SwitchCase = SwitchBranch
+	LetBinding = LetVar
+)
+
+// WalkExpr is an alias for Walk.
+func WalkExpr(e Expr, visit func(Expr) bool) { Walk(e, visit) }
+
+// DeepCopyExpr is an alias for DeepCopy.
+func DeepCopyExpr(e Expr) Expr { return DeepCopy(e) }
+
 // Constructors return value-form AST nodes (which implement Expr directly).
 func NewLiteral(v core.Value) Literal    { return Literal{Value: v.Clone()} }
 func NewFieldPath(path string) FieldPath { return FieldPath{Path: path} }

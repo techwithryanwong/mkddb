@@ -2,9 +2,7 @@ package shard
 
 import (
 	"context"
-	"hash/fnv"
 
-	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
 )
@@ -38,29 +36,11 @@ func ValidateUniqueIndex(shardKey ShardKeySpec, spec index.IndexSpec) error {
 }
 
 func (s ShardKeySpec) HashKey(key []byte) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write(key)
-	return h.Sum64()
+	return shardKeyHash64(key)
 }
 
 func (s ShardKeySpec) Extract(document core.Document) ([]byte, error) {
-	if len(s.Fields) == 0 {
-		s = DefaultShardKey()
-	}
-	values := make([]core.Value, 0, len(s.Fields))
-	for _, field := range s.Fields {
-		path, err := codec.ParsePath(field)
-		if err != nil {
-			return nil, err
-		}
-		value, ok := codec.GetPath(document, path)
-		if !ok || value.Kind == core.KindArray {
-			return nil, core.Newf(core.KindValidation, "missing or array-valued shard key field %q", field)
-		}
-		values = append(values, value)
-	}
-	k, err := index.EncodeKey(values)
-	return k.Bytes, err
+	return extractShardKey(s, document)
 }
 
 type UpsertMatch struct {

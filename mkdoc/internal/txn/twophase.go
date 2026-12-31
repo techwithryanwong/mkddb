@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
@@ -64,6 +65,10 @@ type ContextParticipant interface {
 
 type Coordinator struct {
 	Log DecisionLog
+	// AttemptTimeout and Attempts apply to context-aware participants. Zero
+	// values use the request context and three attempts.
+	AttemptTimeout time.Duration
+	Attempts       int
 }
 
 // Commit uses positional participant IDs. Use CommitContext with stable shard
@@ -112,7 +117,10 @@ func (c *Coordinator) CommitContext(ctx context.Context, id core.TxnID, particip
 			}
 			var vote Vote
 			if rpc, ok := p.Participant.(ContextParticipant); ok {
-				vote, err = rpc.PrepareContext(ctx, id)
+				err = c.retry(ctx, func(attempt context.Context) error {
+					vote, err = rpc.PrepareContext(attempt, id)
+					return err
+				})
 			} else {
 				vote, err = p.Participant.Prepare(id)
 			}
@@ -142,7 +150,7 @@ func (c *Coordinator) deliver(ctx context.Context, id core.TxnID, participants [
 	for _, p := range participants {
 		var err error
 		if rpc, ok := p.Participant.(ContextParticipant); ok {
-			err = rpc.DecideContext(ctx, id, commit)
+			err = c.retry(ctx, func(attempt context.Context) error { return rpc.DecideContext(attempt, id, commit) })
 		} else if commit {
 			err = p.Participant.Commit(id)
 		} else {
@@ -153,6 +161,31 @@ func (c *Coordinator) deliver(ctx context.Context, id core.TxnID, participants [
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (c *Coordinator) retry(ctx context.Context, invoke func(context.Context) error) error {
+	attempts := c.Attempts
+	if attempts <= 0 {
+		attempts = 3
+	}
+	var err error
+	for range attempts {
+		if canceled := ctx.Err(); canceled != nil {
+			return core.Wrap(core.KindTimeout, canceled, "2PC RPC canceled")
+		}
+		attempt := ctx
+		cancel := func() {}
+		if c.AttemptTimeout > 0 {
+			attempt, cancel = context.WithTimeout(ctx, c.AttemptTimeout)
+		}
+		err = invoke(attempt)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) && !core.IsKind(err, core.KindTimeout) &&
+			!core.IsKind(err, core.KindIO) && !core.IsKind(err, core.KindOverloaded) {
+			return err
+		}
+	}
+	return err
 }
 
 // Recover delivers durable decisions again and aborts undecided prepares. The

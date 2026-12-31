@@ -56,7 +56,8 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	if err := h.Insert(htKey("alpha"), refs[0]); err != nil {
 		t.Fatal(err)
 	}
-	// Re-inserting same DocID with a new version updates in place.
+	// Inserting the same DocID with a new version adds a second DocRef
+	// (MVCC versions coexist in non-unique indexes).
 	if err := h.Insert(htKey("alpha"), DocRef{DocID: 2, Version: 9}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,12 +65,12 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []DocRef{{DocID: 1, Version: 1}, {DocID: 2, Version: 9}, {DocID: 3, Version: 2}}
+	want := []DocRef{{DocID: 1, Version: 1}, {DocID: 2, Version: 1}, {DocID: 2, Version: 9}, {DocID: 3, Version: 2}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LookupEq(alpha)=%v want %v", got, want)
 	}
-	if h.EntryCount() != 3 {
-		t.Fatalf("EntryCount=%d want 3", h.EntryCount())
+	if h.EntryCount() != 4 {
+		t.Fatalf("EntryCount=%d want 4", h.EntryCount())
 	}
 	if missing, err := h.LookupEq(htKey("not-there")); err != nil || missing != nil {
 		t.Fatalf("LookupEq missing = %v,%v", missing, err)
@@ -78,24 +79,30 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	if err := h.Remove(htKey("alpha"), DocRef{DocID: 1, Version: 999}); err != nil {
 		t.Fatalf("mismatched remove err=%v", err)
 	}
-	if got, _ := h.LookupEq(htKey("alpha")); len(got) != 3 {
+	if got, _ := h.LookupEq(htKey("alpha")); len(got) != 4 {
 		t.Fatalf("mismatched remove changed data: %v", got)
 	}
 	if err := h.Remove(htKey("alpha"), DocRef{DocID: 1, Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Remove(htKey("alpha"), DocRef{DocID: 2}); err != nil { // wildcard version
+	if err := h.Remove(htKey("alpha"), DocRef{DocID: 2, Version: 0}); err != nil { // mismatched version is a no-op
+		t.Fatal(err)
+	}
+	if got, _ := h.LookupEq(htKey("alpha")); len(got) != 3 {
+		t.Fatalf("mismatched version remove changed data: %v", got)
+	}
+	if err := h.Remove(htKey("alpha"), DocRef{DocID: 2, Version: 9}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Remove(htKey("missing"), DocRef{DocID: 9}); err != nil {
 		t.Fatalf("remove missing key err=%v", err)
 	}
 	got, _ = h.LookupEq(htKey("alpha"))
-	if !reflect.DeepEqual(got, []DocRef{{DocID: 3, Version: 2}}) {
+	if !reflect.DeepEqual(got, []DocRef{{DocID: 2, Version: 1}, {DocID: 3, Version: 2}}) {
 		t.Fatalf("after removes LookupEq=%v", got)
 	}
-	if h.EntryCount() != 1 {
-		t.Fatalf("EntryCount after removes=%d want 1", h.EntryCount())
+	if h.EntryCount() != 2 {
+		t.Fatalf("EntryCount after removes=%d want 2", h.EntryCount())
 	}
 	// Empty key is allowed.
 	if err := h.Insert(htKey(""), DocRef{DocID: 7, Version: 1}); err != nil {
@@ -106,7 +113,7 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	}
 	// Stats.
 	st := h.Stats()
-	if st.Entries != 2 || st.Bytes == 0 || st.Lookups == 0 {
+	if st.Entries != 3 || st.Bytes == 0 || st.Lookups == 0 {
 		t.Fatalf("Stats=%+v", st)
 	}
 	if h.BucketCount() != hashInitialBuckets {
@@ -133,11 +140,11 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	spec2 := htSpec()
 	h2 := htMustOpen(t, spec2, path)
 	defer h2.Close()
-	if h2.EntryCount() != 2 {
-		t.Fatalf("reopen EntryCount=%d want 2", h2.EntryCount())
+	if h2.EntryCount() != 3 {
+		t.Fatalf("reopen EntryCount=%d want 3", h2.EntryCount())
 	}
 	got, err = h2.LookupEq(htKey("alpha"))
-	if err != nil || !reflect.DeepEqual(got, []DocRef{{DocID: 3, Version: 2}}) {
+	if err != nil || !reflect.DeepEqual(got, []DocRef{{DocID: 2, Version: 1}, {DocID: 3, Version: 2}}) {
 		t.Fatalf("reopen alpha=%v,%v", got, err)
 	}
 	got, err = h2.LookupEq(htKey(""))
@@ -150,6 +157,7 @@ func TestHashIndexCRUDReopenAndStats(t *testing.T) {
 	}
 	// Remove remaining and reopen empty.
 	_ = h2.Remove(htKey("alpha"), DocRef{DocID: 3, Version: 2})
+	_ = h2.Remove(htKey("alpha"), DocRef{DocID: 2, Version: 1})
 	_ = h2.Remove(htKey(""), DocRef{DocID: 7, Version: 1})
 	if h2.EntryCount() != 0 {
 		t.Fatalf("EntryCount after clearing=%d", h2.EntryCount())
@@ -446,7 +454,7 @@ func TestHashIndexDifferentialOracleAndReopen(t *testing.T) {
 	path := filepath.Join(dir, "diff.hash")
 	spec := htSpec()
 	h := htMustOpen(t, spec, path)
-	model := make(map[string]map[uint64]DocRef)
+	model := make(map[string]map[DocRef]bool)
 	rng := rand.New(rand.NewSource(2026))
 	keys := []string{"k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7"}
 	for i := 0; i < 2500; i++ {
@@ -460,20 +468,17 @@ func TestHashIndexDifferentialOracleAndReopen(t *testing.T) {
 				t.Fatalf("insert: %v", err)
 			}
 			if model[ks] == nil {
-				model[ks] = make(map[uint64]DocRef)
+				model[ks] = make(map[DocRef]bool)
 			}
-			model[ks][id] = ref
+			model[ks][ref] = true
 		case 4, 5:
 			rem := ref
-			if rng.Intn(2) == 0 {
-				rem.Version = 0
-			}
 			if err := h.Remove(htKey(ks), rem); err != nil {
 				t.Fatalf("remove: %v", err)
 			}
 			if m := model[ks]; m != nil {
-				if cur, ok := m[id]; ok && (rem.Version == 0 || cur.Version == rem.Version) {
-					delete(m, id)
+				if m[rem] {
+					delete(m, rem)
 				}
 				if len(m) == 0 {
 					delete(model, ks)
@@ -484,11 +489,11 @@ func TestHashIndexDifferentialOracleAndReopen(t *testing.T) {
 			if err != nil {
 				t.Fatalf("lookup: %v", err)
 			}
-			want := bitmapOracleRefs(model[ks])
+			want := hashRefSetSorted(model[ks])
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("LookupEq(%s)=%v want %v", ks, got, want)
 			}
-			_ = sort.StringsAreSorted // keep sort referenced for clarity of sorted output contract
+			_ = sort.StringsAreSorted
 		}
 	}
 	var wantEntries uint64
@@ -511,11 +516,28 @@ func TestHashIndexDifferentialOracleAndReopen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := bitmapOracleRefs(model[ks])
+		want := hashRefSetSorted(model[ks])
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("reopen LookupEq(%s)=%v want %v", ks, got, want)
 		}
 	}
+}
+
+func hashRefSetSorted(m map[DocRef]bool) []DocRef {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]DocRef, 0, len(m))
+	for ref := range m {
+		out = append(out, ref)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DocID != out[j].DocID {
+			return out[i].DocID < out[j].DocID
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
 }
 
 func TestHashIndexCorruptionAndSpecMismatch(t *testing.T) {

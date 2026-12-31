@@ -1,8 +1,21 @@
 package query
 
-import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math"
+	"sync/atomic"
+	"time"
 
-// ExecutionConfig configures query execution.
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/doc"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
+)
+
 type ExecutionConfig struct {
 	MaxBatchRows      int
 	MemoryBudgetBytes int64
@@ -11,53 +24,224 @@ type ExecutionConfig struct {
 	DefaultTimeoutMS  int64
 }
 
-// DefaultExecutionConfig returns sensible execution defaults.
 func DefaultExecutionConfig() ExecutionConfig {
-	return ExecutionConfig{MaxBatchRows: 4096, MemoryBudgetBytes: 64 * 1024 * 1024, AllowDiskUse: true}
+	return ExecutionConfig{MaxBatchRows: 4096, MemoryBudgetBytes: 64 << 20, AllowDiskUse: true}
 }
 
-// Batch is a columnar batch placeholder. Real columns: int64/float64/bool/
-// bytes/null-bitmap, ~1024-8192 rows.
+// ByteColumn stores variable-width values in one buffer with an end offset per
+// row. BSON rows are kept encoded until a stage needs to inspect their fields.
+type ByteColumn struct {
+	Data  []byte
+	Ends  []int
+	Nulls []uint64
+}
+
 type Batch struct {
-	NumRows int
+	NumRows   int
+	Documents ByteColumn
 }
 
-// Operator is the iterator interface over batches.
+func (b *Batch) Raw(row int) []byte {
+	if row < 0 || row >= b.NumRows {
+		return nil
+	}
+	start := 0
+	if row > 0 {
+		start = b.Documents.Ends[row-1]
+	}
+	end := b.Documents.Ends[row]
+	return b.Documents.Data[start:end:end]
+}
+
+func (b *Batch) Document(row int) (core.Document, error) {
+	return codec.DecodeBSON(b.Raw(row))
+}
+
+// FixedColumn contains values of one scalar kind in consecutive little-endian
+// slots. A set bit in Nulls represents a null or a missing field.
+type FixedColumn struct {
+	Kind  core.ValueKind
+	Width int
+	Data  []byte
+	Nulls []uint64
+}
+
+func (b *Batch) FixedColumn(field string, kind core.ValueKind) (FixedColumn, error) {
+	column := FixedColumn{Kind: kind}
+	switch kind {
+	case core.KindBool:
+		column.Width = 1
+	case core.KindInt32:
+		column.Width = 4
+	case core.KindInt64, core.KindDateTime, core.KindDouble, core.KindTimestamp:
+		column.Width = 8
+	default:
+		return FixedColumn{}, core.Newf(core.KindValidation, "unsupported fixed column kind %d", kind)
+	}
+	column.Data = make([]byte, b.NumRows*column.Width)
+	column.Nulls = make([]uint64, (b.NumRows+63)/64)
+	for row := range b.NumRows {
+		v, ok, err := codec.DecodeBSONField(b.Raw(row), field)
+		if err != nil {
+			return FixedColumn{}, err
+		}
+		if !ok || v.Kind == core.KindNull {
+			column.Nulls[row/64] |= uint64(1) << uint(row%64)
+			continue
+		}
+		if v.Kind != kind {
+			return FixedColumn{}, core.Newf(core.KindValidation, "field %q has mixed fixed column types", field)
+		}
+		dst := column.Data[row*column.Width:]
+		switch kind {
+		case core.KindBool:
+			if v.Bool {
+				dst[0] = 1
+			}
+		case core.KindInt32:
+			binary.LittleEndian.PutUint32(dst, uint32(v.Int32))
+		case core.KindInt64:
+			binary.LittleEndian.PutUint64(dst, uint64(v.Int64))
+		case core.KindDateTime:
+			binary.LittleEndian.PutUint64(dst, uint64(v.TimeMs))
+		case core.KindDouble:
+			binary.LittleEndian.PutUint64(dst, math.Float64bits(v.Double))
+		case core.KindTimestamp:
+			binary.LittleEndian.PutUint64(dst, v.Timestamp)
+		}
+	}
+	return column, nil
+}
+
 type Operator interface {
 	NextBatch(maxRows int) (*Batch, error)
 }
 
-// Executor executes physical plans.
-//
-// Design:
-//   - Batch: columnar batch of fixed-width / byte-vector columns, double-buffered
-//     between operators (a pipeline of Operators with pull/push)
-//   - Fast paths: raw fixed-slot filtering before decode; projection pruning;
-//     late materialization (evaluate predicates/join keys on narrow columns,
-//     fetch payload only for survivors)
-//   - Operators: Scan, IndexScan, Filter, Project, HashAggregate, Sort/TopK/Heap,
-//     HashJoin, IndexNestedLoopJoin, Lookup, Unwind, Window (partition/order),
-//     Union, Distinct, Limit/Skip, VectorSearch, TextSearch, GeoSearch, Traverse
-//   - Streaming with backpressure: bounded channel between stages; a slow client
-//     stalls the pipeline without unbounded buffering
-//   - Memory budget per query: hash tables/sorts spill to temporary files when
-//     over budget (allowDiskUse) via SpillManager (spill.go; task M4-10:
-//     quotas, crash GC, encryption hook, allowDiskUse:false enforcement);
-//     accounting via a per-query arena
-//   - Cancellation: context.Context deadline/cancel checked at batch boundaries
-//     and inside long loops; returns core.KindTimeout; disconnect cancels
-//   - Parallelism: intra-query parallelism for scans/aggregates/joins on large
-//     collections (morsel-driven workers over shard readers; goroutines)
-//
-// TODO(M4): implement; start with a scalar pull-based prototype, then vectorize
-// hot operators with correctness tests vs a reference evaluator.
+type ExecutionStats struct {
+	RowsScanned, RowsReturned, SpilledRuns atomic.Uint64
+}
+
+type QueryStore interface {
+	GetDoc(string, core.DocID, storage.SnapshotTS) (storage.DocRecord, bool, error)
+	ScanDocs(string, storage.SnapshotTS, func(storage.DocRecord) error) error
+}
+
 type Executor struct {
 	Config ExecutionConfig
+	Store  QueryStore
+	Index  func(collection, name string) (index.Index, bool)
+	// Collection must resolve the canonical collection handle when policies or
+	// schema upgrades are enabled. All leaves, including index scans, use it.
+	Collection func(string) (*doc.CollectionHandle, error)
+	Spill      *SpillManager
+	Stats      *ExecutionStats
 }
 
-// Execute builds an operator pipeline from a logical plan.
 func (e *Executor) Execute(plan *LogicalPlan) (Operator, error) {
-	panic("TODO(M4): build operator pipeline from plan")
+	return e.ExecuteContext(context.Background(), plan, storage.SnapshotTS(math.MaxUint64))
 }
 
-var _ = core.KindTimeout // referenced in TODO docs above
+var querySequence atomic.Uint64
+
+func (e *Executor) ExecuteContext(ctx context.Context, plan *LogicalPlan, snapshot storage.SnapshotTS) (*QueryCursor, error) {
+	if e.Store == nil {
+		return nil, core.Newf(core.KindValidation, "query execution requires a document store")
+	}
+	if err := ValidatePlan(plan); err != nil {
+		return nil, err
+	}
+	config := e.Config
+	if config == (ExecutionConfig{}) {
+		config = DefaultExecutionConfig()
+	}
+	if config.MaxBatchRows <= 0 {
+		config.MaxBatchRows = 4096
+	}
+	if config.MemoryBudgetBytes <= 0 {
+		config.MemoryBudgetBytes = 64 << 20
+	}
+	var cancel context.CancelFunc
+	if config.DefaultTimeoutMS > 0 {
+		maxMS := int64(math.MaxInt64) / int64(time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(min(config.DefaultTimeoutMS, maxMS))*time.Millisecond)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	run := queryExecution{ctx: ctx, executor: e, snapshot: snapshot, config: config, id: querySequence.Add(1)}
+	root, err := run.build(plan)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &QueryCursor{run: &run, root: root, cancel: cancel}, nil
+}
+
+type QueryCursor struct {
+	run     *queryExecution
+	root    rowOperator
+	cancel  context.CancelFunc
+	pending []byte
+	eof     bool
+}
+
+func (q *QueryCursor) Close() error {
+	if !q.eof {
+		q.eof = true
+		q.pending = nil
+		q.cancel()
+		return q.root.close()
+	}
+	return nil
+}
+
+func (q *QueryCursor) NextBatch(maxRows int) (*Batch, error) {
+	if q.eof {
+		return nil, io.EOF
+	}
+	limit := q.run.config.MaxBatchRows
+	if maxRows > 0 {
+		limit = min(limit, maxRows)
+	}
+	b := &Batch{}
+	for b.NumRows < limit {
+		if err := q.run.contextError(); err != nil {
+			return nil, errors.Join(err, q.Close())
+		}
+		raw := q.pending
+		q.pending = nil
+		if raw == nil {
+			var err error
+			raw, err = q.root.next()
+			if errors.Is(err, io.EOF) {
+				if err = q.Close(); err != nil {
+					return nil, err
+				}
+				break
+			}
+			if err != nil {
+				if canceled := q.run.contextError(); canceled != nil {
+					err = canceled
+				}
+				return nil, errors.Join(err, q.Close())
+			}
+		}
+		size := int64(len(raw)) + 8
+		if size > q.run.config.MemoryBudgetBytes {
+			return nil, errors.Join(core.Newf(core.KindOverloaded, "query row exceeds memory budget"), q.Close())
+		}
+		if b.NumRows != 0 && int64(len(b.Documents.Data))+int64(b.NumRows)*8+size > q.run.config.MemoryBudgetBytes {
+			q.pending = raw
+			break
+		}
+		b.Documents.Data = append(b.Documents.Data, raw...)
+		b.Documents.Ends = append(b.Documents.Ends, len(b.Documents.Data))
+		b.NumRows++
+	}
+	if b.NumRows == 0 {
+		return nil, io.EOF
+	}
+	if stats := q.run.executor.Stats; stats != nil {
+		stats.RowsReturned.Add(uint64(b.NumRows))
+	}
+	return b, nil
+}

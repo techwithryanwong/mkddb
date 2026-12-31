@@ -95,27 +95,66 @@ func normalizeVector(vec []float32) []float32 {
 	return out
 }
 
+func dot8(a, b []float32, dim int) float32 {
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
+	i := 0
+	for ; i+7 < dim; i += 8 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+		s4 += a[i+4] * b[i+4]
+		s5 += a[i+5] * b[i+5]
+		s6 += a[i+6] * b[i+6]
+		s7 += a[i+7] * b[i+7]
+	}
+	s := ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))
+	for ; i < dim; i++ {
+		s += a[i] * b[i]
+	}
+	return s
+}
+
+func l2Sq8(a, b []float32, dim int) float32 {
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
+	i := 0
+	for ; i+7 < dim; i += 8 {
+		d0 := a[i] - b[i]
+		d1 := a[i+1] - b[i+1]
+		d2 := a[i+2] - b[i+2]
+		d3 := a[i+3] - b[i+3]
+		d4 := a[i+4] - b[i+4]
+		d5 := a[i+5] - b[i+5]
+		d6 := a[i+6] - b[i+6]
+		d7 := a[i+7] - b[i+7]
+		s0 += d0 * d0
+		s1 += d1 * d1
+		s2 += d2 * d2
+		s3 += d3 * d3
+		s4 += d4 * d4
+		s5 += d5 * d5
+		s6 += d6 * d6
+		s7 += d7 * d7
+	}
+	s := ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))
+	for ; i < dim; i++ {
+		d := a[i] - b[i]
+		s += d * d
+	}
+	return s
+}
+
+// vecVecDistance returns the internal ordering distance. For MetricL2 this is
+// the squared Euclidean distance (monotone with Euclidean); Search converts to
+// Euclidean at the result boundary.
 func vecVecDistance(a, b []float32, metric VectorMetric, dim int) float32 {
 	switch metric {
 	case MetricL2:
-		var sum float32
-		for i := 0; i < dim; i++ {
-			d := a[i] - b[i]
-			sum += d * d
-		}
-		return float32(math.Sqrt(float64(sum)))
+		return l2Sq8(a, b, dim)
 	case MetricCosine:
-		var dot float32
-		for i := 0; i < dim; i++ {
-			dot += a[i] * b[i]
-		}
-		return 1 - dot
+		return 1 - dot8(a, b, dim)
 	case MetricDot:
-		var dot float32
-		for i := 0; i < dim; i++ {
-			dot += a[i] * b[i]
-		}
-		return -dot
+		return -dot8(a, b, dim)
 	default:
 		return float32(math.Inf(1))
 	}
@@ -129,7 +168,7 @@ func codeVecDistance(code []int8, scale float32, b []float32, metric VectorMetri
 			d := float32(code[i])*scale - b[i]
 			sum += d * d
 		}
-		return float32(math.Sqrt(float64(sum)))
+		return sum
 	case MetricCosine:
 		var dot float32
 		for i := 0; i < dim; i++ {
@@ -155,7 +194,7 @@ func codeCodeDistance(a []int8, sa float32, b []int8, sb float32, metric VectorM
 			d := float32(a[i])*sa - float32(b[i])*sb
 			sum += d * d
 		}
-		return float32(math.Sqrt(float64(sum)))
+		return sum
 	case MetricCosine:
 		var dot float32
 		for i := 0; i < dim; i++ {
@@ -328,6 +367,9 @@ func (v *VectorIndex) selectNeighbors(cands []distItem, maxConn int, target *hns
 		}
 		return out
 	}
+	if limit := 2 * maxConn; len(cands) > limit {
+		cands = cands[:limit]
+	}
 	selected := make([]int32, 0, maxConn)
 	for _, c := range cands {
 		if len(selected) >= maxConn {
@@ -368,7 +410,10 @@ func (v *VectorIndex) selectNeighbors(cands []distItem, maxConn int, target *hns
 func (v *VectorIndex) pruneLinksLocked(idx int32, level, maxConn int) {
 	node := &v.nodes[idx]
 	links := node.links[level]
-	if len(links) <= maxConn {
+	// Allow bounded slack before pruning: heuristic pruning costs O(L*M)
+	// pairwise distances, so amortizing it over maxConn removals is much
+	// cheaper than pruning after every single link addition.
+	if len(links) <= 2*maxConn {
 		return
 	}
 	seen := make(map[int32]struct{}, len(links))

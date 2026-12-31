@@ -5,6 +5,7 @@ import (
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/doc"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/edge"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
 )
 
 type DB = edge.EmbeddedDB
@@ -17,6 +18,10 @@ type ValueKind = core.ValueKind
 type ObjectID = core.ObjectID
 type FindOptions = doc.FindOptions
 type WriteResult = doc.WriteResult
+type IndexSpec = index.IndexSpec
+type IndexField = index.IndexField
+
+func SimpleIndexSpec(name, path string) IndexSpec { return index.SimpleIndexSpec(name, path) }
 
 const (
 	KindNull     = core.KindNull

@@ -107,7 +107,7 @@ func (s *SchemaRegistry) checkAdvance(version uint32) error {
 }
 
 func documentSchemaVersion(document core.Document) (uint32, error) {
-	v, ok := documentField(document, "_sv")
+	v, ok := codec.Get(document, "_sv")
 	if !ok {
 		return 1, nil
 	}
@@ -140,32 +140,37 @@ func (s *SchemaRegistry) Upcast(document core.Document) (core.Document, error) {
 		s.mu.RUnlock()
 		return nil, core.Newf(core.KindValidation, "document schema version %d exceeds %d", ver, current)
 	}
-	var functions []SchemaTransform
+	type upcastStep struct {
+		transform SchemaTransform
+		target    uint32
+	}
+	var steps []upcastStep
 	for v := ver; v < current; {
 		step, ok := s.migrations[v]
 		if !ok || step.ToVersion > current {
 			s.mu.RUnlock()
 			return nil, core.Newf(core.KindValidation, "missing migration from schema version %d", v)
 		}
-		functions = append(functions, s.functions[step.Transform])
+		steps = append(steps, upcastStep{s.functions[step.Transform], step.ToVersion})
 		v = step.ToVersion
 	}
 	s.mu.RUnlock()
-	if len(functions) == 0 {
+	if len(steps) == 0 {
 		return document, nil
 	}
-	originalID, _ := documentField(document, "_id")
+	originalID, _ := codec.Get(document, "_id")
 	document = document.Clone()
-	for _, transform := range functions {
-		document, err = transform(document)
+	for _, step := range steps {
+		document, err = step.transform(document)
 		if err != nil {
 			return nil, err
 		}
+		document = setSchemaVersion(document, step.target)
 	}
-	if id, _ := documentField(document, "_id"); !core.EqualBSON(id, originalID) {
+	if id, _ := codec.Get(document, "_id"); !core.EqualBSON(id, originalID) {
 		return nil, core.Newf(core.KindValidation, "schema migration altered _id")
 	}
-	return setSchemaVersion(document, current), nil
+	return document, nil
 }
 
 // BackfillState's exported fields are a checkpoint. Persist may save them
@@ -197,6 +202,9 @@ func (b *BackfillState) StepContext(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err := h.initialize(ctx); err != nil {
+		return err
+	}
 	version := h.Hooks.Schema.Current()
 	if b.TargetVersion != 0 && b.TargetVersion != version {
 		return core.Newf(core.KindConflict, "backfill schema changed")
@@ -236,7 +244,11 @@ func (b *BackfillState) StepContext(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if _, err = h.write(ctx, rec.DocID, document, upgraded); err != nil {
+			change, err := h.write(ctx, rec.DocID, document, upgraded)
+			if err != nil {
+				return err
+			}
+			if err = h.notify(change); err != nil {
 				return err
 			}
 			next.Migrated++

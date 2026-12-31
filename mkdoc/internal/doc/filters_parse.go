@@ -130,8 +130,10 @@ func mqParseTopLevelOperator(op string, value core.Value, depth int) (filterNode
 		return &filterExprNode{e: e}, nil
 	case "$where":
 		return nil, core.Newf(core.KindUnsupported, "$where is not supported")
-	case "$text", "$near", "$nearSphere", "$geoWithin", "$geoIntersects":
-		return nil, core.Newf(core.KindUnsupported, "query operator %s is not supported yet (scheduled for M6)", op)
+	case "$text":
+		return mqParseTextFilter(value)
+	case "$near", "$nearSphere", "$geoWithin", "$geoIntersects":
+		return nil, mqValidation("%s is a field-level operator and is not valid at the top level of a filter", op)
 	case "$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear":
 		return nil, core.Newf(core.KindUnsupported, "bitwise query operator %s is not supported yet", op)
 	case "$comment":
@@ -201,7 +203,8 @@ func mqIsFieldOperatorName(op string) bool {
 	case "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin",
 		"$exists", "$type", "$regex", "$options", "$elemMatch", "$size",
 		"$all", "$mod", "$not", "$bitsAllSet", "$bitsAnySet", "$bitsAllClear",
-		"$bitsAnyClear":
+		"$bitsAnyClear", "$near", "$nearSphere", "$geoWithin", "$geoIntersects",
+		"$maxDistance", "$minDistance", "$geometry":
 		return true
 	default:
 		return false
@@ -235,6 +238,43 @@ func mqParseOperatorDoc(pathStr string, doc core.Document, depth int) ([]fieldPr
 		return nil, mqValidation("$options requires $regex in the same operator document for field %q", pathStr)
 	}
 
+	// Parse sibling $minDistance/$maxDistance (legacy $near form) before the
+	// main loop so they can be validated only in the presence of $near/$nearSphere.
+	hasNear := false
+	var sibMin, sibMax float64
+	hasSibMin, hasSibMax := false, false
+	for _, f := range doc {
+		switch f.Key {
+		case "$near", "$nearSphere":
+			hasNear = true
+		case "$minDistance", "$maxDistance":
+			val, err := geoNumber(f.Value, f.Key)
+			if err != nil {
+				return nil, err
+			}
+			if val < 0 {
+				return nil, mqValidation("%s must be non-negative", f.Key)
+			}
+			if f.Key == "$minDistance" {
+				if hasSibMin {
+					return nil, mqValidation("duplicate query operator %s on field %q", f.Key, pathStr)
+				}
+				sibMin, hasSibMin = val, true
+			} else {
+				if hasSibMax {
+					return nil, mqValidation("duplicate query operator %s on field %q", f.Key, pathStr)
+				}
+				sibMax, hasSibMax = val, true
+			}
+		}
+	}
+	if (hasSibMin || hasSibMax) && !hasNear {
+		return nil, mqValidation("$minDistance/$maxDistance require $near or $nearSphere on field %q", pathStr)
+	}
+	if hasSibMin && hasSibMax && sibMin > sibMax {
+		return nil, mqValidation("$minDistance %v exceeds $maxDistance %v", sibMin, sibMax)
+	}
+
 	seen := make(map[string]bool, len(doc))
 	preds := make([]fieldPredicate, 0, len(doc))
 	for _, f := range doc {
@@ -250,6 +290,27 @@ func mqParseOperatorDoc(pathStr string, doc core.Document, depth int) ([]fieldPr
 		case "$options":
 			// Handled with $regex above.
 			continue
+		case "$minDistance", "$maxDistance":
+			// Consumed alongside $near/$nearSphere.
+			continue
+		case "$near", "$nearSphere":
+			pred, _, err := parseGeoNear(op, f.Value, pathStr, sibMin, sibMax, hasSibMin, hasSibMax)
+			if err != nil {
+				return nil, err
+			}
+			preds = append(preds, pred)
+		case "$geoWithin":
+			pred, _, err := parseGeoWithin(f.Value, pathStr)
+			if err != nil {
+				return nil, err
+			}
+			preds = append(preds, pred)
+		case "$geoIntersects":
+			pred, _, err := parseGeoIntersects(f.Value, pathStr)
+			if err != nil {
+				return nil, err
+			}
+			preds = append(preds, pred)
 		case "$regex":
 			if f.Value.Kind != core.KindString {
 				return nil, mqValidation("$regex must be a string, got %s", f.Value.TypeName())
@@ -358,7 +419,9 @@ func mqParseOperatorDoc(pathStr string, doc core.Document, depth int) ([]fieldPr
 			preds = append(preds, pred)
 		case "$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear":
 			return nil, core.Newf(core.KindUnsupported, "bitwise query operator %s is not supported yet", op)
-		case "$where", "$text", "$near", "$nearSphere", "$geoWithin", "$geoIntersects":
+		case "$text":
+			return nil, mqValidation("$text is only valid at the top level of a filter")
+		case "$where":
 			return nil, core.Newf(core.KindUnsupported, "query operator %s is not supported in this context", op)
 		default:
 			return nil, mqValidation("unknown query operator %q on field %q", op, pathStr)
@@ -724,4 +787,14 @@ func mqParseExprArgs(v core.Value, depth, minArgs, maxArgs int, op string) ([]*m
 		args[i] = e
 	}
 	return args, nil
+}
+
+// CompileExpression exposes the same scalar expression semantics to projection
+// and predicate operators.
+func CompileExpression(value core.Value) (func(core.Document) (core.Value, error), error) {
+	expression, err := mqParseExprValue(value, 0)
+	if err != nil {
+		return nil, err
+	}
+	return expression.eval, nil
 }

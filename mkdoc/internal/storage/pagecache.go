@@ -147,6 +147,22 @@ func (p *PageCache) Get(key PageKey) ([]byte, bool) {
 	return out, true
 }
 
+// getInto copies a resident page into a caller-owned buffer.
+func (p *PageCache) getInto(key PageKey, dst []byte) bool {
+	sh := p.shardFor(key)
+	sh.mu.Lock()
+	e, ok := sh.entries[key]
+	if ok {
+		copy(dst, e.data)
+		sh.lru.MoveToFront(e.elem)
+	}
+	sh.mu.Unlock()
+	if ok {
+		p.hits.Add(1)
+	}
+	return ok
+}
+
 // GetOrLoad returns a cached page or loads it with load (and inserts it).
 // The load callback runs without any cache lock held; concurrent loads for the
 // same key are coalesced so load runs once per miss burst.

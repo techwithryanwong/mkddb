@@ -34,6 +34,9 @@ func PrincipalFromContext(ctx context.Context) (security.Principal, bool) {
 func AndFilters(filters ...*Filter) (*Filter, error) {
 	var nodes filterAnd
 	for _, f := range filters {
+		if f == nil {
+			continue
+		}
 		state, err := f.ensureState()
 		if err != nil {
 			return nil, err
@@ -43,7 +46,7 @@ func AndFilters(filters ...*Filter) (*Filter, error) {
 		}
 	}
 	if len(nodes) == 0 {
-		return nil, nil
+		return ParseFilter("")
 	}
 	return &Filter{state: mqBuildFilterState(nodes)}, nil
 }
@@ -127,6 +130,9 @@ func matchPolicy(f *Filter, d core.Document) error {
 // including scans used by lookups, distinct and count.
 func (h *CollectionHandle) AuthorizedFilter(ctx context.Context, user *Filter, action security.Action) (*Filter, error) {
 	if h.Hooks.Policy == nil {
+		if user == nil {
+			return ParseFilter("")
+		}
 		return user, nil
 	}
 	principal, ok := PrincipalFromContext(ctx)
@@ -178,4 +184,18 @@ func (h *CollectionHandle) VisibleChange(ctx context.Context, change DocumentCha
 		after, err = filter.Match(change.After)
 	}
 	return before, after, err
+}
+
+func (p *DocumentPolicy) AuthzEpoch() uint64 {
+	if p.Registry == nil {
+		return 0
+	}
+	return p.Registry.AuthzEpoch()
+}
+
+func (h *CollectionHandle) PolicyEpoch() uint64 {
+	if policy, ok := h.Hooks.Policy.(interface{ AuthzEpoch() uint64 }); ok {
+		return policy.AuthzEpoch()
+	}
+	return 0
 }

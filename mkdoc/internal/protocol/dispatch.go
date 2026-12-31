@@ -1,0 +1,1286 @@
+package protocol
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+)
+
+// Request is the typed result of strictly parsing one command document.
+type Request struct {
+	Command  string
+	DB       string
+	Envelope CommandEnvelope
+	// Args is the validated command document forwarded to the Engine with the
+	// protocol-level $db field removed. Document sequences are merged into it.
+	Args core.Document
+
+	Find             *FindRequest
+	Insert           *InsertRequest
+	Update           *UpdateRequest
+	Delete           *DeleteRequest
+	FindAndModify    *FindAndModifyRequest
+	GetMore          *GetMoreRequest
+	KillCursors      *KillCursorsRequest
+	Count            *CountRequest
+	Distinct         *DistinctRequest
+	Aggregate        *AggregateRequest
+	CreateIndexes    *CreateIndexesRequest
+	DropIndexes      *DropIndexesRequest
+	ListIndexes      *ListIndexesRequest
+	ListCollections  *ListCollectionsRequest
+	ListDatabases    *ListDatabasesRequest
+	Drop             *DropRequest
+	Create           *CreateRequest
+	CollMod          *CollModRequest
+	RenameCollection *RenameCollectionRequest
+	BulkWrite        *BulkWriteRequest
+	Hello            *HelloRequest
+	Ping             *PingRequest
+	BuildInfo        *BuildInfoRequest
+	ServerStatus     *ServerStatusRequest
+	GetParameter     *GetParameterRequest
+	EndSessions      *EndSessionsRequest
+	RefreshSessions  *RefreshSessionsRequest
+	SaslStart        *SaslStartRequest
+	SaslContinue     *SaslContinueRequest
+	SaslMechs        *SaslSupportedMechsRequest
+	Transaction      *TransactionRequest
+}
+
+// Dispatcher owns command routing over an Engine and local protocol services.
+type Dispatcher struct {
+	Engine   Engine
+	Cursors  *CursorRegistry
+	Sessions *SessionManager
+	Hello    *HelloConfig
+	// LookupSCRAM supplies credentials for SCRAM-SHA-256 SASL commands.
+	LookupSCRAM SCRAMLookup
+	// ServerStatusExtra can add deployment-specific serverStatus fields.
+	ServerStatusExtra map[string]core.Value
+
+	authMu sync.Mutex
+	auth   map[*Session]*saslConversation
+
+	started time.Time
+}
+
+type saslConversation struct {
+	server       *ScramServer
+	mechanism    Mechanism
+	conversation int64
+}
+
+// NewDispatcher creates a Dispatcher. Optional arguments configure cursors and
+// sessions; nil registries are created lazily for cursor commands.
+func NewDispatcher(engine Engine, opts ...DispatcherOption) *Dispatcher {
+	d := &Dispatcher{Engine: engine, auth: make(map[*Session]*saslConversation), started: time.Now()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
+	return d
+}
+
+// DispatcherOption configures a Dispatcher.
+type DispatcherOption func(*Dispatcher)
+
+func WithCursors(r *CursorRegistry) DispatcherOption  { return func(d *Dispatcher) { d.Cursors = r } }
+func WithSessions(s *SessionManager) DispatcherOption { return func(d *Dispatcher) { d.Sessions = s } }
+func WithHello(cfg *HelloConfig) DispatcherOption     { return func(d *Dispatcher) { d.Hello = cfg } }
+func WithSCRAMLookup(lookup SCRAMLookup) DispatcherOption {
+	return func(d *Dispatcher) { d.LookupSCRAM = lookup }
+}
+
+// Command table. Keys are lower-case wire names; values are canonical names.
+var commandTable = map[string]string{
+	"hello": "hello", "ismaster": "isMaster", "ping": "ping",
+	"buildinfo": "buildInfo", "getparameter": "getParameter", "serverstatus": "serverStatus",
+	"saslstart": "saslStart", "saslcontinue": "saslContinue", "saslsupportedmechs": "saslSupportedMechs",
+	"find": "find", "insert": "insert", "update": "update", "delete": "delete",
+	"findandmodify": "findAndModify", "getmore": "getMore", "killcursors": "killCursors",
+	"count": "count", "distinct": "distinct", "aggregate": "aggregate",
+	"createindexes": "createIndexes", "dropindexes": "dropIndexes", "listindexes": "listIndexes",
+	"listcollections": "listCollections", "listdatabases": "listDatabases",
+	"drop": "drop", "create": "create", "collmod": "collMod",
+	"renamecollection": "renameCollection", "bulkwrite": "bulkWrite",
+	"endsessions": "endSessions", "refreshsessions": "refreshSessions",
+	"committransaction": "commitTransaction", "aborttransaction": "abortTransaction",
+	"starttransaction": "startTransaction",
+}
+
+var envelopeKeys = map[string]bool{
+	"$db": true, "lsid": true, "txnNumber": true, "autocommit": true,
+	"startTransaction": true, "readConcern": true, "writeConcern": true,
+	"maxTimeMS": true, "comment": true, "$readPreference": true,
+	"apiVersion": true, "apiStrict": true, "apiDeprecationErrors": true,
+	"clusterTime": true, "$clusterTime": true, "$audit": true,
+	"databaseVersion": true, "shardVersion": true, "$configServerState": true,
+	"$oplogQueryData": true, "$replData": true, "$queryOptions": true,
+	"mayBypassWriteBlocking": true, "signature": true, "txnRetryCounter": true,
+}
+
+func isEnvelopeKey(k string) bool { return envelopeKeys[k] }
+
+func decodeSessionIDValue(v core.Value) (SessionID, error) {
+	if v.Kind != core.KindBinary {
+		return SessionID{}, typeErr("lsid.id", "binData", v)
+	}
+	if v.Subtype != 4 {
+		return SessionID{}, badValuef("lsid.id must be a UUID binary subtype 4")
+	}
+	if len(v.Bytes) != 16 {
+		return SessionID{}, badValuef("lsid.id must be 16 bytes, got %d", len(v.Bytes))
+	}
+	var id SessionID
+	copy(id[:], v.Bytes)
+	if err := ValidateSessionID(id); err != nil {
+		return SessionID{}, badValuef("invalid lsid.id: %v", err)
+	}
+	return id, nil
+}
+
+func parseEnvelopeReadConcern(v core.Value) (*ReadConcern, error) {
+	d, err := wantDoc("readConcern", v)
+	if err != nil {
+		return nil, err
+	}
+	rc := &ReadConcern{}
+	for _, f := range d {
+		switch f.Key {
+		case "level":
+			s, err := wantString("readConcern.level", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			switch s {
+			case "local", "majority", "snapshot", "linearizable", "available":
+			default:
+				return nil, badValuef("readConcern level %q is not supported", s)
+			}
+			rc.Level = s
+		case "afterClusterTime":
+			n, err := wantNonNegativeInt64("readConcern.afterClusterTime", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			u := uint64(n)
+			rc.AfterClusterTime = &u
+		case "provenance":
+			s, err := wantString("readConcern.provenance", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			rc.Provenance = s
+		default:
+			return nil, badValuef("BSON field 'readConcern.%s' is an unknown field", f.Key)
+		}
+	}
+	if len(d) == 0 {
+		return nil, badValuef("readConcern must not be empty")
+	}
+	return rc, nil
+}
+
+func parseEnvelopeWriteConcern(v core.Value) (*WriteConcern, error) {
+	d, err := wantDoc("writeConcern", v)
+	if err != nil {
+		return nil, err
+	}
+	if len(d) == 0 {
+		return nil, badValuef("writeConcern must not be empty")
+	}
+	wc := &WriteConcern{}
+	seen := map[string]bool{}
+	for _, f := range d {
+		if seen[f.Key] {
+			return nil, badValuef("duplicate field 'writeConcern.%s'", f.Key)
+		}
+		seen[f.Key] = true
+		switch f.Key {
+		case "w":
+			switch f.Value.Kind {
+			case core.KindString:
+				if f.Value.Str == "" {
+					return nil, badValuef("writeConcern.w must not be empty")
+				}
+				if f.Value.Str == "majority" {
+					wc.WMajority = true
+				} else {
+					wc.WTag = f.Value.Str
+				}
+			case core.KindInt32, core.KindInt64, core.KindDouble:
+				n, err := wantInt64("writeConcern.w", f.Value)
+				if err != nil {
+					return nil, err
+				}
+				if n < 0 {
+					return nil, badValuef("writeConcern.w must be non-negative")
+				}
+				w := int(n)
+				wc.W = &w
+			default:
+				return nil, typeErr("writeConcern.w", "number or string", f.Value)
+			}
+		case "j":
+			b, err := wantBool("writeConcern.j", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			wc.J = &b
+		case "fsync":
+			b, err := wantBool("writeConcern.fsync", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			wc.FSync = &b
+		case "wtimeout":
+			n, err := wantNonNegativeInt64("writeConcern.wtimeout", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			wc.WTimeout = &n
+		default:
+			return nil, badValuef("BSON field 'writeConcern.%s' is an unknown field", f.Key)
+		}
+	}
+	if wc.J != nil && wc.FSync != nil && *wc.J && *wc.FSync {
+		return nil, badValuef("writeConcern cannot specify both j:true and fsync:true")
+	}
+	if wc.WTag != "" && wc.WMajority {
+		return nil, badValuef("writeConcern.w cannot be both majority and a tag")
+	}
+	return wc, nil
+}
+
+func parseReadPreference(v core.Value) (*ReadPreference, error) {
+	d, err := wantDoc("$readPreference", v)
+	if err != nil {
+		return nil, err
+	}
+	rp := &ReadPreference{}
+	for _, f := range d {
+		switch f.Key {
+		case "mode":
+			s, err := wantString("$readPreference.mode", f.Value)
+			if err != nil {
+				return nil, err
+			}
+			switch s {
+			case "primary", "primaryPreferred", "secondary", "secondaryPreferred", "nearest":
+			default:
+				return nil, badValuef("$readPreference mode %q is not supported", s)
+			}
+			rp.Mode = s
+		case "tags":
+			tags, err := parseDocList("$readPreference.tags", f.Value, 100)
+			if err != nil {
+				return nil, err
+			}
+			rp.Tags = tags
+		case "maxStalenessSeconds":
+			if n, err := wantInt64("$readPreference.maxStalenessSeconds", f.Value); err != nil {
+				return nil, err
+			} else if n < -1 {
+				return nil, badValuef("$readPreference.maxStalenessSeconds must be >= -1")
+			}
+		case "hedged":
+			if _, err := wantDoc("$readPreference.hedged", f.Value); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, badValuef("BSON field '$readPreference.%s' is an unknown field", f.Key)
+		}
+	}
+	if rp.Mode == "" {
+		return nil, badValuef("$readPreference requires mode")
+	}
+	return rp, nil
+}
+
+func parseEnvelope(doc core.Document, dbArg string) (CommandEnvelope, error) {
+	env := CommandEnvelope{DB: dbArg}
+	seen := map[string]bool{}
+	for i, f := range doc {
+		if i == 0 {
+			continue // command name field
+		}
+		if !isEnvelopeKey(f.Key) {
+			continue
+		}
+		if seen[f.Key] {
+			return env, badValuef("duplicate envelope field %q", f.Key)
+		}
+		seen[f.Key] = true
+		switch f.Key {
+		case "$db":
+			s, err := wantNonEmptyString("$db", f.Value)
+			if err != nil {
+				return env, err
+			}
+			if err := core.ValidateDatabaseName(s); err != nil {
+				return env, badValuef("invalid $db: %v", err)
+			}
+			env.DB = s
+		case "lsid":
+			d, err := wantDoc("lsid", f.Value)
+			if err != nil {
+				return env, err
+			}
+			if len(d) != 1 || d[0].Key != "id" {
+				return env, badValuef("lsid must contain only an 'id' field")
+			}
+			id, err := decodeSessionIDValue(d[0].Value)
+			if err != nil {
+				return env, err
+			}
+			env.SessionID, env.HasSession = id, true
+		case "txnNumber":
+			n, err := wantNonNegativeInt64("txnNumber", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.TxnNumber, env.HasTxnNumber = uint64(n), true
+		case "autocommit":
+			b, err := wantBool("autocommit", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.Autocommit = &b
+		case "startTransaction":
+			b, err := wantBool("startTransaction", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.StartTransaction = &b
+		case "readConcern":
+			rc, err := parseEnvelopeReadConcern(f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.ReadConcern = rc
+		case "writeConcern":
+			wc, err := parseEnvelopeWriteConcern(f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.WriteConcern = wc
+		case "maxTimeMS":
+			n, err := wantNonNegativeInt64("maxTimeMS", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.MaxTimeMS = &n
+		case "comment":
+			env.Comment, env.HasComment = f.Value, true
+		case "$readPreference":
+			rp, err := parseReadPreference(f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.ReadPreference = rp
+		case "apiVersion":
+			s, err := wantNonEmptyString("apiVersion", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.APIVersion = s
+		case "apiStrict":
+			b, err := wantBool("apiStrict", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.APIStrict = b
+		case "apiDeprecationErrors":
+			b, err := wantBool("apiDeprecationErrors", f.Value)
+			if err != nil {
+				return env, err
+			}
+			env.APIDeprecation = b
+		case "clusterTime":
+			if f.Value.Kind != core.KindTimestamp && f.Value.Kind != core.KindDateTime && f.Value.Kind != core.KindInt64 {
+				return env, typeErr("clusterTime", "timestamp", f.Value)
+			}
+		case "$clusterTime":
+			cv, err := wantDoc("$clusterTime", f.Value)
+			if err != nil {
+				return env, err
+			}
+			for _, cf := range cv {
+				switch cf.Key {
+				case "clusterTime":
+					if cf.Value.Kind != core.KindTimestamp && cf.Value.Kind != core.KindDateTime && cf.Value.Kind != core.KindInt64 {
+						return env, typeErr("$clusterTime.clusterTime", "timestamp", cf.Value)
+					}
+				case "signature":
+					if _, err := wantDoc("$clusterTime.signature", cf.Value); err != nil {
+						return env, err
+					}
+				default:
+					return env, badValuef("BSON field '$clusterTime.%s' is an unknown field", cf.Key)
+				}
+			}
+		default:
+			// Remaining envelope fields are accepted transport/session hints;
+			// they do not affect command parsing in M5.
+		}
+	}
+	if env.HasTxnNumber && !env.HasSession {
+		return env, badValuef("txnNumber requires lsid")
+	}
+	if env.StartTransaction != nil && *env.StartTransaction {
+		if !env.HasTxnNumber || !env.HasSession {
+			return env, badValuef("startTransaction requires lsid and txnNumber")
+		}
+		if env.Autocommit == nil || *env.Autocommit {
+			return env, badValuef("startTransaction requires autocommit:false")
+		}
+	}
+	if env.APIStrict && env.APIVersion == "" {
+		return env, badValuef("apiStrict requires apiVersion")
+	}
+	if env.APIDeprecation && env.APIVersion == "" {
+		return env, badValuef("apiDeprecationErrors requires apiVersion")
+	}
+	if env.APIVersion != "" && env.APIVersion != "1" {
+		return env, badValuef("unsupported apiVersion %q", env.APIVersion)
+	}
+	return env, nil
+}
+
+// Parse validates a command document and returns the typed Request.
+func (d *Dispatcher) Parse(dbArg string, doc core.Document) (*Request, error) {
+	if len(doc) == 0 {
+		return nil, parseErr("command document must not be empty")
+	}
+	rawName := doc[0].Key
+	if rawName == "" || strings.ContainsRune(rawName, '\x00') {
+		return nil, parseErr("invalid command name")
+	}
+	canonical, ok := commandTable[strings.ToLower(rawName)]
+	if !ok {
+		return nil, NewCodeError(CodeCommandNotFound, fmt.Sprintf("no such command: '%s'", rawName))
+	}
+	env, err := parseEnvelope(doc, dbArg)
+	if err != nil {
+		return nil, err
+	}
+	r, err := newArgReader(canonical, doc)
+	if err != nil {
+		return nil, err
+	}
+	req := &Request{Command: canonical, DB: env.DB, Envelope: env}
+	// The reader's command key uses canonical name; aliases (isMaster/isismaster)
+	// are accepted by normalizing the first field into the reader.
+	if canonical != rawName {
+		if v, ok := r.values[rawName]; ok {
+			delete(r.values, rawName)
+			if _, exists := r.values[canonical]; !exists {
+				r.values[canonical] = v
+			}
+		}
+	}
+	if canonical == "hello" || canonical == "isMaster" {
+		for _, k := range []string{"hello", "isMaster", "ismaster"} {
+			delete(r.values, k)
+		}
+		r.values["hello"] = doc[0].Value
+	}
+	switch canonical {
+	case "hello", "isMaster":
+		hr, err := parseHelloRequest(r, "hello")
+		if err != nil {
+			return nil, err
+		}
+		if canonical == "isMaster" {
+			hr.Legacy = true
+		}
+		req.Hello = hr
+	case "ping":
+		v, err := parsePingRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.Ping = v
+	case "buildInfo":
+		v, err := parseBuildInfoRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.BuildInfo = v
+	case "serverStatus":
+		v, err := parseServerStatusRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.ServerStatus = v
+	case "getParameter":
+		v, err := parseGetParameterRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.GetParameter = v
+	case "endSessions":
+		v, err := parseEndSessionsRequest(r, "endSessions")
+		if err != nil {
+			return nil, err
+		}
+		req.EndSessions = v
+	case "refreshSessions":
+		v, err := parseRefreshSessionsRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.RefreshSessions = v
+	case "saslStart":
+		v, err := parseSaslStartRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.SaslStart = v
+	case "saslContinue":
+		v, err := parseSaslContinueRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.SaslContinue = v
+	case "saslSupportedMechs":
+		v, err := parseSaslSupportedMechsRequest(r)
+		if err != nil {
+			return nil, err
+		}
+		req.SaslMechs = v
+	case "find":
+		v, err := parseFindRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Find = v
+	case "insert":
+		v, err := parseInsertRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Insert = v
+	case "update":
+		v, err := parseUpdateRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Update = v
+	case "delete":
+		v, err := parseDeleteRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Delete = v
+	case "findAndModify":
+		v, err := parseFindAndModifyRequest(r, "findAndModify", &env)
+		if err != nil {
+			return nil, err
+		}
+		req.FindAndModify = v
+	case "getMore":
+		v, err := parseGetMoreRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.GetMore = v
+	case "killCursors":
+		v, err := parseKillCursorsRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.KillCursors = v
+	case "count":
+		v, err := parseCountRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Count = v
+	case "distinct":
+		v, err := parseDistinctRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Distinct = v
+	case "aggregate":
+		v, err := parseAggregateRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Aggregate = v
+	case "createIndexes":
+		v, err := parseCreateIndexesRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.CreateIndexes = v
+	case "dropIndexes":
+		v, err := parseDropIndexesRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.DropIndexes = v
+	case "listIndexes":
+		v, err := parseListIndexesRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.ListIndexes = v
+	case "listCollections":
+		v, err := parseListCollectionsRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.ListCollections = v
+	case "listDatabases":
+		v, err := parseListDatabasesRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.ListDatabases = v
+	case "drop":
+		v, err := parseDropRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Drop = v
+	case "create":
+		v, err := parseCreateRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Create = v
+	case "collMod":
+		v, err := parseCollModRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.CollMod = v
+	case "renameCollection":
+		v, err := parseRenameCollectionRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.RenameCollection = v
+	case "bulkWrite":
+		v, err := parseBulkWriteRequest(r, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.BulkWrite = v
+	case "commitTransaction", "abortTransaction", "startTransaction":
+		v, err := parseTransactionRequest(r, canonical, &env)
+		if err != nil {
+			return nil, err
+		}
+		req.Transaction = v
+	default:
+		return nil, NewCodeError(CodeCommandNotFound, fmt.Sprintf("no such command: '%s'", rawName))
+	}
+	// Forwarded args: preserve the original command field name/value and all
+	// validated fields, stripping only $db (passed separately to the Engine).
+	for _, f := range doc {
+		if f.Key == "$db" {
+			continue
+		}
+		req.Args = append(req.Args, f)
+	}
+	return req, nil
+}
+
+func (d *Dispatcher) ensureCursors() *CursorRegistry {
+	if d.Cursors == nil {
+		d.Cursors = NewCursorRegistry(DefaultCursorConfig())
+	}
+	return d.Cursors
+}
+
+func (d *Dispatcher) ensureSessions() *SessionManager {
+	if d.Sessions == nil {
+		d.Sessions = NewSessionManager(30 * time.Minute)
+	}
+	return d.Sessions
+}
+
+func isWriteCommand(cmd string) bool {
+	switch cmd {
+	case "insert", "update", "delete", "findAndModify", "bulkWrite":
+		return true
+	}
+	return false
+}
+
+func isLocalCommand(cmd string) bool {
+	switch cmd {
+	case "hello", "isMaster", "ping", "buildInfo", "getParameter", "serverStatus",
+		"saslStart", "saslContinue", "saslSupportedMechs", "endSessions", "refreshSessions",
+		"getMore", "killCursors":
+		return true
+	}
+	return false
+}
+
+// HandleCommand parses and executes one command document. Local protocol
+// commands are handled without touching the Engine; data-plane/admin commands
+// are strictly validated then forwarded to Engine.RunCommand.
+func (d *Dispatcher) HandleCommand(ctx context.Context, sess *Session, db, cmd string, doc core.Document) (core.Document, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if d == nil {
+		return nil, core.Newf(core.KindInternal, "nil dispatcher")
+	}
+	req, err := d.Parse(db, doc)
+	if err != nil {
+		return nil, err
+	}
+	if req.DB == "" && isLocalCommand(req.Command) == false {
+		return nil, badValuef("$db is required")
+	}
+	// Resolve logical session and retryable-write dedup.
+	engineSess := sess
+	var managed *LogicalSession
+	var retryTxn uint64
+	if req.Envelope.HasSession {
+		if engineSess == nil {
+			engineSess = &Session{ID: req.Envelope.SessionID}
+		}
+		if d.Sessions != nil || isWriteCommand(req.Command) {
+			sm := d.ensureSessions()
+			managed, err = sm.GetOrCreate(req.Envelope.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			if engineSess.ID.IsZero() {
+				engineSess.ID = req.Envelope.SessionID
+			}
+			if isWriteCommand(req.Command) && req.Envelope.HasTxnNumber && req.Envelope.TxnNumber > 0 {
+				isRetry, err := sm.CheckTxnNumber(managed, req.Envelope.TxnNumber)
+				if err != nil {
+					return nil, err
+				}
+				if isRetry {
+					if cached, ok := sm.GetCachedReply(managed, req.Envelope.TxnNumber); ok {
+						reply, derr := codec.DecodeBSON(cached)
+						if derr != nil {
+							return nil, core.Wrap(core.KindCorrupt, derr, "cached retryable reply is corrupt")
+						}
+						return reply, nil
+					}
+				}
+				retryTxn = req.Envelope.TxnNumber
+			}
+		}
+	}
+	if isLocalCommand(req.Command) {
+		return d.handleLocal(ctx, engineSess, req)
+	}
+	if d.Engine == nil {
+		return nil, core.Newf(core.KindInternal, "command engine is not configured")
+	}
+	wireArgs, err := encodeWireDoc(req.Args)
+	if err != nil {
+		return nil, err
+	}
+	replyBytes, err := d.Engine.RunCommand(ctx, engineSess, req.DB, req.Command, wireArgs)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := codec.DecodeBSON(replyBytes)
+	if err != nil {
+		return nil, core.Wrap(core.KindCorrupt, err, "engine returned malformed BSON reply")
+	}
+	if _, ok := codec.Get(reply, "ok"); !ok {
+		reply = append(core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}, reply...)
+	}
+	if managed != nil && retryTxn > 0 {
+		if encoded, err := codec.EncodeBSON(reply); err == nil {
+			d.ensureSessions().CacheReply(managed, retryTxn, encoded)
+		}
+	}
+	return reply, nil
+}
+
+func encodeWireDoc(doc core.Document) (WireDoc, error) {
+	b, err := codec.EncodeBSON(doc)
+	if err != nil {
+		return nil, err
+	}
+	return WireDoc(b), nil
+}
+
+// Dispatch processes an incoming OP_MSG request and returns an encoded BSON
+// response document. Command errors are encoded as Mongo error replies; only
+// malformed wire/BSON requests return a Go error (no reply can be formed).
+func (d *Dispatcher) Dispatch(ctx context.Context, sess *Session, msg *WireMsg) (WireDoc, error) {
+	if d == nil {
+		return nil, core.Newf(core.KindInternal, "nil dispatcher")
+	}
+	if msg == nil || msg.Body == nil {
+		return nil, wireInvalid("OP_MSG body is required")
+	}
+	doc, err := codec.DecodeBSON(msg.Body)
+	if err != nil {
+		return nil, err
+	}
+	// Merge document sequences into array fields; reject duplicates/conflicts.
+	seenSeq := make(map[string]bool)
+	for _, seq := range msg.Sequences {
+		if seq.Identifier == "" || strings.HasPrefix(seq.Identifier, "$") {
+			return nil, badValuef("invalid document sequence identifier %q", seq.Identifier)
+		}
+		if seenSeq[seq.Identifier] {
+			return nil, badValuef("duplicate document sequence %q", seq.Identifier)
+		}
+		seenSeq[seq.Identifier] = true
+		if _, exists := codec.Get(doc, seq.Identifier); exists {
+			return nil, badValuef("document sequence %q conflicts with body field", seq.Identifier)
+		}
+		vals := make([]core.Value, 0, len(seq.Documents))
+		for i, raw := range seq.Documents {
+			sub, err := codec.DecodeBSON(raw)
+			if err != nil {
+				return nil, core.Wrap(core.KindCorrupt, err, "sequence %s document %d is malformed", seq.Identifier, i)
+			}
+			vals = append(vals, core.Value{Kind: core.KindDocument, Doc: sub})
+		}
+		doc = append(doc, core.Field{Key: seq.Identifier, Value: core.Value{Kind: core.KindArray, Array: vals}})
+	}
+	if len(doc) == 0 {
+		return nil, parseErr("command document must not be empty")
+	}
+	db := ""
+	if v, ok := codec.Get(doc, "$db"); ok {
+		if v.Kind != core.KindString {
+			err := typeErr("$db", "string", v)
+			return d.encodeError(err), nil
+		}
+		db = v.Str
+	}
+	reply, err := d.HandleCommand(ctx, sess, db, doc[0].Key, doc)
+	if err != nil {
+		return d.encodeError(err), nil
+	}
+	b, err := codec.EncodeBSON(reply)
+	if err != nil {
+		return nil, err
+	}
+	return WireDoc(b), nil
+}
+
+func (d *Dispatcher) encodeError(err error) WireDoc {
+	if err == nil {
+		err = core.Newf(core.KindInternal, "unknown command error")
+	}
+	reply := NewErrorReply(err)
+	b, encErr := codec.EncodeBSON(reply.Document())
+	if encErr != nil {
+		// Last-resort reply: a fixed well-formed BSON error document.
+		fallback := core.Document{
+			{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 0}},
+			{Key: "errmsg", Value: core.Value{Kind: core.KindString, Str: "error encoding reply"}},
+			{Key: "code", Value: core.Value{Kind: core.KindInt32, Int32: CodeLocation1105}},
+			{Key: "codeName", Value: core.Value{Kind: core.KindString, Str: "Location1105"}},
+		}
+		b, _ = codec.EncodeBSON(fallback)
+	}
+	return WireDoc(b)
+}
+
+func (d *Dispatcher) handleLocal(ctx context.Context, sess *Session, req *Request) (core.Document, error) {
+	switch req.Command {
+	case "hello", "isMaster":
+		return d.handleHello(req)
+	case "ping":
+		return core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}, nil
+	case "buildInfo":
+		return d.buildInfoDoc(), nil
+	case "getParameter":
+		return buildGetParameterDoc(req.GetParameter, d), nil
+	case "serverStatus":
+		return d.serverStatusDoc(), nil
+	case "endSessions":
+		if d.Sessions != nil {
+			d.Sessions.EndSessions(req.EndSessions.Sessions)
+		}
+		return core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}, nil
+	case "refreshSessions":
+		if d.Sessions != nil {
+			d.Sessions.RefreshSessions(req.RefreshSessions.Sessions)
+		}
+		return core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}, nil
+	case "saslSupportedMechs":
+		mechs, err := SASLSupportedMechs(req.SaslMechs.UserSpec)
+		if err != nil {
+			return nil, err
+		}
+		return core.Document{
+			{Key: "saslSupportedMechs", Value: stringArrayValue(mechs)},
+			{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+		}, nil
+	case "saslStart":
+		return d.handleSaslStart(sess, req.SaslStart)
+	case "saslContinue":
+		return d.handleSaslContinue(sess, req.SaslContinue)
+	case "getMore":
+		return d.handleGetMore(ctx, req)
+	case "killCursors":
+		return d.handleKillCursors(req.KillCursors)
+	}
+	return nil, core.Newf(core.KindUnsupported, "command %q is not implemented locally", req.Command)
+}
+
+func (d *Dispatcher) handleGetMore(ctx context.Context, req *Request) (core.Document, error) {
+	cursors := d.ensureCursors()
+	var batchSize uint32
+	if req.GetMore.BatchSize != nil {
+		batchSize = uint32(*req.GetMore.BatchSize)
+	}
+	docs, err := cursors.GetMoreContext(ctx, CursorID(req.GetMore.CursorID), batchSize)
+	if err != nil {
+		if core.IsKind(err, core.KindNotFound) || core.IsKind(err, core.KindTimeout) {
+			return nil, NewCodeError(CodeCursorNotFound, fmt.Sprintf("cursor id %d not found", req.GetMore.CursorID))
+		}
+		return nil, err
+	}
+	next := make([]core.Value, 0, len(docs))
+	for i, raw := range docs {
+		sub, derr := codec.DecodeBSON(raw)
+		if derr != nil {
+			return nil, core.Wrap(core.KindCorrupt, derr, "cursor batch document %d is malformed", i)
+		}
+		next = append(next, core.Value{Kind: core.KindDocument, Doc: sub})
+	}
+	// Cursor exhaustion removes the entry from the registry; report id 0 then.
+	var reportID int64
+	cursors.mu.Lock()
+	if c, ok := cursors.cursors[CursorID(req.GetMore.CursorID)]; ok && !c.exhausted && !c.closed {
+		reportID = req.GetMore.CursorID
+	}
+	cursors.mu.Unlock()
+	cursorDoc := core.Document{
+		{Key: "id", Value: core.Value{Kind: core.KindInt64, Int64: reportID}},
+		{Key: "ns", Value: core.Value{Kind: core.KindString, Str: req.DB + "." + req.GetMore.Collection}},
+		{Key: "nextBatch", Value: core.Value{Kind: core.KindArray, Array: next}},
+	}
+	return core.Document{
+		{Key: "cursor", Value: core.Value{Kind: core.KindDocument, Doc: cursorDoc}},
+		{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+	}, nil
+}
+
+func (d *Dispatcher) handleKillCursors(req *KillCursorsRequest) (core.Document, error) {
+	killed := make([]core.Value, 0, len(req.Cursors))
+	notFound := make([]core.Value, 0)
+	if d.Cursors != nil {
+		for _, id := range req.Cursors {
+			if err := d.Cursors.Kill(CursorID(id)); err != nil {
+				if core.IsKind(err, core.KindNotFound) {
+					notFound = append(notFound, core.Value{Kind: core.KindInt64, Int64: id})
+					continue
+				}
+				return nil, err
+			}
+			killed = append(killed, core.Value{Kind: core.KindInt64, Int64: id})
+		}
+	} else {
+		for _, id := range req.Cursors {
+			notFound = append(notFound, core.Value{Kind: core.KindInt64, Int64: id})
+		}
+	}
+	empty := core.Value{Kind: core.KindArray, Array: []core.Value{}}
+	return core.Document{
+		{Key: "cursorsKilled", Value: core.Value{Kind: core.KindArray, Array: killed}},
+		{Key: "cursorsNotFound", Value: core.Value{Kind: core.KindArray, Array: notFound}},
+		{Key: "cursorsAlive", Value: empty},
+		{Key: "cursorsUnknown", Value: empty},
+		{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+	}, nil
+}
+
+func (d *Dispatcher) handleSaslStart(sess *Session, req *SaslStartRequest) (core.Document, error) {
+	mech, err := ParseMechanism(req.Mechanism)
+	if err != nil {
+		return nil, err
+	}
+	if mech != MechScramSHA256 {
+		return nil, core.Newf(core.KindUnsupported, "SASL mechanism %s is not supported by saslStart", req.Mechanism)
+	}
+	if d.LookupSCRAM == nil {
+		return nil, NewCodeError(CodeUnauthorized, "Authentication failed")
+	}
+	server := NewScramServer(d.LookupSCRAM)
+	payload, err := server.Start(mech, req.Payload)
+	if err != nil {
+		return nil, NewCodeError(CodeUnauthorized, "Authentication failed")
+	}
+	d.authMu.Lock()
+	d.auth[sess] = &saslConversation{server: server, mechanism: mech, conversation: 1}
+	d.authMu.Unlock()
+	return saslReply(payload, server.Done()), nil
+}
+
+func (d *Dispatcher) handleSaslContinue(sess *Session, req *SaslContinueRequest) (core.Document, error) {
+	d.authMu.Lock()
+	conv := d.auth[sess]
+	d.authMu.Unlock()
+	if conv == nil {
+		return nil, NewCodeError(CodeNoSuchSession, "no ongoing SASL conversation")
+	}
+	if req.ConversationID != conv.conversation {
+		return nil, badValuef("invalid SASL conversationId %d", req.ConversationID)
+	}
+	payload, err := conv.server.ContinueSASL(req.Payload)
+	if err != nil {
+		d.authMu.Lock()
+		delete(d.auth, sess)
+		d.authMu.Unlock()
+		return nil, NewCodeError(CodeUnauthorized, "Authentication failed")
+	}
+	if conv.server.Done() {
+		d.authMu.Lock()
+		delete(d.auth, sess)
+		d.authMu.Unlock()
+	}
+	return saslReply(payload, conv.server.Done()), nil
+}
+
+func saslReply(payload []byte, done bool) core.Document {
+	if payload == nil {
+		payload = []byte{}
+	}
+	return core.Document{
+		{Key: "conversationId", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		{Key: "done", Value: core.Value{Kind: core.KindBool, Bool: done}},
+		{Key: "payload", Value: core.Value{Kind: core.KindBinary, Bytes: payload, Subtype: 0}},
+		{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+	}
+}
+
+func (d *Dispatcher) helloConfig() HelloConfig {
+	cfg := HelloConfig{
+		Version: "8.0.0-mkdoc", GitVersion: "mkdoc",
+		MaxBsonObjectSize: core.MaxDocumentBytes, MaxMessageSizeBytes: core.MaxMessageSizeBytes,
+		MaxWriteBatchSize: core.MaxWriteBatchSize,
+	}
+	thirty := 30
+	cfg.LogicalSessionTimeoutMinutes = &thirty
+	if d.Hello != nil {
+		over := *d.Hello
+		if over.Version != "" {
+			cfg.Version = over.Version
+		}
+		if over.GitVersion != "" {
+			cfg.GitVersion = over.GitVersion
+		}
+		if over.SetName != "" {
+			cfg.SetName = over.SetName
+		}
+		if over.Me != "" {
+			cfg.Me = over.Me
+		}
+		if over.Primary != "" {
+			cfg.Primary = over.Primary
+		}
+		cfg.Hosts = over.Hosts
+		cfg.Passives = over.Passives
+		cfg.Secondaries = over.Secondaries
+		cfg.Arbiters = over.Arbiters
+		cfg.Msg = over.Msg
+		if over.IsWritablePrimary != nil {
+			cfg.IsWritablePrimary = over.IsWritablePrimary
+		}
+		if over.MaxBsonObjectSize > 0 {
+			cfg.MaxBsonObjectSize = over.MaxBsonObjectSize
+		}
+		if over.MaxMessageSizeBytes > 0 {
+			cfg.MaxMessageSizeBytes = over.MaxMessageSizeBytes
+		}
+		if over.MaxWriteBatchSize > 0 {
+			cfg.MaxWriteBatchSize = over.MaxWriteBatchSize
+		}
+		if over.LogicalSessionTimeoutMinutes != nil {
+			cfg.LogicalSessionTimeoutMinutes = over.LogicalSessionTimeoutMinutes
+		}
+		if len(over.TopologyVersion) > 0 {
+			cfg.TopologyVersion = over.TopologyVersion
+		}
+		if len(over.Compression) > 0 {
+			cfg.Compression = over.Compression
+		}
+	}
+	return cfg
+}
+
+func (d *Dispatcher) handleHello(req *Request) (core.Document, error) {
+	cfg := d.helloConfig()
+	hr := req.Hello
+	doc := core.Document{}
+	writable := true
+	if cfg.IsWritablePrimary != nil {
+		writable = *cfg.IsWritablePrimary
+	}
+	doc = append(doc,
+		core.Field{Key: "isWritablePrimary", Value: core.Value{Kind: core.KindBool, Bool: writable}},
+		core.Field{Key: "ismaster", Value: core.Value{Kind: core.KindBool, Bool: writable}},
+		core.Field{Key: "helloOk", Value: core.Value{Kind: core.KindBool, Bool: true}},
+		core.Field{Key: "maxBsonObjectSize", Value: core.Value{Kind: core.KindInt32, Int32: int32(cfg.MaxBsonObjectSize)}},
+		core.Field{Key: "maxMessageSizeBytes", Value: core.Value{Kind: core.KindInt32, Int32: int32(cfg.MaxMessageSizeBytes)}},
+		core.Field{Key: "maxWriteBatchSize", Value: core.Value{Kind: core.KindInt32, Int32: int32(cfg.MaxWriteBatchSize)}},
+	)
+	if cfg.LogicalSessionTimeoutMinutes != nil {
+		doc = append(doc, core.Field{Key: "logicalSessionTimeoutMinutes", Value: core.Value{Kind: core.KindInt32, Int32: int32(*cfg.LogicalSessionTimeoutMinutes)}})
+	}
+	doc = append(doc,
+		core.Field{Key: "minWireVersion", Value: core.Value{Kind: core.KindInt32, Int32: MinWireVersion}},
+		core.Field{Key: "maxWireVersion", Value: core.Value{Kind: core.KindInt32, Int32: MaxWireVersion}},
+	)
+	if hr.HasSaslSpec {
+		mechs, err := SASLSupportedMechs(hr.SaslSupportedMechs)
+		if err != nil {
+			return nil, badValuef("invalid saslSupportedMechs value: %v", err)
+		}
+		doc = append(doc, core.Field{Key: "saslSupportedMechs", Value: stringArrayValue(mechs)})
+	}
+	if len(hr.Compression) > 0 {
+		supported := cfg.Compression
+		if len(supported) == 0 {
+			supported = []string{"zstd", "snappy", "zlib"}
+		}
+		var common []string
+		for _, want := range hr.Compression {
+			for _, have := range supported {
+				if want == have {
+					common = append(common, want)
+					break
+				}
+			}
+		}
+		if len(common) > 0 {
+			doc = append(doc, core.Field{Key: "compression", Value: stringArrayValue(common)})
+		}
+	}
+	if cfg.SetName != "" {
+		doc = append(doc, core.Field{Key: "setName", Value: core.Value{Kind: core.KindString, Str: cfg.SetName}})
+		if cfg.Me != "" {
+			doc = append(doc, core.Field{Key: "me", Value: core.Value{Kind: core.KindString, Str: cfg.Me}})
+		}
+		if cfg.Primary != "" {
+			doc = append(doc, core.Field{Key: "primary", Value: core.Value{Kind: core.KindString, Str: cfg.Primary}})
+		}
+		if len(cfg.Hosts) > 0 {
+			doc = append(doc, core.Field{Key: "hosts", Value: stringArrayValue(cfg.Hosts)})
+		}
+		if len(cfg.Passives) > 0 {
+			doc = append(doc, core.Field{Key: "passives", Value: stringArrayValue(cfg.Passives)})
+		}
+		if len(cfg.Secondaries) > 0 {
+			doc = append(doc, core.Field{Key: "secondary", Value: stringArrayValue(cfg.Secondaries)})
+		}
+		if len(cfg.Arbiters) > 0 {
+			doc = append(doc, core.Field{Key: "arbiters", Value: stringArrayValue(cfg.Arbiters)})
+		}
+		if cfg.Msg != "" {
+			doc = append(doc, core.Field{Key: "msg", Value: core.Value{Kind: core.KindString, Str: cfg.Msg}})
+		}
+	}
+	if len(cfg.TopologyVersion) > 0 {
+		doc = append(doc, core.Field{Key: "topologyVersion", Value: core.Value{Kind: core.KindDocument, Doc: cfg.TopologyVersion}})
+	}
+	doc = append(doc, core.Field{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}})
+	return doc, nil
+}
+
+func (d *Dispatcher) buildInfoDoc() core.Document {
+	cfg := d.helloConfig()
+	versionArray := core.Value{Kind: core.KindArray, Array: []core.Value{
+		{Kind: core.KindInt32, Int32: 8}, {Kind: core.KindInt32, Int32: 0},
+		{Kind: core.KindInt32, Int32: 0}, {Kind: core.KindInt32, Int32: 0},
+	}}
+	return core.Document{
+		{Key: "version", Value: core.Value{Kind: core.KindString, Str: cfg.Version}},
+		{Key: "gitVersion", Value: core.Value{Kind: core.KindString, Str: cfg.GitVersion}},
+		{Key: "versionArray", Value: versionArray},
+		{Key: "bits", Value: core.Value{Kind: core.KindInt32, Int32: 64}},
+		{Key: "debug", Value: core.Value{Kind: core.KindBool, Bool: false}},
+		{Key: "maxBsonObjectSize", Value: core.Value{Kind: core.KindInt32, Int32: int32(cfg.MaxBsonObjectSize)}},
+		{Key: "storageEngines", Value: stringArrayValue([]string{"mkdoc"})},
+		{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+	}
+}
+
+func buildGetParameterDoc(req *GetParameterRequest, d *Dispatcher) core.Document {
+	all := core.Document{
+		{Key: "featureCompatibilityVersion", Value: core.Value{Kind: core.KindDocument, Doc: core.Document{
+			{Key: "version", Value: core.Value{Kind: core.KindString, Str: "8.0"}},
+		}}},
+		{Key: "authenticationMechanisms", Value: stringArrayValue([]string{"SCRAM-SHA-256"})},
+		{Key: "maxTransactionLockRequestTimeoutMillis", Value: core.Value{Kind: core.KindInt64, Int64: 5}},
+		{Key: "logicalSessionRefreshMillis", Value: core.Value{Kind: core.KindInt64, Int64: 300000}},
+		{Key: "maxSessions", Value: core.Value{Kind: core.KindInt64, Int64: 1000000}},
+		{Key: "localLogicalSessionTimeoutMinutes", Value: core.Value{Kind: core.KindInt32, Int32: 30}},
+		{Key: "readConcernMajorityJournalDefault", Value: core.Value{Kind: core.KindBool, Bool: true}},
+		{Key: "enableTestCommands", Value: core.Value{Kind: core.KindBool, Bool: false}},
+		{Key: "disableLogicalSessionCacheRefresh", Value: core.Value{Kind: core.KindBool, Bool: false}},
+		{Key: "transactionLifetimeLimitSeconds", Value: core.Value{Kind: core.KindInt64, Int64: 60}},
+	}
+	doc := core.Document{}
+	if req.Wildcard {
+		doc = append(doc, all...)
+	} else {
+		for _, want := range req.Params {
+			for _, f := range all {
+				if f.Key == want {
+					doc = append(doc, f)
+					break
+				}
+			}
+		}
+	}
+	doc = append(doc, core.Field{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}})
+	return doc
+}
+
+func (d *Dispatcher) serverStatusDoc() core.Document {
+	cfg := d.helloConfig()
+	uptime := int64(time.Since(d.started).Seconds())
+	if uptime < 0 {
+		uptime = 0
+	}
+	conns := core.Document{
+		{Key: "current", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		{Key: "available", Value: core.Value{Kind: core.KindInt32, Int32: 1000}},
+		{Key: "totalCreated", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+	}
+	doc := core.Document{
+		{Key: "host", Value: core.Value{Kind: core.KindString, Str: "localhost"}},
+		{Key: "version", Value: core.Value{Kind: core.KindString, Str: cfg.Version}},
+		{Key: "process", Value: core.Value{Kind: core.KindString, Str: "mkdocd"}},
+		{Key: "pid", Value: core.Value{Kind: core.KindInt64, Int64: int64(os.Getpid())}},
+		{Key: "uptime", Value: core.Value{Kind: core.KindInt64, Int64: uptime}},
+		{Key: "uptimeMillis", Value: core.Value{Kind: core.KindInt64, Int64: uptime * 1000}},
+		{Key: "localTime", Value: core.Value{Kind: core.KindDateTime, TimeMs: time.Now().UnixMilli()}},
+		{Key: "connections", Value: core.Value{Kind: core.KindDocument, Doc: conns}},
+		{Key: "storageEngine", Value: core.Value{Kind: core.KindDocument, Doc: core.Document{
+			{Key: "name", Value: core.Value{Kind: core.KindString, Str: "mkdoc"}},
+		}}},
+	}
+	for k, v := range d.ServerStatusExtra {
+		doc = append(doc, core.Field{Key: k, Value: v})
+	}
+	doc = append(doc, core.Field{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}})
+	return doc
+}
+
+var _ = errors.Is
+var _ = sync.Mutex{}

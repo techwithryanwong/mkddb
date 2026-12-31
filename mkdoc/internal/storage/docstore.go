@@ -411,7 +411,13 @@ func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool
 		if err != nil {
 			return false, err
 		}
-		err = cp.locator.Put(id, Locator{Tier: TierHot, ClassBytes: class.Width, Slot: slot})
+		if err = errors.Join(tier.Sync(), cp.history.Sync()); err != nil {
+			return false, err
+		}
+		if err = cp.locator.Put(id, Locator{Tier: TierHot, ClassBytes: class.Width, Slot: slot}); err != nil {
+			return false, err
+		}
+		err = cp.locator.Sync()
 		return err == nil, err
 	}
 	if loc.Tier != TierHot {
@@ -565,6 +571,11 @@ func (d *DiskEngine) DocIterator(coll string, snapshot SnapshotTS) (func() (DocR
 }
 
 func (d *DiskEngine) DocIteratorAfter(coll string, snapshot SnapshotTS, after core.DocID) (func() (DocRecord, error), error) {
+	return d.DocIteratorRange(coll, snapshot, after, core.DocID(math.MaxUint64))
+}
+
+// DocIteratorRange visits live DocIDs in the interval (after, through].
+func (d *DiskEngine) DocIteratorRange(coll string, snapshot SnapshotTS, after, through core.DocID) (func() (DocRecord, error), error) {
 	cp, err := d.getCollection(coll)
 	if err != nil {
 		return nil, err
@@ -574,7 +585,7 @@ func (d *DiskEngine) DocIteratorAfter(coll string, snapshot SnapshotTS, after co
 		cp.mu.RUnlock()
 		return nil, os.ErrClosed
 	}
-	end := cp.locator.Slots()
+	end := min(cp.locator.Slots(), uint64(through))
 	cp.mu.RUnlock()
 	pos := uint64(after)
 	return func() (DocRecord, error) {
@@ -764,4 +775,107 @@ func (d *DiskEngine) DocIDHighWater(coll string) (core.DocID, error) {
 		return 0, os.ErrClosed
 	}
 	return core.DocID(cp.locator.Slots()), nil
+}
+
+// CompactWarm reclaims blocks no longer referenced by a committed locator.
+// Older snapshots read their pre-images from history. The highest block is
+// retained as an allocation watermark across reopen.
+func (d *DiskEngine) CompactWarm(coll string) (int, error) {
+	cp, err := d.getCollection(coll)
+	if err != nil {
+		return 0, err
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if cp.closed {
+		return 0, os.ErrClosed
+	}
+	w := cp.warm
+	if w == nil {
+		return 0, nil
+	}
+	if err = cp.flushLocked(nil); err != nil {
+		return 0, err
+	}
+	live := make(map[uint64]bool)
+	for slot := uint64(1); slot <= cp.locator.Slots(); slot++ {
+		loc, ok, err := cp.locator.Lookup(core.DocID(slot))
+		if err != nil {
+			return 0, err
+		}
+		if ok && loc.Tier == TierWarm {
+			live[loc.Slot] = true
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	removed := 0
+	for i := 0; i < len(w.blocks)-1; {
+		block := w.blocks[i]
+		id := block.meta.BlockID
+		if live[id] {
+			i++
+			continue
+		}
+		if err = removeIfExists(d.vfs, w.blockPath(id)); err != nil {
+			return removed, err
+		}
+		w.blocks = append(w.blocks[:i], w.blocks[i+1:]...)
+		for _, entry := range block.entries {
+			if location := w.docs[entry.id]; location.block == block {
+				delete(w.docs, entry.id)
+			}
+		}
+		removed++
+		if err = removeIfExists(d.vfs, cp.warmVersionPath(id)); err != nil {
+			return removed, err
+		}
+	}
+	return removed, errors.Join(MapStorageError(d.vfs.SyncDir(w.dir)), cp.flushLocked(nil))
+}
+
+// DocVersionHighWater includes tombstones so a reopened collection can pin
+// its current read timestamp without resurrecting deleted documents.
+func (d *DiskEngine) DocVersionHighWater(coll string) (uint64, error) {
+	cp, err := d.getCollection(coll)
+	if err != nil {
+		return 0, err
+	}
+	cp.mu.RLock()
+	defer cp.mu.RUnlock()
+	if cp.closed {
+		return 0, os.ErrClosed
+	}
+	var high uint64
+	for pos := uint64(1); pos <= cp.locator.Slots(); pos++ {
+		loc, ok, err := cp.locator.Lookup(core.DocID(pos))
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			continue
+		}
+		switch loc.Tier {
+		case TierWarm:
+			if cp.warm == nil {
+				return 0, core.Newf(core.KindCorrupt, "missing warm tier")
+			}
+			version, err := cp.warmVersion(loc.Slot)
+			if err != nil {
+				return 0, err
+			}
+			high = max(high, version)
+		case TierHot:
+			tier, err := d.hotTierLocked(cp, loc.ClassBytes, false)
+			if err != nil {
+				return 0, err
+			}
+			header, err := tier.ReadSlotHeader(loc.Slot)
+			if err != nil {
+				return 0, err
+			}
+			high = max(high, header.Version)
+		}
+	}
+	return high, nil
 }

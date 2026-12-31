@@ -221,6 +221,10 @@ func (m *TxnManager) Get(tx *Transaction, coll string, id core.DocID) (storage.D
 	if tx == nil || tx.State != StateActive {
 		return storage.DocRecord{}, false, core.Newf(core.KindConflict, "transaction not active")
 	}
+	// snapshot check
+	if err := m.checkSnapshot(tx); err != nil {
+		return storage.DocRecord{}, false, err
+	}
 	// own-write overlay
 	for i := len(tx.Writes) - 1; i >= 0; i-- {
 		w := tx.Writes[i]
@@ -230,10 +234,6 @@ func (m *TxnManager) Get(tx *Transaction, coll string, id core.DocID) (storage.D
 			}
 			return storage.DocRecord{DocID: id, Version: 0, Bytes: append([]byte(nil), w.data...)}, true, nil
 		}
-	}
-	// snapshot check
-	if err := m.checkSnapshot(tx); err != nil {
-		return storage.DocRecord{}, false, err
 	}
 	rec, ok, err := m.store.GetDoc(coll, id, uint64(tx.Snapshot.ReadTS))
 	if err != nil {
@@ -358,21 +358,30 @@ func (m *TxnManager) Scan(tx *Transaction, coll string, fn func(storage.DocRecor
 	if err := m.checkSnapshot(tx); err != nil {
 		return err
 	}
-	seen := map[core.DocID]bool{}
-	err := m.store.ScanDocs(coll, uint64(tx.Snapshot.ReadTS), func(rec storage.DocRecord) error {
-		// apply own-write overlay
-		for i := len(tx.Writes) - 1; i >= 0; i-- {
-			w := tx.Writes[i]
-			if w.coll != coll || w.id != rec.DocID {
-				continue
-			}
-			if w.deleted {
-				return nil // skip deleted
-			}
-			rec.Bytes = append([]byte(nil), w.data...)
-			rec.Version = 0
+	// The overlay is bounded by the transaction's write set. Scanning a
+	// large read-only collection does not retain a set of all visited rows.
+	own := make(map[core.DocID]pendingWrite)
+	inserted := make(map[core.DocID]bool)
+	for _, w := range tx.Writes {
+		if w.coll != coll {
+			continue
 		}
-		seen[rec.DocID] = true
+		own[w.id] = w
+		if w.insert {
+			inserted[w.id] = true
+		}
+	}
+	err := m.store.ScanDocs(coll, uint64(tx.Snapshot.ReadTS), func(rec storage.DocRecord) error {
+		if err := m.checkSnapshot(tx); err != nil {
+			return err
+		}
+		if w, ok := own[rec.DocID]; ok {
+			delete(inserted, rec.DocID)
+			if w.deleted {
+				return nil
+			}
+			rec.Bytes, rec.Version = append([]byte(nil), w.data...), 0
+		}
 		if rec.Deleted {
 			return nil
 		}
@@ -381,7 +390,23 @@ func (m *TxnManager) Scan(tx *Transaction, coll string, fn func(storage.DocRecor
 	if err != nil {
 		return err
 	}
-	// inserted docs not yet in store: none (buffered inserts have no DocID)
+	for _, w := range tx.Writes {
+		if w.coll != coll || !inserted[w.id] {
+			continue
+		}
+		delete(inserted, w.id)
+		latest := own[w.id]
+		if latest.deleted {
+			continue
+		}
+		if err = m.checkSnapshot(tx); err != nil {
+			return err
+		}
+		if err = fn(storage.DocRecord{DocID: w.id, Bytes: append([]byte(nil), latest.data...)}); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -401,6 +426,10 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 		m.Abort(tx)
 		return err
 	}
+	// Publish temporary physical versions and the commit watermark in the
+	// same order. Readers that begin during apply can only see the prior version.
+	m.seqMu.Lock()
+	defer m.seqMu.Unlock()
 	// OCC validation
 	if m.occ != nil {
 		// wire current version lookup if missing
@@ -422,12 +451,10 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 		}
 	}
 	// allocate commit ts
-	m.seqMu.Lock()
 	ts := CommitTS(m.latestCommit()) + 1
 	if ts == 0 {
 		ts = 1
 	}
-	m.seqMu.Unlock()
 
 	level := core.DurabilityBalanced
 	// map write concern to durability? use balanced default; strict if Journal
@@ -447,7 +474,10 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 	// apply writes
 	for _, w := range tx.Writes {
 		if w.deleted {
-			m.store.DeleteDoc(w.coll, w.id, uint64(ts))
+			if _, err := m.store.DeleteDoc(w.coll, w.id, uint64(ts)); err != nil {
+				m.Abort(tx)
+				return err
+			}
 			continue
 		}
 		if w.insert {
@@ -468,14 +498,10 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 			return err
 		}
 	}
-	// run hooks
+	var hookErr error
 	for _, h := range m.hooks {
-		if err := h.OnCommit(tx); err != nil {
-			// already committed; log? abort not possible; return err
-			m.setLatest(ts)
-			m.snapshots.AdvanceCommit(ts)
-			tx.State = StateCommitted
-			return err
+		if hookErr = h.OnCommit(tx); hookErr != nil {
+			break
 		}
 	}
 	m.setLatest(ts)
@@ -487,7 +513,7 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 	}
 	// release snapshot
 	m.snapshots.Release(tx.Snapshot.Handle)
-	return nil
+	return hookErr
 }
 
 // Abort rolls back.
