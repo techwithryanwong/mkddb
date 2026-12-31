@@ -1,6 +1,6 @@
-# mkdoc — a superior NoSQL database (greenfield)
+# mkdoc — a superior NoSQL database (greenfield, pure Go)
 
-`mkdoc` is a from-scratch, Rust-core, multi-model NoSQL database designed to beat
+`mkdoc` is a from-scratch, **Go-only** multi-model NoSQL database designed to beat
 MongoDB / Couchbase / DynamoDB-class systems by combining:
 
 - **Hybrid storage**: fixed-width inline slots (hot OLTP tier) + ZSTD columnar
@@ -13,55 +13,68 @@ MongoDB / Couchbase / DynamoDB-class systems by combining:
 - **ACID** multi-document transactions (MVCC snapshot isolation), OCC + row locks,
   group-commit WAL with per-collection durability tiers.
 - **Multi-Raft replication**, replica sets, change streams, sharding, tiered storage,
-  first-class time-series, edge/embedded mode with CRDT sync, WASM UDFs, security
-  (searchable encryption, RBAC/ABAC, audit), observability, and AI-native features.
+  first-class time-series, edge/embedded mode with CRDT sync, WASM UDFs (wazero),
+  security (searchable encryption, RBAC/ABAC, audit), observability, and AI-native
+  features.
 
-This directory is the **skeleton + implementation plan**. It compiles
-(`cargo check --workspace`) with zero external dependencies; every subsystem has
-stub traits/types and `// TODO:` comments describing exactly what to build.
+This directory is the **skeleton + implementation plan**. It builds with Go 1.26
+and the standard library only (`go build ./...`); every subsystem has stub types,
+interfaces, and `TODO(Mx):` comments describing exactly what to build.
 
 ## Layout
 
 ```
 mkdoc/
-  Cargo.toml                 # Rust workspace (17 crates)
+  go.mod                     # Go module github.com/techwithryanwong/mkddb/mkdoc
   docs/
     IMPLEMENTATION_PLAN.md   # detailed phase plan, tasks, acceptance criteria
     ARCHITECTURE.md          # component diagram, write/read paths, on-disk formats
-    DECISIONS.md             # decisions taken (language, backend, scope, protocol)
+    DECISIONS.md             # decisions taken (language: Go, backend, scope, protocol)
     BENCHMARKS.md            # targets, workloads, harness plan
-  crates/
-    mkdoc-core        common types, IDs, errors, config, clocks, values
-    mkdoc-codec       BSON/JSON codec, document model, field paths
-    mkdoc-storage     hybrid storage engine (hot slots, warm columnar, cold object, tiering)
-    mkdoc-wal         write-ahead log, group commit, durability tiers, recovery
-    mkdoc-txn         MVCC, snapshots, undo, locks, OCC, transactions, 2PC
-    mkdoc-index       every index type + index build/TTL
-    mkdoc-doc         collections, CRUD, update operators, filters, validation, schema evolution
-    mkdoc-query       IR, MQL frontend, optimizer, stats, vectorized executor, aggregation
-    mkdoc-protocol    Mongo wire protocol, SQL wire, REST/gRPC, Redis compat, server transport
-    mkdoc-repl        Raft / multi-raft, replica sets, oplog, change streams, cross-region
-    mkdoc-shard       router, shard keys, chunks, balancer, online resharding, zones
-    mkdoc-timeseries  bucketing, retention, downsampling, continuous aggregates
-    mkdoc-edge        embedded engine, CRDT types, offline sync, WASM UDF runtime
-    mkdoc-security    TLS, at-rest + field-level + searchable encryption, auth/authz, audit
-    mkdoc-observe     metrics/traces/logs, slow log, index advisor, regression detection, NL query, admin API
-    mkdoc-server      `mkdocd` binary (bootstrap, runtime, listeners)
-    mkdoc-cli         `mkdoc` binary (shell, import/export, admin commands)
-  bench/              benchmark harness plan (YCSB + doc-specific + vector)
-  admin-ui/           admin web UI placeholder
+  internal/
+    core/        shared types: errors, ObjectID/IDs, Value/Document, config, HLC, durability, metrics
+    codec/       BSON/JSON codecs, field paths, document helpers
+    storage/     hybrid storage engine (hot slots, warm columnar, cold object, tiering, page cache, alloc, encoding, manifest, compaction)
+    wal/         write-ahead log, group commit, segments, checkpoint, recovery
+    txn/         MVCC, snapshots, undo, lock manager, OCC, transactions, 2PC, concerns, isolation
+    index/       every index type + index build + TTL + planner helpers
+    doc/         collections, CRUD, update operators, filters, projection, sort, validation, schema evolution
+    query/       IR, MQL + SQL frontends, optimizer, stats, vectorized executor, aggregation, vector/graph search, explain, caches
+    protocol/    Mongo wire protocol, SCRAM auth, cursors, error codes, transport, SQL/REST/Redis frontends, compression
+    repl/        Raft, multi-raft, transport, oplog, change streams, replica set, cross-region
+    shard/       router, shard keys, chunks/migration/balancer, resharding, zones
+    timeseries/  buckets, retention, continuous aggregates, compression
+    edge/        embedded API, CRDTs, sync, offline queue, WASM runtime
+    security/    TLS, at-rest encryption/KMS, field-level encryption, searchable encryption, auth, RBAC/ABAC, audit, rate limiting
+    observe/     metrics, tracing, slow log, index advisor, regression detection, NL query, admin API
+    server/      daemon bootstrap + runtime (worker pool, listeners, graceful shutdown)
+    cli/         CLI REPL + subcommand helpers
+  cmd/
+    mkdocd/      server daemon binary
+    mkdoc/       CLI binary
+  bench/         benchmark harness plan (YCSB + doc-specific + vector)
+  admin-ui/      admin web UI placeholder
 ```
 
 ## Build
 
 ```bash
 cd mkdoc
-cargo check --workspace     # skeleton compiles with zero external deps
-cargo test --workspace      # (stub tests only for now)
+go build ./...        # skeleton builds with zero external dependencies
+go vet ./...
+go test ./...         # 5 basic tests for now
 ```
+
+## Dependencies policy
+
+The skeleton is stdlib-only so it builds offline. Planned external dependencies
+are listed per subsystem in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md)
+(e.g. `crypto/tls` + `crypto/aes` for security are stdlib; `klauspost/compress/zstd`,
+`golang.org/x/crypto/argon2`, `golang.org/x/sys/unix`, `tetratelabs/wazero` are the
+main third-party additions).
 
 ## Status
 
 Skeleton only (M0). All engine code is stubs with TODOs. See
 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the full build order
-and what belongs in each crate.
+and what belongs in each package.

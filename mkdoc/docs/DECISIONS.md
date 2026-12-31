@@ -2,18 +2,23 @@
 
 Short records of decisions taken for the initial build. Each has a revisit trigger.
 
-## D1 — Language: Rust core, Rust workspace first
-**Status:** decided.
-**Decision:** the engine (storage, WAL, txn, index, query, protocol server) is Rust.
-Control-plane tooling (admin UI, SDKs, AI glue) can be TS/Go.
-**Why:** memory safety without GC pauses, predictable p99, thread-per-core
-ownership, SIMD/io_uring access, zero-copy. Rust 1.92 available in the workspace.
-**Revisit:** never for engine core; SDKs always in each client's native language.
+## D1 — Language: Go only (entire engine and tooling core)
+**Status:** decided, final.
+**Decision:** every engine component, server, client library, CLI, and tooling
+in the mkdoc tree is written in **Go** (module `github.com/techwithryanwong/mkddb/mkdoc`,
+Go 1.26). No Rust, no cgo on hot paths (`CGO_ENABLED=0` core build).
+**Why:** one language for the whole team, fast iteration, strong standard library
+(`net`, `crypto/*`, `encoding/*`, `testing`, `pprof`), good concurrency primitives
+(goroutines/channels/netpoller), easy deployment as a single static binary, and
+existing team velocity. Where raw single-core throughput of a hot kernel (e.g.
+vector distance, scan/aggregate) needs more later, use algorithmic wins first,
+then Go assembly/build-tagged SIMD if profiling proves it is worth it.
+**Revisit:** never for the language choice.
 
 ## D2 — Backend: build greenfield, not reuse mkddb
 **Status:** decided (per user direction).
 **Decision:** no dependency on the existing Go `mkddb` engine. mkddb is only a
-source of ideas/catalog references. The hot tier uses a new Rust fixed-width slot
+source of ideas/catalog references. The hot tier uses a new Go fixed-width slot
 format designed for documents (size classes, page checksums, zero-padded in-place
 updates).
 **Revisit:** none; if timing pressure appears, mkddb is a reference only.
@@ -27,7 +32,7 @@ multi-raft sharding.
 
 ## D4 — Wire compatibility: Mongo wire protocol first
 **Status:** decided.
-**Decision:** implement Mongo wire protocol (OP_MSG + hello + SCRAM-SHA-256 +
+**Decision:** implement the Mongo wire protocol (OP_MSG + hello + SCRAM-SHA-256 +
 CRUD/indexes/cursors/transactions/aggregation subset) as the primary frontend so
 existing drivers/ODMs work. SQL frontend (`doc->>'field'` syntax) and REST/gRPC
 come after (M4/M12). Internal IR never leaks protocol types.
@@ -41,24 +46,27 @@ cold = object storage cache. Automatic heat-based tiering.
 **Why:** fixed-width gives O(1) reads, in-place updates, no record moves; columnar
 gives analytics compression; object storage gives cheap scale.
 
-## D6 — Concurrency: thread-per-core shards, OCC default, row locks fallback
+## D6 — Concurrency: shard-per-worker, OCC default, row locks fallback
 **Status:** decided.
-**Decision:** shard-per-core ownership; hot path has no shared locks; MVCC
-snapshots for reads; OCC version check for writes; row locks only on write-write
-conflict with wait-for graph deadlock detection.
-**Revisit:** after M1 benchmark profiles.
+**Decision:** each worker goroutine owns its shard state (no shared locks on the
+hot path; cross-shard via channels/messages); MVCC snapshots for reads; OCC
+version check for writes; row locks only on write-write conflict with wait-for
+graph deadlock detection. Go's netpoller handles socket readiness; one connection
+handler goroutine per connection is fine, with pooled buffers and bounded buffers.
+**Revisit:** after M1 benchmark profiles (e.g. whether to batch connection I/O
+into fewer workers).
 
 ## D7 — Durability: per-collection tiers, default Balanced
 **Status:** decided.
 **Decision:** `Strict` (fsync per commit), `Balanced` (group commit, ~1 ms),
-`Fast` (~10 ms), `Ephemeral` (none). Default `Balanced`. Group commit leader/
-follower batching with one fsync per batch.
+`Fast` (~10 ms), `Ephemeral` (none). Default `Balanced`. Group commit via a single
+committer goroutine + bounded request queue (one fsync per batch).
 
 ## D8 — Replication: Raft (multi-raft), hand-rolled core
 **Status:** decided, revisit at M8 start.
 **Decision:** implement Raft directly (learning + control over performance and
-single-process-group efficiency). Revisit `openraft` if M8 timeline slips >2
-weeks.
+single-process-group efficiency). Revisit `hashicorp/raft` or `etcd/raft` if the M8
+timeline slips >2 weeks.
 **Why:** multi-raft with one group per shard needs tight storage integration
 (WAL-backed log, snapshot = storage checkpoint).
 
@@ -68,20 +76,24 @@ weeks.
 IVF-PQ path for larger indexes and memory-constrained deployments; scalar
 quantization (int8) option; metadata pre-filter via secondary indexes.
 
-## D10 — WASM runtime: wasmtime (wasmi for edge build)
+## D10 — WASM runtime: wazero
 **Status:** decided.
+**Decision:** `github.com/tetratelabs/wazero` (pure Go, no cgo). It works in tiny
+builds and on all GOOS/GOARCH targets including `GOOS=js`.
 
 ## D11 — Storage layout: flat slot array with page checksums (not page-aligned sections) first
 **Status:** decided for M1, measure later.
 **Decision:** keep the cheap address `4096 + slot * width`; add page checksums per
 4 KiB page. Revisit page-aligned sections if cache profiling shows a win.
 
-## D12 — IO model: custom thread-per-core event loop for data plane; async (tokio) allowed for control plane
+## D12 — IO model: goroutine-per-connection + Go netpoller; shard-per-worker ownership
 **Status:** decided.
-**Decision:** data-plane listeners use `SO_REUSEPORT` + per-core worker threads
-with blocking/pread (or io_uring on Linux); control-plane RPC (admin/cluster
-management) may use an async runtime. Protocols are framed request/response;
-long-lived cursors get dedicated streaming state.
+**Decision:** listeners use `SO_REUSEPORT` with one accept loop per worker; each
+connection is handled by a goroutine (cheap in Go, netpoller multiplexes). Data
+plane uses `net.Conn` reads with pooled buffers and `bufio.Writer`;
+long-lived cursors are streaming goroutines writing to a bounded channel. Mmap and
+`pread` via `golang.org/x/sys/unix` where it helps (file I/O), `flock` for data-dir
+locking. Control plane (admin HTTP, RPC) uses `net/http`, optionally gRPC.
 
-## D13 — License: Apache-2.0 (workspace default)
+## D13 — License: Apache-2.0 (module default)
 **Status:** provisional, confirm with owner.

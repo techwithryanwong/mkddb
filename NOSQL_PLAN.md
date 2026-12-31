@@ -236,7 +236,7 @@ differentiator for regulated industries.
 ### B.7 WASM UDFs and triggers
 SQLite has no WASM UDFs natively; Postgres has PL/pgSQL. **Integrate:** run
 triggers, validators, and UDFs as WASM modules in-process (sandboxed, fast,
-portable). Users write TS/Rust/Go, compile to WASM, load into DB.
+portable). Users write Go/TinyGo/TS, compile to WASM, load into DB (wazero runtime).
 
 ### B.8 Tiered storage with heat-based placement
 Snowflake separates compute/storage but not tiered within one node. **Integrate:**
@@ -305,7 +305,7 @@ replicas near users. Embeddable + sync makes this trivial.
 │  Storage engine: hot fixed-width slots / warm columnar blocks │
 │                 / cold object storage; MVCC; WAL (group commit)│
 ├──────────────────────────────────────────────────────────────┤
-│  Concurrency: OCC + row locks + thread-per-core shards        │
+│  Concurrency: OCC + row locks + shard-per-worker goroutines   │
 ├──────────────────────────────────────────────────────────────┤
 │  Replication: multi-Raft, follower reads, cross-region        │
 │  Sharding: hash/range/zone, online resharding                 │
@@ -317,43 +317,40 @@ replicas near users. Embeddable + sync makes this trivial.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Language: Rust or Go. Rust for thread-per-core + zero-copy + memory safety at the
-storage layer; Go for faster iteration and ecosystem. Recommendation: **Rust core
-(storage/execution) + Go/TS control plane and tooling**, or pure Rust. Given mkddb
-is Go and the team knows Go, a Go-first v1 with Rust rewrite of hot paths later
-is pragmatic. But for "superior," Rust is the better long-term bet for the storage
-engine. Decision: start in Go for v1 (reuse team velocity), design interfaces so
-the storage engine can be swapped to Rust.
+Language: **Go only** (Go 1.26, module `github.com/techwithryanwong/mkddb/mkdoc`).
+The entire engine — storage, WAL, txn, indexes, query engine, protocols,
+replication, sharding, timeseries, edge/sync, security, server, CLI — is Go, with
+no Rust and no cgo on hot paths (`CGO_ENABLED=0` core build). Go gives a single
+static binary, a strong stdlib (`net`, `crypto/*`, `encoding/*`, `testing`, `pprof`),
+goroutines/channels + netpoller for concurrency, and fast team iteration. Hot
+kernels get algorithmic wins first; Go assembly/build-tagged SIMD only if
+profiling proves it is worth it. The concrete Go skeleton (17 packages, zero
+external deps, compiles and tests clean) and the detailed milestone plan live in
+`mkdoc/` — see `mkdoc/docs/IMPLEMENTATION_PLAN.md`, `mkdoc/docs/DECISIONS.md`,
+`mkdoc/docs/ARCHITECTURE.md`, `mkdoc/docs/BENCHMARKS.md`.
 
 ---
 
-## Part D — Phased roadmap (greenfield)
+## Part D — Phased roadmap (greenfield, Go)
 
-Phase 0 (4 weeks): Storage engine v1 — fixed-width hot tier, WAL group commit,
-MVCC, clustered PK, basic B-tree secondary index, Go API + CLI, embedded mode.
+The detailed, task-level plan is in `mkdoc/docs/IMPLEMENTATION_PLAN.md` (milestones
+M0–M12, with per-task checkboxes, owning packages, acceptance criteria and benchmark
+gates). Summary:
 
-Phase 1 (4 weeks): Document layer + Mongo wire protocol — CRUD, `_id`,
-indexes, cursors, auth (SCRAM). `mongosh` works.
-
-Phase 2 (4 weeks): Query + aggregation + optimizer — MQL filters, aggregation
-pipeline subset, cost-based planner, streaming, plan cache.
-
-Phase 3 (4 weeks): Vector + FTS + geo indexes, hybrid search, multi-key.
-
-Phase 4 (3 weeks): Transactions, read/write concerns, conditional writes,
-schema validation.
-
-Phase 5 (4 weeks): Replication (Raft), replica sets, change streams.
-
-Phase 6 (4 weeks): Sharding, router, online resharding.
-
-Phase 7 (4 weeks): Tiered storage (warm columnar, cold object), time-series,
-continuous aggregates.
-
-Phase 8 (4 weeks): Edge/embedded, CRDT sync, WASM UDFs.
-
-Phase 9 (ongoing): Security hardening, observability, admin UI, auto-indexing,
-NL query, benchmarks vs incumbents.
+M0: Go module + package skeleton + docs (done on this branch).
+M1: Storage engine v1 — hot fixed-width tier, WAL group commit, MVCC, basic B-tree.
+M2: Document layer + embedded Go API + CLI.
+M3: Index suite v1 — B-tree/hash/multikey/partial/TTL/wildcard/functional/online builds.
+M4: Query engine v1 — IR, MQL frontend, optimizer + stats, vectorized executor, aggregation.
+M5: Mongo wire protocol + SCRAM auth + cursors + sessions, `mongosh` works.
+M6: Full search suite — FTS/BM25, vector HNSW/IVF-PQ, hybrid RRF, geo, bitmap/bloom/zone maps.
+M7: Transactions & consistency — multi-doc ACID, 2PC, read/write concerns, conditional writes.
+M8: Replication — Raft/multi-raft, replica sets, oplog, change streams, cross-region.
+M9: Sharding — router, shard keys, chunks/migration/balancer, online resharding, zones.
+M10: Tiered storage (warm columnar, cold object), LSM option, time-series + continuous aggregates.
+M11: Edge/embedded, CRDT sync, offline queue, WASM UDFs (wazero).
+M12: Security (TLS, at-rest + field-level + searchable encryption, RBAC/ABAC, audit),
+      observability (metrics/OTel/slow log/pprof), admin API + UI, AI-native features.
 
 ---
 
@@ -370,11 +367,15 @@ NL query, benchmarks vs incumbents.
 
 ## Part F — Risks
 
-- Building a storage engine from scratch is multi-year. Mitigation: reuse proven
-  components where possible (RocksDB as initial backend? No — that kills the
-  fixed-width win; instead reuse mkddb's fixed-width core as the hot tier and
-  swap later). Pragmatic path: v1 hot tier = mkddb fixed-width (already built),
-  then replace with Rust.
+- Building a storage engine from scratch is multi-year. Mitigation: ship in phases
+  (M1 vertical slice first: hot slots + WAL + MVCC + point get/put), keep
+  benchmarks as gates, and reuse stdlib/high-quality Go libraries for commodity
+  parts (zstd, argon2, wazero) instead of re-implementing them.
+- Go hot-kernel throughput vs hand-tuned C/Rust. Mitigation: measure first; use
+  algorithmic wins (columnar batches, late materialization, zero-alloc hot paths,
+  pooled buffers); add Go assembly/SIMD behind build tags only where profiles
+  justify it. The bigger wins come from architecture (fixed slots, no record
+  moves, group commit, native search indexes), not micro-optimizations.
 - Mongo wire protocol completeness is huge. Mitigation: compatibility shim
   (FerretDB approach) first, optimize second.
 - Team size. Mitigation: phased; ship embedded + single-node first; defer
@@ -382,23 +383,23 @@ NL query, benchmarks vs incumbents.
 
 ---
 
-## Appendix A — Optional accelerators from mkddb (not required)
+## Appendix A — Where things live
 
-mkddb already implements, and can serve as the v1 hot tier or reference:
+The Go skeleton is in `mkdoc/` (17 packages under `internal/`, binaries in `cmd/`):
 
-- Fixed-width slot storage, WAL, group commit, MVCC, B+tree/composite/functional
-  indexes, FULLTEXT, SPATIAL, MVCC history, binlog/GTID replication, group
-  replication, auth/TLS, Redis engine, query planner, caches, admin UI.
+- `internal/core`, `codec` — shared types, BSON/JSON, paths
+- `internal/storage`, `wal`, `txn`, `index` — engine primitives
+- `internal/doc`, `query` — document layer + query engine
+- `internal/protocol`, `server` — Mongo wire/SQL/REST + daemon
+- `internal/repl`, `shard`, `timeseries` — distributed + time-series
+- `internal/edge`, `security`, `observe` — edge/sync/WASM, security, observability/AI
 
-If you go the "reuse hot tier" route, mkdoc v1 = mkddb + document layer +
-mongowire frontend, which is roughly Phases 0-4 in ~3 months instead of
-building storage from scratch. Recommended for speed; replace internals later.
+Each package has stub types/interfaces and `TODO(Mx):` comments for the work to be
+done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.
 
-## Appendix B — Decision points for you
+## Appendix B — Decisions already taken (see `mkdoc/docs/DECISIONS.md`)
 
-1. Language: Go (fast iteration, reuse mkddb) vs Rust (superior long-term).
-2. Backend: build storage (years) vs reuse mkddb hot tier (months).
-3. Scope: single-node+replica first vs sharding in v1.
-4. Wire compat: Mongo protocol first (ecosystem) vs own protocol (freedom).
-
-Answer these and I'll produce a concrete repo scaffold + Phase 0 implementation plan.
+1. Language: **Go only** — no Rust, no cgo on hot paths.
+2. Backend: build the storage engine greenfield (no reuse of mkddb code).
+3. Scope: single-node + replica set first, then sharding.
+4. Wire compat: Mongo wire protocol first (ecosystem compatibility), SQL/REST later.

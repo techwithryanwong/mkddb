@@ -1,0 +1,220 @@
+package storage
+
+import (
+	"sync"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+)
+
+// SnapshotTS is a snapshot read timestamp (from internal/txn; opaque here to
+// avoid an import cycle).
+type SnapshotTS uint64
+
+// SlotID is a physical slot within a collection.
+type SlotID uint64
+
+// SlotDoc is a slot plus its encoded document bytes.
+type SlotDoc struct {
+	Slot  SlotID
+	Bytes []byte
+}
+
+// CollectionOptions configures a collection's storage behavior.
+type CollectionOptions struct {
+	Name          string
+	HotMaxBytes   int
+	DocMaxBytes   int
+	Durability    core.DurabilityLevel
+	AllowWarmTier bool
+}
+
+// DefaultCollectionOptions returns defaults for a new collection.
+func DefaultCollectionOptions(name string) CollectionOptions {
+	return CollectionOptions{
+		Name:          name,
+		HotMaxBytes:   16 * 1024,
+		DocMaxBytes:   16 * 1024 * 1024,
+		Durability:    core.DurabilityBalanced,
+		AllowWarmTier: true,
+	}
+}
+
+// EngineStats reports per-engine usage counters.
+type EngineStats struct {
+	Collections uint64
+	Docs        uint64
+	HotBytes    uint64
+	WarmBytes   uint64
+	ColdBytes   uint64
+	WALBytes    uint64
+}
+
+// StorageEngine is the core storage interface. All higher layers (doc, txn,
+// index, query) go through this.
+//
+// TODO(M1): finalize signatures with writer transaction/visibility parameters
+// (snapshot ts, txn id); currently simplified for the skeleton.
+type StorageEngine interface {
+	CreateCollection(opts CollectionOptions) error
+	DropCollection(name string) error
+	ListCollections() ([]string, error)
+	CollectionExists(name string) (bool, error)
+
+	// Get performs a point read by slot under snapshot.
+	Get(coll string, slot SlotID, snapshot SnapshotTS) ([]byte, bool, error)
+
+	// Put inserts (slot == nil -> allocate) or replaces a document and returns
+	// the slot used.
+	Put(coll string, slot *SlotID, bytes []byte) (SlotID, error)
+
+	// Delete deletes a document, returning whether a live doc existed.
+	Delete(coll string, slot SlotID) (bool, error)
+
+	// Scan iterates all live docs in slot order (used-bitmap skipping).
+	Scan(coll string, snapshot SnapshotTS) ([]SlotDoc, error)
+
+	// Flush flushes dirty state (used by checkpoints).
+	Flush() error
+
+	Stats() EngineStats
+}
+
+// MemEngine is an in-memory StorageEngine used for embedded ephemeral mode and
+// unit tests.
+// TODO(M1): add MVCC/versioning hooks if needed beyond tests.
+type MemEngine struct {
+	mu          sync.RWMutex
+	collections map[string][][]byte // slot -> bytes; nil = deleted
+}
+
+// NewMemEngine creates an empty in-memory engine.
+func NewMemEngine() *MemEngine {
+	return &MemEngine{collections: make(map[string][][]byte)}
+}
+
+func (m *MemEngine) CreateCollection(opts CollectionOptions) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.collections[opts.Name]; !ok {
+		m.collections[opts.Name] = nil
+	}
+	return nil
+}
+
+func (m *MemEngine) DropCollection(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.collections, name)
+	return nil
+}
+
+func (m *MemEngine) ListCollections() ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, 0, len(m.collections))
+	for name := range m.collections {
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func (m *MemEngine) CollectionExists(name string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, ok := m.collections[name]
+	return ok, nil
+}
+
+func (m *MemEngine) Get(coll string, slot SlotID, _ SnapshotTS) ([]byte, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows := m.collections[coll]
+	i := int(slot)
+	if i < 0 || i >= len(rows) || rows[i] == nil {
+		return nil, false, nil
+	}
+	out := make([]byte, len(rows[i]))
+	copy(out, rows[i])
+	return out, true, nil
+}
+
+func (m *MemEngine) Put(coll string, slot *SlotID, bytes []byte) (SlotID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := m.collections[coll]
+	cp := make([]byte, len(bytes))
+	copy(cp, bytes)
+	if slot == nil {
+		rows = append(rows, cp)
+		m.collections[coll] = rows
+		return SlotID(len(rows) - 1), nil
+	}
+	i := int(*slot)
+	for len(rows) <= i {
+		rows = append(rows, nil)
+	}
+	rows[i] = cp
+	m.collections[coll] = rows
+	return *slot, nil
+}
+
+func (m *MemEngine) Delete(coll string, slot SlotID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := m.collections[coll]
+	i := int(slot)
+	if i < 0 || i >= len(rows) || rows[i] == nil {
+		return false, nil
+	}
+	rows[i] = nil
+	return true, nil
+}
+
+func (m *MemEngine) Scan(coll string, _ SnapshotTS) ([]SlotDoc, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows := m.collections[coll]
+	out := make([]SlotDoc, 0, len(rows))
+	for i, b := range rows {
+		if b == nil {
+			continue
+		}
+		cp := make([]byte, len(b))
+		copy(cp, b)
+		out = append(out, SlotDoc{Slot: SlotID(i), Bytes: cp})
+	}
+	return out, nil
+}
+
+func (m *MemEngine) Flush() error { return nil }
+
+func (m *MemEngine) Stats() EngineStats {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var docs, bytes uint64
+	for _, rows := range m.collections {
+		for _, b := range rows {
+			if b != nil {
+				docs++
+				bytes += uint64(len(b))
+			}
+		}
+	}
+	return EngineStats{Collections: uint64(len(m.collections)), Docs: docs, HotBytes: bytes}
+}
+
+// DiskEngine is the durable engine over hot/warm/cold tiers + WAL.
+// TODO(M1): fields: data dir, catalog, hot tier registry, WAL handle, checkpoint
+// state, dirty-page tracker.
+type DiskEngine struct {
+	config core.Config
+}
+
+// OpenDiskEngine opens or creates the data directory, runs WAL recovery, and
+// loads collection manifests. TODO(M1): implement.
+func OpenDiskEngine(cfg core.Config) (*DiskEngine, error) {
+	panic("TODO(M1): OpenDiskEngine")
+}
+
+// Compile-time assertion that MemEngine satisfies StorageEngine.
+var _ StorageEngine = (*MemEngine)(nil)

@@ -29,5 +29,5 @@ __pycache__/
 !/bench/baseline/suites/
 !/bench/baseline/suites/**
 
-# Rust build outputs (mkdoc)
-/mkdoc/target/
+# Go build outputs (mkdoc)
+/mkdoc/bin/

@@ -39,7 +39,7 @@
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-`mkdoc-core` and `mkdoc-codec` are shared leaf crates used everywhere.
+`internal/core` and `internal/codec` are shared leaf packages used everywhere.
 
 ## 2. Data model
 
@@ -104,9 +104,11 @@ min/max + bloom + doc-id offsets). Cold tier: object keys in external store.
 
 ## 6. Concurrency model
 
-- **Thread-per-core**: one owner thread per shard; each collection/partition is
-  assigned to a shard; hot-path state is thread-local (no cross-thread atomics on
-  data). Cross-shard ops send messages.
+- **Shard-per-worker (Go)**: one worker goroutine per shard; each collection/
+  partition is assigned to a shard; hot-path state is owned by that worker (no
+  cross-worker locks on data; cross-shard ops use channels/messages). Go's
+  goroutine scheduler and netpoller handle connection I/O; `GOMAXPROCS` is set to
+  the CPU count. Ownership is logical, not `LockOSThread`-pinned.
 - Within a shard: single-writer apply (cheap, no locks), readers use MVCC
   snapshots. Multi-statement transactions use OCC validation + row locks only for
   contended writes; deadlock detection via wait-for graph.

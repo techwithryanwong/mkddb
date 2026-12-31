@@ -47,7 +47,7 @@
 
 ## Harness plan (`bench/`)
 
-- `bench/ycsb/` — workload generators in Rust (no external JMeter), configurable
+- `bench/ycsb/` — workload generators in Go (no external JMeter), configurable
   record size/distribution/threads/durability tier.
 - `bench/doc/` — document + aggregation + nested-update workloads.
 - `bench/search/` — ANN recall/QPS sweep, hybrid, BM25, geo.

@@ -1,0 +1,18 @@
+// Package wal implements the write-ahead log:
+//
+//   - framed records with CRC32C and LSNs (record.go)
+//   - segmented files `wal.NNNNNN` with rotation (segment.go)
+//   - group commit with leader/follower batching and durability tiers (groupcommit.go)
+//   - checkpoint coordination with storage (checkpoint.go)
+//   - crash recovery: truncate torn tails, idempotent replay (recovery.go)
+//
+// Invariants:
+//  1. A record is durable (visible after crash) iff its frame is fully written
+//     and its batch reached the required fsync level.
+//  2. Recovery applies committed transactions only; uncommitted transactions are
+//     rolled back using undo/pre-image information.
+//  3. Checkpoint order: flush data pages -> fsync data -> advance checkpoint LSN
+//     -> rotate/delete WAL segments below it.
+//
+// Planned deps (stdlib only in skeleton): hash/crc32 (Castagnoli) for CRC32C.
+package wal
