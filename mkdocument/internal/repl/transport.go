@@ -640,54 +640,64 @@ func (t *TCPTransport) SendMessage(ctx context.Context, to NodeID, msgType MsgTy
 	if err != nil {
 		return err
 	}
-	pc, err := t.ensureConn(ctx, to)
-	if err != nil {
-		return err
-	}
-	select {
-	case pc.inflight <- struct{}{}:
-		defer func() { <-pc.inflight }()
-	case <-ctx.Done():
-		return core.Wrap(core.KindTimeout, ctx.Err(), "transport send canceled")
-	}
-	if err := t.checkFault(FaultBeforeWrite, to); err != nil {
-		return err
-	}
-	pc.writeMu.Lock()
-	if t.cfg.WriteTimeout > 0 {
-		_ = pc.conn.SetWriteDeadline(time.Now().Add(t.cfg.WriteTimeout))
-	}
-	n, werr := pc.conn.Write(frame)
-	if t.cfg.WriteTimeout > 0 {
-		_ = pc.conn.SetWriteDeadline(time.Time{})
-	}
-	pc.writeMu.Unlock()
-	if werr != nil || n != len(frame) {
-		t.mu.Lock()
-		if t.conns[to] == pc {
-			delete(t.conns, to)
+	for attempt := 0; attempt < 2; attempt++ {
+		pc, err := t.ensureConn(ctx, to)
+		if err != nil {
+			return err
 		}
-		if bs := t.backoff[to]; bs == nil {
-			t.backoff[to] = &backoffState{backoff: t.cfg.ReconnectBackoff, nextDialAt: time.Now().Add(t.cfg.ReconnectBackoff)}
-		} else {
-			bs.nextDialAt = time.Now().Add(t.cfg.ReconnectBackoff)
-			if bs.backoff <= 0 {
-				bs.backoff = t.cfg.ReconnectBackoff
+		select {
+		case pc.inflight <- struct{}{}:
+		case <-ctx.Done():
+			return core.Wrap(core.KindTimeout, ctx.Err(), "transport send canceled")
+		}
+		if err := t.checkFault(FaultBeforeWrite, to); err != nil {
+			<-pc.inflight
+			return err
+		}
+		pc.writeMu.Lock()
+		if t.cfg.WriteTimeout > 0 {
+			_ = pc.conn.SetWriteDeadline(time.Now().Add(t.cfg.WriteTimeout))
+		}
+		n, werr := pc.conn.Write(frame)
+		if t.cfg.WriteTimeout > 0 {
+			_ = pc.conn.SetWriteDeadline(time.Time{})
+		}
+		pc.writeMu.Unlock()
+		if werr != nil || n != len(frame) {
+			t.mu.Lock()
+			if t.conns[to] == pc {
+				delete(t.conns, to)
 			}
+			if bs := t.backoff[to]; bs == nil {
+				t.backoff[to] = &backoffState{backoff: t.cfg.ReconnectBackoff, nextDialAt: time.Now().Add(t.cfg.ReconnectBackoff)}
+			} else {
+				bs.nextDialAt = time.Now().Add(t.cfg.ReconnectBackoff)
+				if bs.backoff <= 0 {
+					bs.backoff = t.cfg.ReconnectBackoff
+				}
+			}
+			t.mu.Unlock()
+			_ = pc.conn.Close()
+			<-pc.inflight
+			if werr == nil {
+				werr = io.ErrShortWrite
+			}
+			// A pooled connection may have been closed concurrently by its
+			// reader; retry once on a fresh connection before surfacing error.
+			if attempt == 0 && ctx.Err() == nil {
+				continue
+			}
+			return core.Wrap(core.KindIO, werr, "send to peer %d", uint64(to))
 		}
-		t.mu.Unlock()
-		_ = pc.conn.Close()
-		if werr == nil {
-			werr = io.ErrShortWrite
+		<-pc.inflight
+		if err := t.checkFault(FaultAfterWrite, to); err != nil {
+			return err
 		}
-		return core.Wrap(core.KindIO, werr, "send to peer %d", uint64(to))
+		t.sent.Add(1)
+		t.sentBytes.Add(uint64(len(frame)))
+		return nil
 	}
-	if err := t.checkFault(FaultAfterWrite, to); err != nil {
-		return err
-	}
-	t.sent.Add(1)
-	t.sentBytes.Add(uint64(len(frame)))
-	return nil
+	return core.Newf(core.KindIO, "send to peer %d failed", uint64(to))
 }
 
 // Metrics returns a snapshot of transport metrics.

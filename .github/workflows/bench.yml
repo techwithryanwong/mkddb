@@ -1,0 +1,64 @@
+name: bench
+
+on:
+  pull_request:
+    paths:
+      - "mkdocument/bench/**"
+      - "mkdocument/scripts/bench-compare.sh"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Baseline results JSON file (committed baseline)"
+        required: false
+        default: "bench/results/doc-baseline.json"
+      candidate:
+        description: "Candidate results directory with 5 measured run JSON files"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench-fixtures:
+    name: bench fixtures and schema
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mkdocument
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mkdocument/go.mod
+          cache-dependency-path: mkdocument/go.sum
+
+      - name: Schema validation and regression-gate fixtures
+        run: |
+          go test ./bench/results -count=1
+          ./scripts/bench-compare.sh --self-test
+
+  bench-gate:
+    name: bench regression gate (reference container)
+    # The BENCHMARKS.md §1 reference gate requires a quiet 1 vCPU / 1 GiB
+    # Linux x86_64 container with local NVMe and no other load. Register a
+    # self-hosted runner with these labels on that reference host.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64, mkdocument-reference]
+    defaults:
+      run:
+        working-directory: mkdocument
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mkdocument/go.mod
+          cache-dependency-path: mkdocument/go.sum
+
+      - name: Compare 5-run candidate against baseline
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: ./scripts/bench-compare.sh "$BASELINE" "$CANDIDATE"

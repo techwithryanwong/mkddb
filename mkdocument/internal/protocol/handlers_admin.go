@@ -128,7 +128,7 @@ func parseHelloRequest(r *argReader, cmd string) (*HelloRequest, error) {
 		}
 		for _, f := range d {
 			switch f.Key {
-			case "driver", "os", "platform", "application":
+			case "driver", "os", "platform", "application", "env":
 			default:
 				return nil, badValuef("BSON field 'client.%s' is an unknown field", f.Key)
 			}
@@ -198,7 +198,8 @@ func parseHelloRequest(r *argReader, cmd string) (*HelloRequest, error) {
 		req.LoadBalanced = b
 	}
 	if v, ok := r.get("backpressure"); ok {
-		// Current drivers (Go driver v2+) send backpressure: "2" on handshake.
+		// Drivers send backpressure either as a numeric level ("2") or as a
+		// boolean capability flag (mongosh); accept both forms.
 		switch v.Kind {
 		case core.KindString:
 			req.Backpressure = v.Str
@@ -206,6 +207,8 @@ func parseHelloRequest(r *argReader, cmd string) (*HelloRequest, error) {
 			if n, ok := numericInt64(v); ok {
 				req.Backpressure = strconv.FormatInt(n, 10)
 			}
+		case core.KindBool:
+			req.Backpressure = strconv.FormatBool(v.Bool)
 		default:
 			return nil, typeErr("backpressure", "string", v)
 		}

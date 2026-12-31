@@ -145,14 +145,17 @@ for README tables, but the PR gate should use 5 runs.
 
 ## CI workflow
 
-`.github/workflows/bench.yml` is **blocked** until the GitHub push token has
-`workflow` scope (same constraint as X-01 / `.github/workflows/mkdocument.yml`).
-The intended job, once that file can be added:
+`.github/workflows/bench.yml` runs:
 
-- Runner requirement: the `BENCHMARKS.md` §1 reference container
-  (1 vCPU, 1 GiB RAM, Linux x86_64, local NVMe, no other load)
-- Check out the PR, run 5 measured suite runs, upload `bench/results/*.json`
-- `./scripts/bench-compare.sh` against the committed baseline
-- Fail the job on exit code 1
+- **`bench-fixtures`** on pull requests touching `mkdocument/bench/**` or
+  `mkdocument/scripts/bench-compare.sh`: `go test ./bench/results -count=1`
+  plus `./scripts/bench-compare.sh --self-test`.
+- **`bench-gate`** on `workflow_dispatch`: compares a 5-run candidate results
+  directory against a committed baseline and fails on exit code 1. It runs on a
+  self-hosted runner labelled `mkdocument-reference`, which must be the
+  `BENCHMARKS.md` §1 reference container (1 vCPU, 1 GiB RAM, Linux x86_64,
+  local NVMe, no other load). Inputs: `baseline` (default
+  `bench/results/doc-baseline.json`) and `candidate` (directory of 5 run JSON
+  files).
 
-Until then, run the script locally; it does not need network access.
+Locally, `./scripts/bench-compare.sh` does not need network access.

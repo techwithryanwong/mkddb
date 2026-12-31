@@ -110,8 +110,9 @@ go test ./...         # 5 basic tests for now
 `mkdocument` is a **nested Go module**: run Go commands from `mkdocument/`. The repository
 root's `go test ./...` does not include it. CI must run (working directory
 `mkdocument/`): `gofmt -l ./cmd ./internal`, `go vet ./...`, `go build ./...`,
-`go test ./... -race -count=1` — run locally with `./scripts/check.sh` (the
-GitHub Actions workflow file can be added once the push token has `workflow` scope).
+`go test ./... -race -count=1` — run locally with `./scripts/check.sh`.
+CI workflows live in `.github/workflows/mkdocument.yml` and
+`.github/workflows/bench.yml` at the repository root.
 
 ## Dependencies policy
 

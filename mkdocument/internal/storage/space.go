@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -264,30 +263,10 @@ func max64(a, b int64) int64 {
 	return b
 }
 
-// defaultFreeSpaceProbe shells out to `df -kP <path>` and parses the Available
-// column (1 KiB blocks). Works on Linux/macOS/BSD; returns an error elsewhere.
+// defaultFreeSpaceProbe reports available bytes for path using the platform
+// probe (statfs on Unix, df fallback elsewhere).
 func defaultFreeSpaceProbe(path string) (int64, error) {
-	cmd := exec.Command("df", "-kP", path)
-	out, err := cmd.Output()
-	if err != nil {
-		return 0, core.Wrap(core.KindIO, err, "df -kP %q failed", path)
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) < 2 {
-		return 0, core.Newf(core.KindIO, "df output for %q was malformed", path)
-	}
-	fields := strings.Fields(lines[len(lines)-1])
-	if len(fields) < 4 {
-		return 0, core.Newf(core.KindIO, "df output for %q has too few fields", path)
-	}
-	kb, err := strconv.ParseInt(fields[3], 10, 64)
-	if err != nil || kb < 0 {
-		return 0, core.Newf(core.KindIO, "df available field %q is invalid", fields[3])
-	}
-	if kb > (1<<63-1)/1024 {
-		return 1<<63 - 1, nil
-	}
-	return kb * 1024, nil
+	return platformFreeSpace(path)
 }
 
 // MapStorageError maps ENOSPC / EDQUOT / short-write errors to

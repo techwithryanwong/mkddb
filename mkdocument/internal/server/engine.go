@@ -418,10 +418,19 @@ func (s *docService) cmdInsert(ctx context.Context, db, cmd string, docArgs core
 func (s *docService) insertBatch(ctx context.Context, h *doc.CollectionHandle, items []core.Value) (reply core.Document, err error) {
 	s.walBatchMu.Lock()
 	defer s.walBatchMu.Unlock()
+	if s.node.Disk != nil {
+		s.node.Disk.BeginWriteBatch()
+	}
 	s.walBatchDepth.Add(1)
 	defer func() {
 		s.walBatchDepth.Add(-1)
-		if ferr := s.flushWALBatch(); ferr != nil && err == nil {
+		ferr := s.flushWALBatch()
+		if s.node.Disk != nil {
+			if eerr := s.node.Disk.EndWriteBatch(); eerr != nil && ferr == nil {
+				ferr = eerr
+			}
+		}
+		if ferr != nil && err == nil {
 			err = ferr
 			reply = nil
 		}
@@ -466,7 +475,7 @@ func (s *docService) cmdFind(ctx context.Context, db, cmd string, docArgs core.D
 	if limit, ok := docArgInt64(docArgs, "limit"); ok && limit > 0 {
 		opts.Limit = uint64(limit)
 	}
-	docs, err := h.FindAll(ctx, filter, opts)
+	cur, err := h.Find(ctx, filter, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +487,107 @@ func (s *docService) cmdFind(ctx context.Context, db, cmd string, docArgs core.D
 	if v, ok := docArgValue(docArgs, "singleBatch"); ok && v.Kind == core.KindBool {
 		single = v.Bool
 	}
-	return s.cursorReply(ctx, sess, db, coll, docs, batchSize, single), nil
+	return s.streamingCursorReply(ctx, sess, db, coll, cur, batchSize, single)
+}
+
+// docCursorSource adapts a doc.Cursor into a protocol.CursorSource so find
+// results stream one document at a time instead of materializing the full
+// result set in memory.
+type docCursorSource struct {
+	cur    doc.Cursor
+	closed bool
+	done   bool
+}
+
+func (s *docCursorSource) Next(ctx context.Context) ([]byte, bool, error) {
+	if s.closed || s.done {
+		return nil, false, nil
+	}
+	d, ok, err := s.cur.Next(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		s.done = true
+		return nil, false, nil
+	}
+	raw, err := codec.EncodeBSON(d)
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func (s *docCursorSource) Close() error {
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if s.cur != nil {
+		return s.cur.Close()
+	}
+	return nil
+}
+
+// streamingCursorReply builds the first batch by pulling at most batchSize
+// documents from cur and keeps cur open behind a protocol cursor for getMore.
+func (s *docService) streamingCursorReply(ctx context.Context, sess *protocol.Session, db, coll string, cur doc.Cursor, batchSize int64, single bool) (core.Document, error) {
+	if batchSize <= 0 {
+		batchSize = 101
+	}
+	first := make([]core.Document, 0, min(batchSize, 1024))
+	exhausted := false
+	for int64(len(first)) < batchSize {
+		d, ok, err := cur.Next(ctx)
+		if err != nil {
+			_ = cur.Close()
+			return nil, err
+		}
+		if !ok {
+			exhausted = true
+			break
+		}
+		first = append(first, d)
+	}
+	drain := func() error {
+		for {
+			d, ok, err := cur.Next(ctx)
+			if err != nil {
+				_ = cur.Close()
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			first = append(first, d)
+		}
+	}
+	var cursorID int64
+	switch {
+	case exhausted:
+		_ = cur.Close()
+	case single:
+		_ = cur.Close()
+	case sess != nil && sess.Cursors != nil:
+		if id, err := sess.Cursors.Open(&docCursorSource{cur: cur}); err == nil {
+			cursorID = int64(id)
+		} else if derr := drain(); derr != nil {
+			return nil, derr
+		} else {
+			_ = cur.Close()
+		}
+	default:
+		if err := drain(); err != nil {
+			return nil, err
+		}
+		_ = cur.Close()
+	}
+	cursorDoc := core.Document{
+		{Key: "id", Value: core.Value{Kind: core.KindInt64, Int64: cursorID}},
+		{Key: "ns", Value: core.Value{Kind: core.KindString, Str: db + "." + coll}},
+		{Key: "firstBatch", Value: toDocArray(first)},
+	}
+	return okReply(core.Field{Key: "cursor", Value: core.Value{Kind: core.KindDocument, Doc: cursorDoc}}), nil
 }
 
 // cursorReply returns a Mongo cursor response, retaining remaining documents in

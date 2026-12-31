@@ -413,9 +413,11 @@ parallel once M3 index interfaces are stable) so ACID/HA land first.
 - [x] CI commands defined (run in `mkdocument/`): `gofmt -l ./cmd ./internal`,
       `go vet ./...`, `go build ./...`, `go test ./... -race -count=1`;
       `./scripts/check.sh` runs the full check locally.
-- [ ] **X-01 CI workflow file** (`build` lane; `.github/workflows/mkdocument.yml`):
-      blocked by push token missing `workflow` scope; add when token is
-      regenerated with that scope. DoD: workflow runs `scripts/check.sh` on PRs.
+- [x] **X-01 CI workflow file** (`build` lane; `.github/workflows/mkdocument.yml`):
+      runs `./scripts/check.sh`, the conformance Go-driver smoke and admin-ui
+      tests on push/PR; `.github/workflows/bench.yml` adds benchmark fixture
+      checks plus a self-hosted reference-container bench gate. DoD: workflow
+      runs `scripts/check.sh` on PRs. Done: both workflows added and validated.
 - [x] **X-02 Plan/doc sync** (`docs` lane): record pinned decisions (§0) in
       ARCHITECTURE §3.4 (`hot-<width>.crc`, slot CRC convention, locator record
       layout) and DECISIONS as needed. DoD: docs cross-reference this plan.
@@ -1500,6 +1502,14 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** fuzz seeds pass (no crash); Go smoke passes against live `mkdocumentd`
     when enabled; awaitable hello/exhaust/speculative-auth tests pass; scripts
     run locally; documented in conformance README.
+  - **Evidence:** Go driver smoke, fuzz seeds, awaitable hello/exhaust/speculative
+    SASL, 1M-row cursor constant-RSS test (1 MiB growth vs 128 MiB bound), and
+    mongosh 2.14.4 / Node mongodb / PyMongo smoke scripts all pass. Fixed
+    driver compatibility and hot-path bottlenecks found by the extras:
+    `hello` accepts `client.env` and boolean `backpressure`; SpaceGuard uses
+    statfs instead of spawning `df` per write; `find` streams cursors without
+    materializing the full result set; batched inserts reuse per-page undo
+    journaling.
 
 ---
 
@@ -2668,7 +2678,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
 
 - [x] **M1-29 · Benchmark regression gate & baseline plumbing** · `build`
   - **Depends on:** M1-24
-  - **Owns:** `scripts/bench-compare.sh`, `bench/results/README.md`, `.github/workflows/bench.yml` (blocked by workflow scope like X-01; script works locally)
+  - **Owns:** `scripts/bench-compare.sh`, `bench/results/README.md`, `.github/workflows/bench.yml`
   - **Do:** Implement script comparing two results JSON sets with benchstat/
     median thresholds from BENCHMARKS §4 (>5% throughput or >10% p99 regression,
     p<0.05 across 5 runs), baseline storage/format and failure exit code; wire
@@ -2682,7 +2692,8 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     Mann-Whitney across 5 runs, `--self-test` fixtures) with baseline procedure
     in `bench/results/README.md`; `go test -race ./bench/results` and
     `scripts/bench-compare.sh --self-test` pass. `.github/workflows/bench.yml`
-    remains blocked by the push token's missing `workflow` scope (same as X-01).
+    runs the fixture/schema checks on PRs and the 5-run gate on a self-hosted
+    reference container (1 vCPU / 1 GiB Linux NVMe).
 
 - [x] **M1-30 · Workload loader + runner interface for CMS/Reddit/logging** · `bench-workloads`
   - **Depends on:** M1-24

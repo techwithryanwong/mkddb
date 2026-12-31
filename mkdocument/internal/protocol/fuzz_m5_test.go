@@ -685,3 +685,47 @@ func TestModernHandshakeExhaustMoreToCome(t *testing.T) {
 		t.Fatalf("reply responseTo = %d want ping %d (fire-and-forget should not reply)", pingResp.Header.ResponseTo, pingID)
 	}
 }
+
+func TestModernHandshakeClientMetadata(t *testing.T) {
+	d := NewDispatcher(nil)
+	ctx := context.Background()
+	clientDoc := core.Document{
+		{Key: "driver", Value: core.Value{Kind: core.KindDocument, Doc: core.Document{
+			{Key: "name", Value: core.Value{Kind: core.KindString, Str: "PyMongo"}},
+			{Key: "version", Value: core.Value{Kind: core.KindString, Str: "4.16"}},
+		}}},
+		{Key: "env", Value: core.Value{Kind: core.KindDocument, Doc: core.Document{
+			{Key: "name", Value: core.Value{Kind: core.KindString, Str: "python"}},
+		}}},
+	}
+	doc := core.Document{
+		{Key: "hello", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		{Key: "$db", Value: core.Value{Kind: core.KindString, Str: "admin"}},
+		{Key: "client", Value: core.Value{Kind: core.KindDocument, Doc: clientDoc}},
+	}
+	if _, err := d.HandleCommand(ctx, nil, "admin", "hello", doc); err != nil {
+		t.Fatalf("hello with client.env metadata rejected: %v", err)
+	}
+	bad := core.Document{
+		{Key: "hello", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		{Key: "$db", Value: core.Value{Kind: core.KindString, Str: "admin"}},
+		{Key: "client", Value: core.Value{Kind: core.KindDocument, Doc: core.Document{
+			{Key: "bogus", Value: core.Value{Kind: core.KindString, Str: "x"}},
+		}}},
+	}
+	if _, err := d.HandleCommand(ctx, nil, "admin", "hello", bad); err == nil {
+		t.Fatal("hello with unknown client metadata field was accepted")
+	}
+}
+
+func TestModernHandshakeBackpressureBool(t *testing.T) {
+	d := NewDispatcher(nil)
+	doc := core.Document{
+		{Key: "hello", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		{Key: "$db", Value: core.Value{Kind: core.KindString, Str: "admin"}},
+		{Key: "backpressure", Value: core.Value{Kind: core.KindBool, Bool: true}},
+	}
+	if _, err := d.HandleCommand(context.Background(), nil, "admin", "hello", doc); err != nil {
+		t.Fatalf("hello with boolean backpressure rejected: %v", err)
+	}
+}

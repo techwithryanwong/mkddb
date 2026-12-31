@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -112,9 +113,18 @@ type HotTier struct {
 	capacity, cursor, epoch uint64
 	free                    []uint64
 	failed                  error
+
+	// Write-batch state: while active, old page images are journaled once per
+	// page (instead of once per slot write) and pages that only contain fresh
+	// slots beyond batchStartCursor are not journaled at all. The undo file is
+	// kept until EndWriteBatch syncs data and clears it.
+	batchActive      bool
+	batchStartCursor uint64
+	batchOld         map[int64][]byte
 }
 
 const hotUndoMagic = "MKDUND01"
+const hotBatchUndoMagic = "MKDUBAT1"
 
 func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotTier, error) {
 	valid := false
@@ -255,7 +265,11 @@ func (h *HotTier) header() error {
 	le.PutUint64(buf[24:], h.cursor)
 	le.PutUint64(buf[32:], h.epoch)
 	le.PutUint32(buf[40:], Checksum(buf[:40]))
-	if err := h.persistUndo([]int64{0}); err != nil {
+	if h.batchActive {
+		if err := h.journalBatchPage(0, nil); err != nil {
+			return err
+		}
+	} else if err := h.persistUndo([]int64{0}); err != nil {
 		return err
 	}
 	if err := h.data.WriteFull(buf[:], 0); err != nil {
@@ -263,6 +277,9 @@ func (h *HotTier) header() error {
 	}
 	if err := h.sealPage(0, buf[:]); err != nil {
 		return err
+	}
+	if h.batchActive {
+		return nil
 	}
 	return h.clearUndo()
 }
@@ -276,6 +293,15 @@ func (h *HotTier) grow() error {
 		return core.Newf(core.KindStorageFull, "hot tier capacity exhausted")
 	}
 	end := int64(SlotOffset(newCapacity, h.class))
+	// Journal the old file header before growing so a crash after truncate but
+	// before the new header is written can restore geometry on open.
+	if h.batchActive {
+		if err := h.journalBatchPage(0, nil); err != nil {
+			return err
+		}
+	} else if err := h.persistUndo([]int64{0}); err != nil {
+		return err
+	}
 	if err := h.data.Truncate(end); err != nil {
 		return err
 	}
@@ -439,7 +465,13 @@ func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err err
 	for i := 0; i < len(pages); i += PageSize {
 		offsets = append(offsets, first+int64(i))
 	}
-	if err := h.persistUndo(offsets); err != nil {
+	if h.batchActive {
+		for i, pageOff := range offsets {
+			if err := h.journalBatchPage(pageOff, pages[i*PageSize:(i+1)*PageSize]); err != nil {
+				return err
+			}
+		}
+	} else if err := h.persistUndo(offsets); err != nil {
 		return err
 	}
 	if err := h.data.WriteFull(b, off); err != nil {
@@ -453,8 +485,10 @@ func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err err
 			h.cache.Insert(h.cacheKey(first+int64(i)), pages[i:i+PageSize])
 		}
 	}
-	if err := h.clearUndo(); err != nil {
-		return err
+	if !h.batchActive {
+		if err := h.clearUndo(); err != nil {
+			return err
+		}
 	}
 	var bits [1]byte
 	n, err := h.bitmap.Size()
@@ -561,6 +595,90 @@ func (h *HotTier) undoPath() string {
 	return strings.TrimSuffix(h.path, ".dat") + ".undo"
 }
 
+func (h *HotTier) beginBatch() {
+	h.batchActive = true
+	h.batchStartCursor = h.cursor
+	h.batchOld = make(map[int64][]byte)
+}
+
+func (h *HotTier) endBatch() error {
+	if !h.batchActive {
+		return nil
+	}
+	h.batchActive = false
+	h.batchOld = nil
+	return h.clearUndo()
+}
+
+// journalBatchPage records the pre-batch image of a page at most once per
+// batch. Page 0 (file header) and any page covering slots that existed before
+// the batch are journaled; pages consisting only of fresh slots beyond the
+// batch-start cursor are skipped because restoring the header cursor makes
+// them unreachable, and recoverBatchUndo repairs any torn tail pages.
+func (h *HotTier) journalBatchPage(off int64, old []byte) error {
+	if h.batchOld == nil {
+		h.batchOld = make(map[int64][]byte)
+	}
+	if _, ok := h.batchOld[off]; ok {
+		return nil
+	}
+	if off != 0 {
+		width := uint64(h.class.Width)
+		start := off - FileHeaderSize
+		if start >= 0 {
+			firstSlot := uint64(start) / width
+			if firstSlot >= h.batchStartCursor {
+				// Keep the batch undo file present (with the pre-batch file
+				// header) before any fresh-tail page is modified, so crash
+				// recovery can restore the cursor and repair torn tail pages.
+				return h.journalBatchPage(0, nil)
+			}
+		}
+	}
+	page := old
+	if page == nil {
+		page = make([]byte, PageSize)
+		if err := h.data.ReadFull(page, off); err != nil {
+			clear(page)
+		}
+	} else {
+		page = append([]byte(nil), page...)
+	}
+	h.batchOld[off] = page
+	return h.persistBatchUndo()
+}
+
+func (h *HotTier) persistBatchUndo() error {
+	if h.vfs == nil || h.path == "" || len(h.batchOld) == 0 {
+		return nil
+	}
+	offsets := make([]int64, 0, len(h.batchOld))
+	for off := range h.batchOld {
+		offsets = append(offsets, off)
+	}
+	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
+	buf := make([]byte, 12+len(offsets)*(8+PageSize)+4)
+	copy(buf[:8], hotBatchUndoMagic)
+	binary.LittleEndian.PutUint32(buf[8:], uint32(len(offsets)))
+	pos := 12
+	for _, off := range offsets {
+		binary.LittleEndian.PutUint64(buf[pos:], uint64(off))
+		pos += 8
+		copy(buf[pos:pos+PageSize], h.batchOld[off])
+		pos += PageSize
+	}
+	binary.LittleEndian.PutUint32(buf[pos:], Checksum(buf[:pos]))
+	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return MapStorageError(err)
+	}
+	_, err = f.WriteAt(buf, 0)
+	if err == nil {
+		err = f.Sync()
+	}
+	return MapStorageError(errors.Join(err, f.Close()))
+}
+
 func (h *HotTier) persistUndo(offsets []int64) error {
 	if h.vfs == nil || h.path == "" || len(offsets) == 0 {
 		return nil
@@ -621,7 +739,13 @@ func (h *HotTier) recoverUndo() error {
 	if _, err = f.ReadAt(raw, 0); err != nil && info.Size() > 0 {
 		return MapStorageError(err)
 	}
-	if len(raw) < 16 || string(raw[:8]) != hotUndoMagic {
+	batchUndo := false
+	if len(raw) >= 8 && string(raw[:8]) == hotBatchUndoMagic {
+		batchUndo = true
+	} else if len(raw) < 16 || string(raw[:8]) != hotUndoMagic {
+		return h.clearUndo()
+	}
+	if len(raw) < 16 {
 		return h.clearUndo()
 	}
 	count := int(binary.LittleEndian.Uint32(raw[8:]))
@@ -635,9 +759,11 @@ func (h *HotTier) recoverUndo() error {
 		pos += 8
 		old := raw[pos : pos+PageSize]
 		pos += PageSize
-		var current [PageSize]byte
-		if err = h.readPage(off, current[:], true); err == nil {
-			continue
+		if !batchUndo {
+			var current [PageSize]byte
+			if err = h.readPage(off, current[:], true); err == nil {
+				continue
+			}
 		}
 		if err = h.data.WriteFull(old, off); err != nil {
 			return err
@@ -646,7 +772,58 @@ func (h *HotTier) recoverUndo() error {
 			return err
 		}
 	}
+	if err = h.repairBatchTail(batchUndo); err != nil {
+		return err
+	}
 	return h.clearUndo()
+}
+
+// repairBatchTail restores the geometry implied by the recovered header (a
+// batch may have grown the file after the journaled header image), truncates
+// the grown tail, and repairs any torn pages written only with fresh slots
+// beyond the restored cursor.
+func (h *HotTier) repairBatchTail(forceTail bool) error {
+	var hdr [FileHeaderSize]byte
+	if err := h.data.ReadFull(hdr[:], 0); err != nil {
+		return err
+	}
+	le := binary.LittleEndian
+	if string(hdr[:8]) != HotMagic || le.Uint64(hdr[8:]) != uint64(h.class.Width) || le.Uint32(hdr[40:]) != Checksum(hdr[:40]) {
+		return core.Newf(core.KindCorrupt, "hot header invalid after batch undo")
+	}
+	capacity, cursor := le.Uint64(hdr[16:]), le.Uint64(hdr[24:])
+	wantSize := int64(SlotOffset(capacity, h.class))
+	wantCRCSize := (wantSize + PageSize - 1) / PageSize * 4
+	resized := false
+	if size, err := h.data.Size(); err == nil && size > wantSize {
+		if err := h.data.Truncate(wantSize); err != nil {
+			return err
+		}
+		if err := h.crc.Truncate(wantCRCSize); err != nil {
+			return err
+		}
+		resized = true
+	}
+	if !forceTail && !resized {
+		return nil
+	}
+	startPage := int64(SlotOffset(cursor, h.class)) / PageSize
+	totalPages := wantSize / PageSize
+	var zero [PageSize]byte
+	for page := startPage; page < totalPages; page++ {
+		off := page * PageSize
+		if err := h.readPage(off, zero[:], true); err == nil {
+			continue
+		}
+		clear(zero[:])
+		if err := h.data.WriteFull(zero[:], off); err != nil {
+			return err
+		}
+		if err := h.sealPage(off, zero[:]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *HotTier) Sync() error {

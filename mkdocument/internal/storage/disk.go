@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -125,6 +126,8 @@ type DiskEngine struct {
 	maintenanceThrottle time.Duration
 	maintMu             sync.Mutex
 	maintScheduler      *MaintenanceScheduler
+
+	batchDepth atomic.Int32
 }
 
 type diskCollection struct {
@@ -485,6 +488,9 @@ func (d *DiskEngine) hotTierLocked(cp *diskCollection, width int, create bool) (
 	t, err := OpenHotTier(path, SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Encryption: d.encryption})
 	if err != nil {
 		return nil, err
+	}
+	if d.batchDepth.Load() > 0 {
+		t.beginBatch()
 	}
 	cp.hot[width] = t
 	return t, nil
@@ -973,6 +979,62 @@ func (d *DiskEngine) manifestFilesLocked(cp *diskCollection) []ManifestFile {
 
 // Flush syncs every collection's tiers/locator/history and persists its
 // manifest (file inventory + history start version).
+// BeginWriteBatch starts a batched mutation window. Hot-tier page images are
+// journaled once per touched pre-existing page for the whole window instead of
+// once per document, which removes per-document undo fsyncs from bulk inserts.
+// EndWriteBatch syncs data and locator files before clearing the batch undo.
+func (d *DiskEngine) BeginWriteBatch() {
+	if d.batchDepth.Add(1) > 1 {
+		return
+	}
+	d.mu.RLock()
+	cps := make([]*diskCollection, 0, len(d.collections))
+	for _, cp := range d.collections {
+		cps = append(cps, cp)
+	}
+	d.mu.RUnlock()
+	for _, cp := range cps {
+		cp.mu.Lock()
+		for _, t := range cp.hot {
+			t.beginBatch()
+		}
+		cp.mu.Unlock()
+	}
+}
+
+// EndWriteBatch finishes the outermost batch started by BeginWriteBatch.
+func (d *DiskEngine) EndWriteBatch() error {
+	depth := d.batchDepth.Add(-1)
+	if depth > 0 {
+		return nil
+	}
+	if depth < 0 {
+		d.batchDepth.Store(0)
+		return core.Newf(core.KindInternal, "EndWriteBatch called without BeginWriteBatch")
+	}
+	d.mu.RLock()
+	cps := make([]*diskCollection, 0, len(d.collections))
+	for _, cp := range d.collections {
+		cps = append(cps, cp)
+	}
+	d.mu.RUnlock()
+	var err error
+	for _, cp := range cps {
+		cp.mu.Lock()
+		for _, t := range cp.hot {
+			err = errors.Join(err, t.Sync())
+		}
+		if cp.locator != nil {
+			err = errors.Join(err, cp.locator.Sync())
+		}
+		for _, t := range cp.hot {
+			err = errors.Join(err, t.endBatch())
+		}
+		cp.mu.Unlock()
+	}
+	return err
+}
+
 func (d *DiskEngine) Flush() error {
 	cps, err := d.collectionSnapshot()
 	if err != nil {

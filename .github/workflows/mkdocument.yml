@@ -1,0 +1,45 @@
+name: mkdocument
+
+on:
+  push:
+    branches: [main, master, "feature/**"]
+    paths:
+      - "mkdocument/**"
+      - ".github/workflows/mkdocument.yml"
+  pull_request:
+    paths:
+      - "mkdocument/**"
+      - ".github/workflows/mkdocument.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mkdocument
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mkdocument/go.mod
+          cache-dependency-path: mkdocument/go.sum
+
+      - name: gofmt, go vet, go build, full race suite
+        run: ./scripts/check.sh
+
+      - name: Conformance Go driver smoke
+        run: MKDOCUMENT_CONFORMANCE=1 go test ./conformance -run '^TestGoDriverSmoke$' -count=1 -v
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Admin UI tests and syntax checks
+        run: |
+          node --test admin-ui/test/*.test.mjs
+          node --check admin-ui/*.js admin-ui/*.mjs

@@ -541,3 +541,44 @@ func TestVacuumCrashPreservesSnapshotsAndResumes(t *testing.T) {
 	}
 	t.Fatal("vacuum never completed within crash matrix")
 }
+
+func TestWriteBatchCrashRestoresPreBatchState(t *testing.T) {
+	for _, oldCount := range []int{1, 16} {
+		for step := int64(1); step <= 32; step++ {
+			base := NewMemVFS()
+			kv := &killVFS{VFS: base}
+			engine := openMemDiskEngine(t, kv, DiskEngineOptions{})
+			if err := engine.CreateCollection(DefaultCollectionOptions("batch")); err != nil {
+				t.Fatal(err)
+			}
+			var oldID core.DocID
+			for i := 0; i < oldCount; i++ {
+				id, err := engine.PutDoc("batch", nil, []byte(strings.Repeat("o", 100)), uint64(i+1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldID = id
+			}
+			engine.BeginWriteBatch()
+			kv.arm(step)
+			for i := 0; i < 8; i++ {
+				_, err := engine.PutDoc("batch", nil, []byte(strings.Repeat("n", 100)), uint64(oldCount+i+2))
+				if err != nil {
+					break
+				}
+			}
+			kv.disarm()
+			// Simulate process death: abandon engine, reopen over the same VFS.
+			recovered := openMemDiskEngine(t, base, DiskEngineOptions{})
+			rec, ok, err := recovered.GetDoc("batch", oldID, 100)
+			if err != nil || !ok || string(rec.Bytes) != strings.Repeat("o", 100) || rec.Deleted {
+				t.Fatalf("oldCount=%d step %d: old doc after batch crash = %+v ok=%v err=%v", oldCount, step, rec, ok, err)
+			}
+			if _, err := recovered.PutDoc("batch", nil, []byte("after"), 999); err != nil {
+				t.Fatalf("oldCount=%d step %d: post-recovery insert failed: %v", oldCount, step, err)
+			}
+			_ = recovered.Close()
+			_ = engine.Close()
+		}
+	}
+}
