@@ -656,7 +656,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     cleanly; mid-log corruption returns `KindCorrupt`; uncommitted tx discarded;
     report fields correct.
 
-- [x] **M1-15 · WAL checkpoint coordinator** · `wal` — tests: TestCheckpointRunOnceReturnsLSN, TestCheckpointCrashBoundariesRetainSegments, TestCheckpointDeletesOnlySegmentsBelowPersistedCheckpoint, TestCheckpointConcurrentRunOnce, TestCheckpointBackgroundRunAndMetrics
+- [x] **M1-15 · WAL checkpoint coordinator** · `wal` — tests: TestCheckpointRunOnceReturnsLSN, TestCheckpointCrashBoundariesRetainSegments, TestCheckpointDeletesOnlySegmentsBelowPersistedCheckpoint, TestCheckpointAfterDeleteFaultReturnsErrorButCheckpointIsDurable, TestCheckpointConcurrentRunOnce, TestCheckpointBackgroundRunAndMetrics
   - **Depends on:** M1-14
   - **Owns:** `internal/wal/checkpoint.go`, `checkpoint_test.go`
   - **Do:** Implement `Coordinator` with config (interval, WAL size threshold,
