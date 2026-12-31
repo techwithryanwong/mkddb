@@ -1,5 +1,16 @@
 package storage
 
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+)
+
 // Hot tier: fixed-width inline slots in size-classed files.
 //
 // On-disk layout per collection (normative, see ARCHITECTURE.md "Storage format"):
@@ -16,14 +27,14 @@ package storage
 //
 // Layout of a hot-<width>.dat file:
 //
-//	4096-byte header: magic "MKDHOT01", class width, slot_count, free_cursor,
-//	                  epoch, header_crc32c
-//	slot s at 4096 + s*width:
-//	  [status:1][flags:1][payload_len:2][version:8][history_offset:8][reserved:4]
-//	  = 24-byte slot header, followed by payload bytes zero-padded to width-24
+//		4096-byte header: magic "MKDHOT01", class width, slot_count, free_cursor,
+//		                  epoch, header_crc32c
+//		slot s at 4096 + s*width:
+//		  [status:1][flags:1][payload_len:2][version:8][history_offset:8][reserved:4]
+//		  = 24-byte slot header, followed by payload bytes zero-padded to width-24
 //
-//   status: 0=empty 1=live 2=tombstone 3=moved_to_warm
-//   history_offset: offset of the newest pre-image record in history.dat (0=none)
+//	  status: 0=empty 1=live 2=tombstone 3=moved_to_warm
+//	  history_offset: offset of the newest pre-image record in history.dat (0=none)
 //
 // Slots are written in place: an update that fits the same class overwrites the
 // slot payload and appends the previous bytes to history.dat (MVCC). If the new
@@ -33,23 +44,6 @@ package storage
 // NOT need rewriting on relocation (only the MVCC visibility of the new version
 // is recorded).
 //
-// Page checksums: every 4 KiB page carries a CRC32C (inline per-page header or
-// sidecar — decide and document in M1). A torn write is detected on read and
-// repaired from the WAL during recovery.
-//
-// TODO(M1): implement with pread/pwrite (golang.org/x/sys/unix) + the bounded
-// PageCache (no mmap by default; D18):
-//   - size class selection (SizeClassForLen) against Config.HotMaxBytes payload cap
-//   - slot allocation via free list / persisted backfill cursor
-//   - in-place update (zero-pad tail) + append pre-image to history.dat
-//   - growth/server: relocate to another class/tier, update LocatorTable
-//   - delete -> tombstone; physical reuse deferred until MVCC GC allows
-//   - used bitmap maintenance (rebuildable)
-//   - VACUUM (rewrite tombstones to empty) and COMPACT (pack live docs, rewriting
-//     locators + rebuilding affected indexes; DocID stays stable)
-//   - checksum verification on read; repair from WAL on mismatch
-//   - power-of-two capacity growth so extending the file does not re-read headers per insert
-
 // SizeClasses are the total slot widths (bytes) of hot tier files. The payload
 // capacity of a class is width - SlotHeaderBytes.
 var SizeClasses = [...]int{64, 256, 1024, 4096, 16384, 32768}
@@ -67,7 +61,7 @@ type SizeClass struct {
 // also enforce the configured hot payload cap (Config.HotMaxBytes, default
 // 16 KiB) and route larger documents to the warm block store.
 func SizeClassForLen(n int) (class SizeClass, ok bool) {
-	if n < 0 {
+	if n < 0 || n > SizeClasses[len(SizeClasses)-1]-SlotHeaderBytes {
 		return SizeClass{}, false
 	}
 	need := n + SlotHeaderBytes
@@ -94,28 +88,403 @@ func SlotOffset(slot uint64, class SizeClass) uint64 {
 	return 4096 + slot*uint64(class.Width)
 }
 
-// HotTier is the file handle/reader/writer for one hot size class.
+// HotTierOptions supplies the filesystem used for data, checksums and bitmap.
+type HotTierOptions struct{ VFS VFS }
+
+// HotTier owns one size class. All calls, including reads, must be serialized
+// by the caller. Tombstones become reusable only after ReclaimSlot.
 type HotTier struct {
-	class SizeClass
-	path  string
+	class                   SizeClass
+	data, crc, bitmap       *PagedFile
+	capacity, cursor, epoch uint64
+	free                    []uint64
+	failed                  error
 }
 
-// OpenHotTier opens or creates a hot tier file.
-func OpenHotTier(path string, class SizeClass) (*HotTier, error) {
-	panic("TODO(M1): open hot tier file")
+func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotTier, error) {
+	valid := false
+	for _, width := range SizeClasses {
+		valid = valid || class.Width == width
+	}
+	if !valid || len(options) > 1 {
+		return nil, core.Newf(core.KindValidation, "invalid hot-tier class or options")
+	}
+	vfs := DefaultVFS
+	if len(options) == 1 && options[0].VFS != nil {
+		vfs = options[0].VFS
+	}
+	h := &HotTier{class: class}
+	var err error
+	if h.data, err = OpenPagedFile(vfs, path); err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*HotTier, error) { _ = h.Close(); return nil, err }
+	size, err := h.data.Size()
+	if err != nil {
+		return fail(err)
+	}
+	if size == 0 {
+		h.crc, err = OpenPagedFile(vfs, path+".crc")
+	} else {
+		h.crc, err = OpenPagedFileExisting(vfs, path+".crc")
+	}
+	if err != nil {
+		if size != 0 && errors.Is(err, os.ErrNotExist) {
+			err = core.Wrap(core.KindCorrupt, err, "hot page checksum sidecar missing")
+		}
+		return fail(err)
+	}
+	bitmapPath := filepath.Join(filepath.Dir(path), fmt.Sprintf("used-%d.bits", class.Width))
+	if h.bitmap, err = OpenPagedFile(vfs, bitmapPath); err != nil {
+		return fail(err)
+	}
+	if size == 0 {
+		if err = h.crc.Truncate(0); err != nil {
+			return fail(err)
+		}
+		if err = h.bitmap.Truncate(0); err != nil {
+			return fail(err)
+		}
+		if err = h.grow(); err != nil {
+			return fail(err)
+		}
+		if err = h.Sync(); err != nil {
+			return fail(err)
+		}
+		if err = vfs.SyncDir(filepath.Dir(path)); err != nil {
+			return fail(err)
+		}
+		return h, nil
+	}
+	var header [FileHeaderSize]byte
+	if size < FileHeaderSize {
+		return fail(core.Newf(core.KindCorrupt, "hot header truncated"))
+	}
+	if err = h.readPage(0, header[:], true); err != nil {
+		return fail(err)
+	}
+	le := binary.LittleEndian
+	if string(header[:8]) != HotMagic || le.Uint64(header[8:]) != uint64(class.Width) || le.Uint32(header[40:]) != Checksum(header[:40]) {
+		return fail(core.Newf(core.KindCorrupt, "hot header invalid"))
+	}
+	h.capacity, h.cursor, h.epoch = le.Uint64(header[16:]), le.Uint64(header[24:]), le.Uint64(header[32:])
+	if h.capacity == 0 || h.capacity&(h.capacity-1) != 0 || h.cursor > h.capacity || h.capacity > uint64((math.MaxInt64-FileHeaderSize)/int64(class.Width)) || size != int64(SlotOffset(h.capacity, class)) {
+		return fail(core.Newf(core.KindCorrupt, "hot file geometry invalid"))
+	}
+	// Empty slots below the persisted cursor are the durable free list.
+	// A scan also restores the derived bitmap following a crash.
+	if err = h.RebuildBitmap(); err != nil {
+		return fail(err)
+	}
+	return h, nil
 }
 
-// ReadSlot reads and decodes one slot (verifying page checksums).
+func (h *HotTier) readPage(off int64, page []byte, verify bool) error {
+	if err := h.data.ReadFull(page, off); err != nil {
+		return err
+	}
+	if !verify {
+		return nil
+	}
+	var crc [4]byte
+	if err := h.crc.ReadFull(crc[:], off/PageSize*4); err != nil {
+		return core.Wrap(core.KindCorrupt, err, "hot page checksum missing")
+	}
+	if binary.LittleEndian.Uint32(crc[:]) != Checksum(page) {
+		return core.Newf(core.KindCorrupt, "hot page checksum mismatch at %d", off)
+	}
+	return nil
+}
+
+func (h *HotTier) sealPage(off int64, page []byte) error {
+	var crc [4]byte
+	binary.LittleEndian.PutUint32(crc[:], Checksum(page))
+	return h.crc.WriteFull(crc[:], off/PageSize*4)
+}
+
+func (h *HotTier) header() error {
+	var buf [FileHeaderSize]byte
+	le := binary.LittleEndian
+	copy(buf[:], HotMagic)
+	le.PutUint64(buf[8:], uint64(h.class.Width))
+	le.PutUint64(buf[16:], h.capacity)
+	le.PutUint64(buf[24:], h.cursor)
+	le.PutUint64(buf[32:], h.epoch)
+	le.PutUint32(buf[40:], Checksum(buf[:40]))
+	if err := h.data.WriteFull(buf[:], 0); err != nil {
+		return err
+	}
+	return h.sealPage(0, buf[:])
+}
+
+func (h *HotTier) grow() error {
+	newCapacity := h.capacity * 2
+	if h.capacity == 0 {
+		newCapacity = uint64(max(1, PageSize/h.class.Width))
+	}
+	if newCapacity <= h.capacity || newCapacity > uint64((math.MaxInt64-FileHeaderSize)/int64(h.class.Width)) {
+		return core.Newf(core.KindStorageFull, "hot tier capacity exhausted")
+	}
+	end := int64(SlotOffset(newCapacity, h.class))
+	if err := h.data.Truncate(end); err != nil {
+		return err
+	}
+	var page [PageSize]byte
+	for off := int64(SlotOffset(h.capacity, h.class)); off < end; off += PageSize {
+		if err := h.sealPage(off, page[:]); err != nil {
+			return err
+		}
+	}
+	h.capacity = newCapacity
+	return h.header()
+}
+
+func (h *HotTier) slotBytes(slot uint64) ([]byte, error) {
+	off := int64(SlotOffset(slot, h.class))
+	first := off / PageSize * PageSize
+	end := int64(SlotOffset(slot+1, h.class))
+	pages := make([]byte, (end-first+PageSize-1)/PageSize*PageSize)
+	for i := 0; i < len(pages); i += PageSize {
+		if err := h.readPage(first+int64(i), pages[i:i+PageSize], true); err != nil {
+			return nil, err
+		}
+	}
+	return pages[off-first : end-first], nil
+}
+
+func (h *HotTier) ReadSlotHeader(slot uint64) (SlotHeader, error) {
+	if h.failed != nil {
+		return SlotHeader{}, h.failed
+	}
+	if slot >= h.cursor {
+		return SlotHeader{}, nil
+	}
+	b, err := h.slotBytes(slot)
+	if err != nil {
+		return SlotHeader{}, err
+	}
+	return DecodeSlotHeader(b, h.class.Width)
+}
+
 func (h *HotTier) ReadSlot(slot uint64) ([]byte, bool, error) {
-	panic("TODO(M1): read slot")
+	if h.failed != nil {
+		return nil, false, h.failed
+	}
+	if slot >= h.cursor {
+		return nil, false, nil
+	}
+	b, err := h.slotBytes(slot)
+	if err != nil {
+		return nil, false, err
+	}
+	header, err := DecodeSlotHeader(b, h.class.Width)
+	if err != nil || header.Status != SlotLive {
+		return nil, false, err
+	}
+	return b[SlotHeaderBytes : SlotHeaderBytes+int(header.PayloadLen) : SlotHeaderBytes+int(header.PayloadLen)], true, nil
 }
 
-// WriteSlot writes a slot in place, or allocates/backfills when slot == nil.
-func (h *HotTier) WriteSlot(slot *uint64, bytes []byte) (uint64, error) {
-	panic("TODO(M1): write slot")
+func (h *HotTier) WriteSlot(slot *uint64, b []byte) (uint64, error) {
+	header := SlotHeader{Status: SlotLive}
+	if slot != nil {
+		existing, err := h.ReadSlotHeader(*slot)
+		if err != nil {
+			return 0, err
+		}
+		header = existing
+		header.Status = SlotLive
+	}
+	return h.WriteSlotWithHeader(slot, header, b)
 }
 
-// DeleteSlot marks a slot as a tombstone.
+func (h *HotTier) WriteSlotWithHeader(slot *uint64, header SlotHeader, b []byte) (uint64, error) {
+	if h.failed != nil {
+		return 0, h.failed
+	}
+	if len(b) > h.class.Width-SlotHeaderBytes || header.Reserved != 0 || header.Status != SlotLive {
+		return 0, core.Newf(core.KindValidation, "invalid hot slot payload or header")
+	}
+	target := h.cursor
+	reuse := slot == nil && len(h.free) > 0
+	if slot != nil {
+		target = *slot
+		if target >= h.cursor {
+			return 0, core.Newf(core.KindNotFound, "hot slot %d unallocated", target)
+		}
+		old, err := h.ReadSlotHeader(target)
+		if err != nil {
+			return 0, err
+		}
+		if old.Status == SlotEmpty {
+			return 0, core.Newf(core.KindNotFound, "hot slot %d reclaimed", target)
+		}
+	} else if reuse {
+		target = h.free[len(h.free)-1]
+	}
+	if target == h.capacity {
+		if err := h.grow(); err != nil {
+			h.failed = err
+			return 0, err
+		}
+	}
+	header.PayloadLen = uint16(len(b))
+	if err := h.write(target, header, b); err != nil {
+		return 0, err
+	}
+	if reuse {
+		h.free = h.free[:len(h.free)-1]
+	}
+	if target == h.cursor {
+		h.cursor++
+		if err := h.header(); err != nil {
+			h.failed = err
+			return 0, err
+		}
+	}
+	return target, nil
+}
+
+func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err error) {
+	defer func() {
+		if err != nil {
+			h.failed = err
+		}
+	}()
+	off := int64(SlotOffset(slot, h.class))
+	first := off / PageSize * PageSize
+	end := int64(SlotOffset(slot+1, h.class))
+	pages := make([]byte, (end-first+PageSize-1)/PageSize*PageSize)
+	for i := 0; i < len(pages); i += PageSize {
+		if err := h.readPage(first+int64(i), pages[i:i+PageSize], true); err != nil {
+			return err
+		}
+	}
+	b := pages[off-first : end-first]
+	clear(b)
+	EncodeSlotHeaderTo(b, header)
+	copy(b[SlotHeaderBytes:], payload)
+	if err := h.data.WriteFull(b, off); err != nil {
+		return err
+	}
+	for i := 0; i < len(pages); i += PageSize {
+		if err := h.sealPage(first+int64(i), pages[i:i+PageSize]); err != nil {
+			return err
+		}
+	}
+	var bits [1]byte
+	n, err := h.bitmap.Size()
+	if err != nil {
+		return err
+	}
+	if int64(slot/8) < n {
+		if err := h.bitmap.ReadFull(bits[:], int64(slot/8)); err != nil {
+			return err
+		}
+	}
+	mask := byte(1 << (slot % 8))
+	bits[0] &^= mask
+	if header.Status == SlotLive {
+		bits[0] |= mask
+	}
+	return h.bitmap.WriteFull(bits[:], int64(slot/8))
+}
+
 func (h *HotTier) DeleteSlot(slot uint64) (bool, error) {
-	panic("TODO(M1): mark tombstone")
+	header, err := h.ReadSlotHeader(slot)
+	if err != nil || header.Status != SlotLive {
+		return false, err
+	}
+	header.Status, header.PayloadLen = SlotTombstone, 0
+	err = h.write(slot, header, nil)
+	return err == nil, err
+}
+
+func (h *HotTier) ReclaimSlot(slot uint64) error {
+	header, err := h.ReadSlotHeader(slot)
+	if err != nil {
+		return err
+	}
+	if header.Status != SlotTombstone && header.Status != SlotMovedToWarm {
+		return core.Newf(core.KindValidation, "slot is not reclaimable")
+	}
+	if err = h.write(slot, SlotHeader{}, nil); err != nil {
+		return err
+	}
+	h.free = append(h.free, slot)
+	return nil
+}
+
+// ScanSlots visits every allocated slot, including tombstones and reclaimed
+// slots. The callback must not modify the tier.
+func (h *HotTier) ScanSlots(visit func(uint64, SlotHeader, []byte) error) error {
+	if h.failed != nil {
+		return h.failed
+	}
+	// Retain pages shared by adjacent narrow slots during a scan.
+	width := h.class.Width
+	size := max(PageSize, width)
+	page := make([]byte, size)
+	for slot := uint64(0); slot < h.cursor; slot++ {
+		off := int64(SlotOffset(slot, h.class)) - FileHeaderSize
+		within := int(off % int64(size))
+		if within == 0 {
+			for i := 0; i < size; i += PageSize {
+				if err := h.readPage(FileHeaderSize+off+int64(i), page[i:i+PageSize], true); err != nil {
+					return err
+				}
+			}
+		}
+		b := page[within : within+width]
+		header, err := DecodeSlotHeader(b, width)
+		if err != nil {
+			return err
+		}
+		if err = visit(slot, header, b[SlotHeaderBytes:SlotHeaderBytes+int(header.PayloadLen)]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *HotTier) RebuildBitmap() error {
+	bits := make([]byte, (h.cursor+7)/8)
+	var free []uint64
+	if err := h.ScanSlots(func(slot uint64, header SlotHeader, _ []byte) error {
+		if header.Status == SlotLive {
+			bits[slot/8] |= 1 << (slot % 8)
+		}
+		if header.Status == SlotEmpty {
+			free = append(free, slot)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := h.bitmap.Truncate(0); err != nil {
+		return err
+	}
+	if len(bits) > 0 {
+		if err := h.bitmap.WriteFull(bits, 0); err != nil {
+			return err
+		}
+	}
+	h.free = free
+	return nil
+}
+
+func (h *HotTier) Sync() error {
+	if h.failed != nil {
+		return h.failed
+	}
+	return errors.Join(h.data.Sync(), h.crc.Sync(), h.bitmap.Sync())
+}
+
+func (h *HotTier) Close() error {
+	var err error
+	for _, f := range []*PagedFile{h.data, h.crc, h.bitmap} {
+		if f != nil {
+			err = errors.Join(err, f.Close())
+		}
+	}
+	return err
 }

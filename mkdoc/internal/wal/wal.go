@@ -22,3 +22,245 @@
 //
 // Planned deps (stdlib only in skeleton): hash/crc32 (Castagnoli) for CRC32C.
 package wal
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
+)
+
+// WAL is a node-level log. Its owner serializes appends, syncs and retention.
+type WAL struct {
+	dir          string
+	vfs          storage.VFS
+	segmentBytes int64
+	segments     []SegmentInfo
+	active       *SegmentWriter
+}
+
+type Options struct {
+	VFS          storage.VFS
+	SegmentBytes int64
+}
+
+// Open opens the node-level log under dataDir/wal and rebuilds the derived
+// index from checksummed segments. Only the newest segment may have a torn tail.
+func Open(dataDir string, options Options) (*WAL, error) {
+	if options.VFS == nil {
+		options.VFS = storage.DefaultVFS
+	}
+	if options.SegmentBytes == 0 {
+		options.SegmentBytes = core.DefaultConfig().WALSegmentBytes
+	}
+	if options.SegmentBytes < segmentHeaderSize || dataDir == "" {
+		return nil, core.Newf(core.KindValidation, "invalid WAL options")
+	}
+	w := &WAL{dir: filepath.Join(dataDir, "wal"), vfs: options.VFS, segmentBytes: options.SegmentBytes}
+	if err := w.vfs.MkdirAll(w.dir, 0700); err != nil {
+		return nil, storage.MapStorageError(err)
+	}
+	if err := w.vfs.SyncDir(dataDir); err != nil {
+		return nil, storage.MapStorageError(err)
+	}
+	ids, err := listSegments(w.vfs, w.dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		last := i == len(ids)-1
+		var base core.LSN
+		if i > 0 {
+			if id != ids[i-1]+1 {
+				return nil, core.Newf(core.KindCorrupt, "nonconsecutive WAL segments")
+			}
+			base = w.segments[i-1].LastLSN + 1
+		}
+		seg, e := openSegment(w.vfs, w.dir, id, base, false, last)
+		if e != nil {
+			return nil, e
+		}
+		w.segments = append(w.segments, seg.info())
+		if last {
+			w.active = seg
+		} else {
+			_ = seg.Close()
+			if seg.nextLSN == seg.baseLSN {
+				return nil, core.Newf(core.KindCorrupt, "empty sealed WAL segment")
+			}
+		}
+	}
+	if w.active == nil {
+		w.active, err = openSegment(w.vfs, w.dir, 1, 1, true, false)
+		if err != nil {
+			return nil, err
+		}
+		w.segments = append(w.segments, w.active.info())
+	}
+	if err = w.writeIndex(); err != nil {
+		_ = w.active.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *WAL) Append(r *Record) (core.LSN, error) {
+	if w.active == nil {
+		return 0, os.ErrClosed
+	}
+	if r == nil || r.Type > RecCheckpoint || len(r.Payload) > MaxFramePayload-recordCommonHeaderSize || w.active.nextLSN == math.MaxUint64 {
+		return 0, core.Newf(core.KindValidation, "invalid WAL record or exhausted LSN")
+	}
+	size := int64(FrameHeaderSize + recordCommonHeaderSize + len(r.Payload))
+	if w.active.size > segmentHeaderSize && size > w.segmentBytes-w.active.size {
+		if w.active.ID == math.MaxUint64 {
+			return 0, core.Newf(core.KindValidation, "WAL segment IDs exhausted")
+		}
+		if err := w.Sync(); err != nil {
+			return 0, err
+		}
+		next, err := openSegment(w.vfs, w.dir, w.active.ID+1, w.active.nextLSN, true, false)
+		if err != nil {
+			return 0, err
+		}
+		closeErr := w.active.Close()
+		w.active = next
+		w.segments = append(w.segments, next.info())
+		if err = errors.Join(closeErr, w.writeIndex()); err != nil {
+			return 0, err
+		}
+	}
+	lsn, err := w.active.Append(r)
+	if err == nil {
+		w.segments[len(w.segments)-1] = w.active.info()
+	}
+	return lsn, err
+}
+
+func (w *WAL) Sync() error {
+	if w.active == nil {
+		return os.ErrClosed
+	}
+	if err := w.active.Sync(); err != nil {
+		return err
+	}
+	return w.writeIndex()
+}
+
+func (w *WAL) Close() error {
+	if w.active == nil {
+		return nil
+	}
+	err := errors.Join(w.Sync(), w.active.Close())
+	w.active = nil
+	return err
+}
+
+func (w *WAL) writeIndex() error {
+	path := filepath.Join(w.dir, "wal.index")
+	temp := path + ".tmp"
+	b, err := json.Marshal(w.segments)
+	if err != nil {
+		return err
+	}
+	f, err := w.vfs.Open(temp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
+	if err != nil {
+		return storage.MapStorageError(err)
+	}
+	defer w.vfs.Remove(temp)
+	err = writeWAL(f, b, 0)
+	if err == nil {
+		err = storage.MapStorageError(f.Sync())
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = w.vfs.Rename(temp, path); err != nil {
+		return storage.MapStorageError(err)
+	}
+	return storage.MapStorageError(w.vfs.SyncDir(w.dir))
+}
+
+// DeleteThrough removes sealed segments covered by a durable checkpoint. The
+// active segment stays on disk to retain the LSN high-water mark.
+func (w *WAL) DeleteThrough(checkpoint core.LSN) error {
+	if w.active == nil {
+		return os.ErrClosed
+	}
+	var err error
+	for len(w.segments) > 1 && w.segments[0].LastLSN <= checkpoint {
+		if err = w.vfs.Remove(segmentPath(w.dir, w.segments[0].ID)); err != nil {
+			break
+		}
+		w.segments = w.segments[1:]
+	}
+	return errors.Join(storage.MapStorageError(err), w.writeIndex())
+}
+
+type Iterator struct {
+	vfs      storage.VFS
+	dir      string
+	segments []SegmentInfo
+	since    core.LSN
+	file     storage.File
+	offset   int64
+	next     core.LSN
+}
+
+// Iterator returns an inclusive view of frames from sinceLSN. Close it before
+// deleting segments it may still need.
+func (w *WAL) Iterator(sinceLSN core.LSN) *Iterator {
+	return &Iterator{vfs: w.vfs, dir: w.dir, segments: append([]SegmentInfo(nil), w.segments...), since: sinceLSN}
+}
+
+func (it *Iterator) Next() (*Record, error) {
+	for len(it.segments) > 0 {
+		seg := it.segments[0]
+		if seg.Size == segmentHeaderSize || it.since > seg.LastLSN || (it.file != nil && it.offset == seg.Size) {
+			if err := it.closeFile(); err != nil {
+				return nil, err
+			}
+			it.segments = it.segments[1:]
+			continue
+		}
+		if it.file == nil {
+			f, err := it.vfs.Open(segmentPath(it.dir, seg.ID), os.O_RDONLY, 0)
+			if err != nil {
+				return nil, storage.MapStorageError(err)
+			}
+			it.file, it.offset, it.next = f, segmentHeaderSize, seg.BaseLSN
+		}
+		r, n, err := readSegmentFrame(it.file, it.offset, seg.Size)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.LSN != it.next {
+			return nil, core.Newf(core.KindCorrupt, "invalid WAL iterator frame")
+		}
+		it.offset += n
+		it.next++
+		if r.LSN >= it.since {
+			return r, nil
+		}
+	}
+	return nil, io.EOF
+}
+
+func (it *Iterator) closeFile() error {
+	if it.file == nil {
+		return nil
+	}
+	err := it.file.Close()
+	it.file = nil
+	return err
+}
+
+func (it *Iterator) Close() error {
+	it.segments = nil
+	return it.closeFile()
+}

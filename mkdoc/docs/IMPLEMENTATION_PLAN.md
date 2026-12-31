@@ -633,7 +633,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     concurrent c=64 far fewer fsyncs than commits); ordering/LSN monotonic under
     race test; Ephemeral no fsync; Close drains; queue-full error.
 
-- [ ] **M1-14 · WAL recovery** · `wal`
+- [x] **M1-14 · WAL recovery** · `wal` — tests: recovery property/truncation/corruption (self)
   - **Depends on:** M1-12, M1-13
   - **Owns:** `internal/wal/recovery.go`, `recovery_test.go`
   - **Do:** Implement `Recover(dir, sinceLSN, apply)` per §0 frozen contract:
@@ -869,7 +869,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     parser error cases; fuzz parser; differential vs a simple reference
     evaluator over random docs.
 
-- [ ] **M2-05 · Update operators** · `doc-update`
+- [x] **M2-05 · Update operators** · `doc-update` — tests: self
   - **Depends on:** M2-03, M2-04
   - **Owns:** `internal/doc/updateops.go`, `updateops_test.go`
   - **Do:** Parse update document or pipeline (pipeline deferred to M4-06 hook;
@@ -935,7 +935,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     monotonic; duplicate namespace errors; concurrent read/DDL; atomic write
     fault test.
 
-- [ ] **M2-09 · PrimaryIndex (`_id` → DocID)** · `doc-primary`
+- [x] **M2-09 · PrimaryIndex (`_id` → DocID)** · `doc-primary` — tests: self
   - **Depends on:** M3-01, M3-02, M2-01
   - **Owns:** `internal/doc/primaryindex.go`, `primaryindex_test.go`
   - **Do:** Implement `BTreePrimaryIndex` persisted in
@@ -1055,7 +1055,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** forced collisions; grow/rehash; remove/reopen; unique conflict;
     differential vs map over random ops; race.
 
-- [ ] **M3-04 · Multikey, wildcard, functional key extraction** · `index-extra`
+- [x] **M3-04 · Multikey, wildcard, functional key extraction** · `index-extra` — tests: self
   - **Depends on:** M3-02, M2-03
   - **Owns:** `internal/index/multikey.go`, `wildcard.go` (new), `functional.go` (new), `extra_test.go`
   - **Do:** `MultiKeyIndex` backed by B+tree: `ExtractKeys(spec, doc)` handling
@@ -1778,7 +1778,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     epoch stale rejection/retry; balancer converges within threshold; crash
     mid-migration resumable.
 
-- [ ] **M9-03 · Zones / data residency** · `shard-zone`
+- [x] **M9-03 · Zones / data residency** · `shard-zone` — tests: self
   - **Depends on:** M9-01
   - **Owns:** `internal/shard/zone.go`, `zone_test.go`
   - **Do:** Zone configs `{name, shard tags, key ranges}`, overlap validation,
@@ -2233,7 +2233,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     in index bytes.
   - **Evidence:** HMAC-SHA256 SIV + AES-CTR deterministic equality tokens (version/alg/keyVersion header, constant-time verify, rotation helpers), bucketed keyed monotone OPE with rotation, randomized AES-256-GCM field values, FieldEncryptionSchema JSON/validation hook + encryption.__keyVault persisted CRUD/ValidateSchema; tests TestDeterministicEncryptionPropertiesAndRoundTrip, TestDeterministicTokenRotation, TestOrderPreservingRangeQueriesAndRotation, TestDeterministicEqualityIndexMatchesPlaintext, TestFieldEncryptionSchemaAndKeyVault, TestSearchableEncryptionConcurrentRace.
 
-- [ ] **M12-04 · RBAC/ABAC/policy core** · `security-authz`
+- [x] **M12-04 · RBAC/ABAC/policy core** · `security-authz` — tests: self
   - **Depends on:** M1-02, M2-04
   - **Owns:** `internal/security/authz.go`, `authz_test.go`
   - **Do:** Roles (name, privileges resource/actions, inherited roles,
@@ -2688,7 +2688,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     unsupported archive features return clear error; BSON/JSON round-trip
     byte/type fidelity.
 
-- [ ] **M3-09 · MVCC index visibility, version GC, unique reservations** · `index-mvcc`
+- [x] **M3-09 · MVCC index visibility, version GC, unique reservations** · `index-mvcc` — tests: self
   - **Depends on:** M3-02, M1-16
   - **Owns:** `internal/index/visibility.go`, `unique.go`, `visibility_test.go`
   - **Do:** Pin index entry model (normative): every entry carries

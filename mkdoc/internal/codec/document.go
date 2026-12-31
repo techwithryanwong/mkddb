@@ -2,18 +2,6 @@ package codec
 
 import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 
-// Document helpers built on core.Document (an ordered []core.Field).
-//
-// Design notes:
-//   - Order matters for BSON round-trip.
-//   - Small documents (<= 8 fields) use linear scans (faster, no alloc); larger
-//     ones may build a lazy field->index map.
-//   - Cache the encoded BSON size so hot-tier size-class selection does not
-//     re-encode. Invalidate on mutation.
-// TODO(M2): implement field get/set/remove helpers, encoded size cache, deep
-// clone (copy-on-write via shared immutable buffers for MVCC pre-images),
-// and canonical field ordering option for deterministic hashing.
-
 // Get returns a top-level field value.
 func Get(doc core.Document, key string) (core.Value, bool) {
 	for _, f := range doc {
@@ -39,15 +27,31 @@ func Set(doc *core.Document, key string, value core.Value) {
 func Remove(doc *core.Document, key string) bool {
 	for i := range *doc {
 		if (*doc)[i].Key == key {
-			*doc = append((*doc)[:i], (*doc)[i+1:]...)
+			copy((*doc)[i:], (*doc)[i+1:])
+			(*doc)[len(*doc)-1] = core.Field{}
+			*doc = (*doc)[:len(*doc)-1]
 			return true
 		}
 	}
 	return false
 }
 
-// EncodedSize returns the cached BSON size. TODO(M2): cache in a Document
-// wrapper struct; this is a placeholder O(n) estimate.
+// EncodedSize returns the exact BSON byte count, or zero for invalid documents.
 func EncodedSize(doc core.Document) int {
-	panic("TODO(M2): cached BSON size")
+	encoder := bsonEncoder{max: core.MaxDocumentBytes, countOnly: true}
+	if encoder.document(doc, 0) != nil {
+		return 0
+	}
+	return encoder.len()
+}
+
+func DeepClone(doc core.Document) core.Document { return doc.Clone() }
+
+// CanonicalHash matches BSON comparison equality, including equal numeric types.
+func CanonicalHash(doc core.Document) uint64 {
+	return core.HashValue(core.Value{Kind: core.KindDocument, Doc: doc})
+}
+
+func Equal(a, b core.Document) bool {
+	return core.EqualBSON(core.Value{Kind: core.KindDocument, Doc: a}, core.Value{Kind: core.KindDocument, Doc: b})
 }

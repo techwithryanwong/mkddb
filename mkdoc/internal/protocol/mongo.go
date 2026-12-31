@@ -53,9 +53,6 @@ const (
 	MaxWireVersion int32 = 25
 )
 
-// PeekOpcode decodes the opcode from a raw 16-byte header (opcode at offset 12).
-func PeekOpcode(header [16]byte) (OpCode, error) { panic("TODO(M5): decode wire opcode") }
-
 // ServeConnection handles one Mongo-wire connection: read messages, dispatch
 // commands, write replies.
 func ServeConnection(stream Stream) error { panic("TODO(M5): Mongo wire connection loop") }

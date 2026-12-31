@@ -1,35 +1,86 @@
 package storage
 
-// Allocation strategy: arenas for per-request/per-operator work, pooled buffers
-// for hot paths, and size-class free lists. Goal: zero malloc/free on hot paths
-// (verified by allocation-count tests).
-//
-// TODO(M1): implement Arena (bump allocator) and BytePool (power-of-two buckets,
-// sharded per worker). Add a counting allocator test helper (testing.AllocsPerRun
-// plus custom hooks) for hot-path assertions.
+import (
+	"math"
+	"math/bits"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+)
 
-// Arena is a bump allocator reset between batches.
+// Arena allocates from retained slabs. Reset invalidates all returned slices.
+// An Arena belongs to a single caller.
 type Arena struct {
-	buf []byte
+	slabs      [][]byte
+	slab, used int
 }
 
-// NewArena creates an arena with the given initial capacity.
-func NewArena(capacity int) *Arena { return &Arena{buf: make([]byte, 0, capacity)} }
+func NewArena(capacity int) *Arena {
+	return &Arena{slabs: [][]byte{make([]byte, capacity)}}
+}
 
-// Alloc returns an aligned slice of size bytes. TODO(M1): implement bump allocation;
-// this stub delegates to the Go allocator so the signature exists.
+// Alloc returns zeroed bytes aligned to the requested power of two.
 func (a *Arena) Alloc(size, align int) []byte {
-	return make([]byte, size)
+	if size < 0 || align <= 0 || align&(align-1) != 0 || size > math.MaxInt-align+1 {
+		panic("invalid arena size or alignment")
+	}
+	if size == 0 {
+		return nil
+	}
+	need := size + (align - 1)
+	for {
+		if a.slab == len(a.slabs) {
+			capacity := need
+			if a.slab > 0 {
+				previous := len(a.slabs[a.slab-1])
+				if previous <= math.MaxInt/2 {
+					capacity = max(capacity, 2*previous)
+				}
+			}
+			a.slabs = append(a.slabs, make([]byte, capacity))
+		}
+		slab := a.slabs[a.slab]
+		if a.used < len(slab) {
+			addr := uintptr(unsafe.Pointer(&slab[a.used]))
+			pad := int(-addr & uintptr(align-1))
+			if pad <= len(slab)-a.used && size <= len(slab)-a.used-pad {
+				start := a.used + pad
+				a.used = start + size
+				out := slab[start:a.used:a.used]
+				clear(out)
+				return out
+			}
+		}
+		a.slab++
+		a.used = 0
+	}
 }
 
-// Reset clears the arena for reuse.
-func (a *Arena) Reset() { a.buf = a.buf[:0] }
+func (a *Arena) Reset() { a.slab, a.used = 0, 0 }
 
-// BytePool is a power-of-two buffer pool (sharded per worker to avoid contention).
-type BytePool struct{}
+// BytePool uses power-of-two buckets through 1 MiB. sync.Pool shards each
+// bucket per P. Its zero value is ready to use and must not be copied after use.
+type BytePool struct {
+	buckets [21]sync.Pool
+	hits    atomic.Uint64
+}
 
-// Acquire gets a buffer with at least size capacity. TODO(M1): pool implementation.
-func (p *BytePool) Acquire(size int) []byte { return make([]byte, 0, size) }
+func (p *BytePool) Acquire(size int) []byte {
+	if size <= 0 || size > 1<<20 {
+		return make([]byte, 0, size)
+	}
+	bucket := bits.Len(uint(size - 1))
+	if entry := p.buckets[bucket].Get(); entry != nil {
+		p.hits.Add(1)
+		return entry.([]byte)
+	}
+	return make([]byte, 0, 1<<bucket)
+}
 
-// Release returns a buffer to the pool. TODO(M1): pool implementation.
-func (p *BytePool) Release(buf []byte) {}
+func (p *BytePool) Release(buf []byte) {
+	n := cap(buf)
+	if n > 0 && n <= 1<<20 && n&(n-1) == 0 {
+		clear(buf[:n])
+		p.buckets[bits.Len(uint(n))-1].Put(buf[:0])
+	}
+}
