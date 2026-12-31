@@ -1,0 +1,59 @@
+{
+  "generated_at": "2026-12-31T08:03:25Z",
+  "environment": {
+    "cpus": "16",
+    "go_version": "go1.26.3",
+    "goarch": "amd64",
+    "gogc": "",
+    "gomaxprocs": "16",
+    "gomemlimit": "",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "note": "Host measurement; reference target is 1 vCPU / 1 GiB Linux NVMe container.",
+    "reference_container": ""
+  },
+  "results": [
+    {
+      "name": "cursor_bson_stream",
+      "n": 5000,
+      "metrics": {
+        "docs_per_sec": 122033.52070441458,
+        "matched": 14965,
+        "mb_per_sec": 73.66759442405682
+      },
+      "passed": true,
+      "notes": "BSON decode + filter match streaming batches"
+    },
+    {
+      "name": "filter_project_topk",
+      "n": 5000,
+      "metrics": {
+        "docs_per_sec": 340775.0702698641,
+        "matched_first": 2962,
+        "rounds": 5
+      },
+      "passed": true,
+      "notes": "filter Match + projection Apply + SortTopK(10)"
+    },
+    {
+      "name": "nested_update_inc_push",
+      "n": 20000,
+      "metrics": {
+        "ops_per_sec": 105146.08768730533,
+        "p50_us": 9.51057735
+      },
+      "passed": true,
+      "notes": "ParseUpdate once + Apply($inc nested + $push)"
+    },
+    {
+      "name": "ttl_sweep",
+      "n": 5000,
+      "metrics": {
+        "docs_per_sec": 2116916.807201717,
+        "expired": 5000
+      },
+      "passed": true,
+      "notes": "date range filter sweep for TTL reaper"
+    }
+  ]
+}

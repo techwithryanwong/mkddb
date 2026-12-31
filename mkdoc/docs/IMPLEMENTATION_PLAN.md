@@ -785,6 +785,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     resumes; race with readers.
 
 - [ ] **M1-23 · M1 acceptance: crash matrix, stress, RSS, retention** · `storage-acceptance`
+  - **Progress:** Added warm relocation fault injection, failed-WAL checks, snapshot lease and history GC checks, retention validation, and a hot-read RSS test. The full fsync and partial-page fault matrix remains open.
   - **Depends on:** M1-20, M1-21, M1-22, M1-25, M1-26
   - **Owns:** `internal/storage/crash_test.go`, `memory_test.go`, `internal/txn/acceptance_test.go`
   - **Do:** Implement crash matrix (fsync disabled/failing at each WAL/storage
@@ -978,7 +979,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     error mapping; OCC conflict retry with injected conflict; hooks called with
     right old/new docs; cursor streaming/close/cancel.
 
-- [ ] **M2-11 · Schema evolution & backfill** · `doc-schema`
+- [x] **M2-11 · Schema evolution & backfill** · `doc-schema`. Chained upcasts and resumable backfill tested.
   - **Depends on:** M2-08, M2-10
   - **Owns:** `internal/doc/schemaevolution.go`, `schemaevolution_test.go`
   - **Do:** Migration registry per collection (`FromVersion→ToVersion`
@@ -990,7 +991,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     doc; backfill migrates all docs idempotently/resumes after crash; rollback
     not required.
 
-- [ ] **M2-12 · Embedded API v1 (`mkdoc.Open`)** · `edge-embedded`
+- [x] **M2-12 · Embedded API v1 (`mkdoc.Open`)** · `edge-embedded`. Disk and in-memory CRUD, snapshot cursors, cancellation, and reopen tested.
   - **Depends on:** M2-10, M2-08
   - **Owns:** `internal/edge/embedded.go`, `embedded_test.go`
   - **Do:** `OpenEmbedded(path)` opens data dir (DiskEngine/catalog/handle),
@@ -1078,6 +1079,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     differential vs brute-force key extraction.
 
 - [ ] **M3-05 · Index manager & maintenance hooks** · `index-manager`
+  - **Progress:** Added manifest specs, checksummed index checkpoints, atomic uniqueness preflight, versioned lookup, and a WAL delta seam. Background delta merging and a production caller for the index WAL hook remain open.
   - **Depends on:** M3-02, M3-03, M3-04, M2-10, M3-09, M2-18
   - **Owns:** `internal/index/index.go`, `manager.go` (new), `spec.go`, `manager_test.go`, `spec_test.go`
   - **Do:** `Manager` per collection: index catalog from manifest, open/create
@@ -1119,7 +1121,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** expired docs deleted in batches; non-expired kept; hook/oplog
     called; invalid TTL specs rejected; interval/stop lifecycle.
 
-- [ ] **M3-08 · Index acceptance: differential & integrity tests** · `index-acceptance`
+- [x] **M3-08 · Index acceptance: differential & integrity tests** · `index-acceptance`
   - **Depends on:** M3-05, M3-06, M3-07, M3-09, M3-10
   - **Owns:** `internal/index/integrity_test.go`, `differential_test.go`
   - **Do:** Randomized docs/filters differential (indexed lookup results ==
@@ -1129,6 +1131,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     build time/write-overhead benchmark hooks.
   - **Accept:** randomized suite passes under `-race` with fixed seeds; crash
     tests.
+  - **Evidence:** `internal/index/differential_test.go` + `integrity_test.go`: seeded randomized docs/filters differential vs full-scan oracle over single/compound/multikey/partial/hash indexes with updates/deletes/relocations and rebuild; torn-page/bit-corrupt/missing-file/stale-manifest index rebuild; concurrent unique constraint stress; benchmark hooks. Tests TestIndexDifferentialRandomizedDocsFiltersUpdatesDeletesRelocations, TestIndexUniqueConstraintStressConcurrentWriters, TestIndexRebuildAfterTornPageAndManifestCrash, TestUniqueReservationConcurrentSafety pass `-race`.
 
 ---
 
@@ -1196,7 +1199,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     pushdown correctness (results unchanged); trace contains alternatives;
     covering/sort index selection; unit cost monotonicity.
 
-- [ ] **M4-05 · Executor core operators** · `query-exec`
+- [x] **M4-05 · Executor core operators** · `query-exec`. Core pull operators, bounded morsels, spill sorting, and policy-aware scans tested.
   - **Depends on:** M4-01, M2-10, M1-20, M3-09, M4-10
   - **Owns:** `internal/query/executor.go`, `operators.go` (new), `query.go`, `executor_test.go`
   - **Do:** Batch type (columnar fixed-width/bytes/null bitmap) + `Operator`
@@ -1255,7 +1258,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     on small dataset.
   - **Evidence:** Recursive-descent SQL parser + expression AST/renderer in `sql_parser.go` (tokenizer with line/column errors, SELECT/FROM/WHERE/GROUP BY/HAVING/ORDER BY/LIMIT/OFFSET/JOIN, DISTINCT/UNION/CTE/subquery/unnest, ->/->>/::/CAST, CASE/functions/aggregates/FILTER/OVER, DML examples; KindUnsupported features) and LogicalPlan lowering in `frontendsql.go` (legacy string fields + typed PredicateExpr/Projection/SortKeys/GroupExpr/AggregateSpecs/Join/Command validated by ValidatePlan); in-test evaluator differential results vs hand-computed reference; tests above; `./scripts/check.sh` green.
 
-- [ ] **M4-09 · Query differential acceptance** · `query-acceptance`
+- [x] **M4-09 · Query differential acceptance** · `query-acceptance`
   - **Depends on:** M4-02..M4-07
   - **Owns:** `internal/query/differential_test.go`
   - **Do:** 10k+ randomized docs + find/aggregate queries vs brute-force
@@ -1264,6 +1267,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     extension).
   - **Accept:** seeded randomized suite passes `-race`; explain shows expected
     access path on selectivity cases.
+  - **Evidence:** `internal/query/differential_test.go`: 10k seeded randomized docs with find (filter/projection/sort/skip/limit/regex/$expr) and aggregate pipelines differential vs brute-force evaluator; skewed selectivity fixture IndexScan vs Scan explain; over-budget sort spill and allowDiskUse:false KindOverloaded; bench hooks. Tests TestQueryDifferential10kRandomizedFindAndAggregate, TestQueryDifferentialIndexChoiceSelectivityAndExplain, TestQueryDifferentialMemoryBudgetSpillAndLimit pass `-race`.
 
 ---
 
@@ -1352,7 +1356,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     shape/tests.
   - **Evidence:** Complete MapError catalog (codes 2/6/9/13/14/22/26/48/50/59/89/91/112/117/118/121/211/244/251/259/11000 etc.), labels, ErrorReply builder/Document, SQLState stub; tests TestMapErrorCatalogTable, TestErrorReplyShapeAndLabels, TestSQLStateStub.
 
-- [ ] **M5-07 · Command dispatch (handlers over Engine seam)** · `protocol-dispatch`
+- [x] **M5-07 · Command dispatch (handlers over Engine seam)** · `protocol-dispatch`
   - **Depends on:** M5-02, M5-06, M2-10, M4-07
   - **Owns:** `internal/protocol/dispatch.go` (new), `handlers_crud.go` (new), `handlers_admin.go` (new), `dispatch_test.go`
   - **Do:** Freeze `Engine` seam (§0). Command table + handlers per
@@ -1371,6 +1375,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** table tests each command against fake `Engine` asserting
     parsed request + response BSON; unknown command 59; malformed arg errors;
     hello fields; getMore cursor routing.
+  - **Evidence:** `internal/protocol/dispatch.go`, `handlers_crud.go`, `handlers_admin.go`: frozen Engine seam command table/parsers for CRUD/admin/handshake/SASL/session/transaction commands, strict BSON arg validation, write/read concern + lsid/txnNumber envelope parsing, retryable-write dedup, hello capabilities/topology hook, getMore/killCursors routing, error 59 mapping. Tests TestDispatchHelloBuildInfoParametersAndPing, TestDispatchCRUDAndAdminForwardingTable, TestDispatchUnknownAndMalformedCommandErrors, TestDispatchGetMoreKillCursorsRouting, TestDispatchSessionsAndRetryableWrites, TestDispatchSaslStartContinueAndUnknownSequence pass `-race`.
 
 - [x] **M5-08 · Sessions & retryable writes** · `protocol-session` — check.sh green
   - **Depends on:** M5-02, M1-20
@@ -1400,7 +1405,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     handlers; race.
   - **Evidence:** Listener TCP/Unix, SO_REUSEPORT workers with build-tagged fallback, TLS hook, connection cap, idle timeout, pooled buffers, graceful Shutdown, UsedBytes/stream metrics, net.Pipe helpers; tests TestTransportTCPAcceptEchoAndUsedBytes, TestTransportUnixSocket, TestTransportConnectionCap, TestTransportGracefulShutdownWaitsHandlers, TestTransportSOReusePortTwoListeners, TestTransportTLSHook, TestTransportPipePairAndConcurrentRace.
 
-- [ ] **M5-10 · Mongo connection loop** · `protocol-wire`
+- [x] **M5-10 · Mongo connection loop** · `protocol-wire`
   - **Depends on:** M5-02, M5-04, M5-07, M5-09
   - **Owns:** `internal/protocol/mongo.go`, `mongo_test.go`
   - **Do:** `ServeConnection`: handshake phase (only hello/isMaster/buildInfo/
@@ -1414,6 +1419,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** in-memory stream e2e: hello, compact/legacy handshake, auth
     success/failure, CRUD via fake engine, compression on/off, malformed input
     no panic, concurrent connections race.
+  - **Evidence:** Mongo connection loop implemented in internal/protocol/mongo.go (handshake, legacy OP_QUERY handshake, SCRAM auth gating, compression negotiation/OP_COMPRESSED replies, buffered writes, per-connection sessions/cursors with graceful cursor cleanup, panic recovery, CRUD/transport dispatch via Engine/Dispatcher, transaction interception). Tests: TestMongoConnectionHandshakeLegacyAndCRUD, TestMongoConnectionSCRAMAuthAndGate, TestMongoConnectionCompressionNegotiation, TestMongoConnectionMalformedPanicAndConcurrency, TestMongoConnectionCloseKillsCursors; `go test ./internal/protocol`.
 
 - [x] **M5-11 · Minimal credential store & user commands data layer** · `security-auth`
   - **Depends on:** M1-02
@@ -1545,7 +1551,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** bitmap ops vs map oracle; bloom fp rate within bounds;
     zone map pruning; serialization round-trip.
 
-- [ ] **M6-06 · Search/geo predicates in filters** · `doc-filter`
+- [x] **M6-06 · Search/geo predicates in filters** · `doc-filter`
   - **Depends on:** M2-04, M6-04, M6-01
   - **Owns:** `internal/doc/filters.go`, `filters_search.go` (new), `filters_search_test.go`
   - **Do:** Extend filter parser/evaluator for `$text`, `$near`, `$nearSphere`,
@@ -1554,8 +1560,9 @@ Start after M8, or in parallel once M3 interfaces are stable.
     applicable (predicate metadata exposed to query planner).
   - **Accept:** parse/eval tests; error when `$text`/geo invalid; fallback
     geometry correctness vs brute force.
+  - **Evidence:** `internal/doc/filters_search.go` + filters.go/filters_parse.go: top-level $text (Unicode tokens/phrases/negation/case+diacritic flags, Error on invalid) and field-level $near/$nearSphere/$geoWithin/$geoIntersects with GeoJSON/legacy geometry validation and exact haversine/planar fallback, antimeridian handling, planner metadata Filter.Metadata/RequiresTextIndex/RequiresGeoIndex/GeoFields. Tests TestFilterTextParsingEvaluationAndMetadata, TestFilterTextValidationErrors, TestFilterGeoNearValidationAndEvaluation, TestFilterGeoWithinAndIntersectsGeometry, TestFilterGeoAntimeridianAndGeometryCollection pass `-race`.
 
-- [ ] **M6-07 · Search & hybrid execution in query engine** · `query-search`
+- [x] **M6-07 · Search & hybrid execution in query engine** · `query-search`
   - **Depends on:** M4-02, M6-01, M6-02, M6-03, M6-04, M3-05
   - **Owns:** `internal/query/vectorsearch.go`, `search.go` (new), `vectorsearch_test.go`
   - **Do:** Parse/lower executed forms of `$search`, `$vectorSearch`
@@ -1564,6 +1571,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     from stats selectivity, `$meta`/score projection, explain output.
   - **Accept:** end-to-end queries on fixture indexes; RRF fused ordering;
     filtered search exactness; explain contains index choice.
+  - **Evidence:** `internal/query/vectorsearch.go` + `search.go`: $vectorSearch/$search typed parsing via Plan specs, vector index selection/filtered exactness with numCandidates ef override, BM25 SearchIndex (text/phrase/prefix/fuzzy/wildcard/regex/equals/range/exists/compound/queryString), RRF k=60 weighted fusion + hybrid execution, stats-based pre/post filter choice, $meta score projection, explain nodes with index choice. Tests TestVectorSearchParseLowerAndValidation, TestExecuteVectorSearchFilteredAndPlanned, TestSearchStageParseAndTextIndex, TestSearchIndexSelectionAndRRFHybridMeta pass `-race`.
 
 - [ ] **M6-08 · Graph traversal / `$graphLookup`** · `query-graph`
   - **Depends on:** M4-06
@@ -1575,7 +1583,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** multi-hop fixtures, cycles, maxDepth/depthField, restriction
     filter; memory bound on large graph.
 
-- [ ] **M6-09 · Search/vector/geo benchmarks & acceptance** · `edge-bench`
+- [x] **M6-09 · Search/vector/geo benchmarks & acceptance** · `edge-bench`
   - **Depends on:** M6-01..M6-07
   - **Owns:** `bench/search/**`, `bench/doc/**`
   - **Do:** ANN recall@10 + QPS sweep (HNSW/IVF-PQ, int8/fp32), hybrid RRF,
@@ -1587,6 +1595,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
 ---
 
 ## M7 — Transactions, consistency, conditional writes · P0
+  - **Evidence:** Search/vector/geo acceptance + benchmark harness in bench/search and bench/doc (HNSW fp32/int8 recall/QPS sweep at ef32/64/128, IVF-PQ auto-skip until M6-03, BM25 inverted index ranking/phrase/QPS, geo precision/recall/antimeridian/QPS, hybrid RRF ordering, doc nested update/filter-project-sort/BSON streaming/TTL sweep). Results JSON baselines in bench/results/search-baseline.json and doc-baseline.json; baseline report in bench/RESULTS.md; scripts bench/search/run.sh, bench/search/reference-container.sh, bench/doc/run.sh. Tests: TestSearchAcceptanceSuite, TestSearchRRFFusionPinned, TestBM25RankingPhrasePrefixAndWeights, TestGeoPrecisionNearWithinAndAntimeridian, TestHybridExecutionMatchesManualRRF, TestDocWorkloadsAcceptance; `go test ./bench/search ./bench/doc`.
 
 - [ ] **M7-01 · Multi-doc transactions, concerns, causal tokens, SSI** · `txn-core`
   - **Depends on:** M1-21
@@ -1607,7 +1616,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     read/write concern behavior with fake replica hook; causal monotonicity
     tests; SSI write-skew test (read-set validation); savepoints/abort/retry.
 
-- [ ] **M7-02 · Two-phase commit (replicated decision)** · `txn-core`
+- [x] **M7-02 · Two-phase commit (replicated decision)** · `txn-core`. Replicated prepare and decision interfaces, retry, and leader recovery tested with a replicated-log fixture.
   - **Depends on:** M7-01
   - **Owns:** `internal/txn/twophase.go`, `twophase_test.go`
   - **Do:** Implement `Coordinator.Commit` per file comment using
@@ -1620,7 +1629,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     leader change → all participants converge; idempotent duplicate RPCs;
     in-memory replicated DecisionLog fake; empty/large participant sets.
 
-- [ ] **M7-03 · Protocol transaction commands & retry labels** · `protocol-dispatch`
+- [x] **M7-03 · Protocol transaction commands & retry labels** · `protocol-dispatch`
   - **Depends on:** M5-07, M7-01, M7-02
   - **Owns:** `internal/protocol/handlers_txn.go` (new), `txn_commands_test.go`
   - **Do:** Wire startTransaction/commitTransaction/abortTransaction with
@@ -1631,6 +1640,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     `NoSuchTransaction` 251 on unknown session/txn.
   - **Accept:** fake engine command tests; labels on conflict/crash hooks;
     session lifecycle; retry commit idempotent.
+  - **Evidence:** Transaction command lifecycle in internal/protocol/handlers_txn.go wired into mongo.go: lsid/txnNumber validation, startTransaction/autocommit:false continuation, commitTransaction/abortTransaction forwarding via Dispatcher, read/write concern parsing, idempotent cached commit/abort retries, NoSuchTransaction 251, timeout 244, TransientTransactionError/UnknownTransactionCommitResult labels, commit/abort crash hooks, disconnect abort. Tests: TestProtocolTransactionsLifecycleAndNoSuchTransaction, TestProtocolTransactionsErrorLabelsAndCrashRetry, TestProtocolTransactionsTimeoutMalformedAndRace; `go test ./internal/protocol`.
 
 - [ ] **M7-04 · Isolation checker (Elle/Jepsen-style) + acceptance** · `storage-acceptance`
   - **Depends on:** M7-01, M1-23
@@ -1684,7 +1694,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     rejection; race.
   - **Evidence:** Framed Raft transport (len/version/msg_type/payload), TCP/TLS, per-peer pooling, in-flight backpressure, reconnect backoff, cluster/node handshake, fault hooks, metrics, InMemoryNetwork; tests TestTransportFramingRoundTripAndValidation, TestTCPTransportSendReceivePoolAndMetrics, TestTCPTransportReconnectBackoffAndFaultInjection, TestTCPTransportTLSHook, TestInMemoryNetworkAndFaults, TestTransportFramingOverNetPipe, TestTCPTransportConcurrentSendsRace.
 
-- [ ] **M8-04 · Multi-Raft** · `repl-multiraft`
+- [x] **M8-04 · Multi-Raft** · `repl-multiraft`
   - **Depends on:** M8-02, M8-03, M8-11
   - **Owns:** `internal/repl/multiraft.go`, `multiraft_test.go`
   - **Do:** Group registry `shardID -> RaftNode + state machine`, metadata
@@ -1694,8 +1704,9 @@ Start after M8, or in parallel once M3 interfaces are stable.
     elections/route reassignment.
   - **Accept:** in-process 2-group cluster elects/proposes independently;
     routing; snapshot restore; follower read staleness bounds; race.
+  - **Evidence:** `internal/repl/multiraft.go`: per-shard Raft groups + metadata group (id 0), group registry, multipart group RPC envelope routing (unknown group NotFound), group create/remove through metadata config change log, ReadIndex/leader lease, bounded-staleness follower reads, throttled multi-chunk snapshot transfer. Tests TestMultiRaftTwoGroupsElectionsProposalsRoutingAndRemoval, TestMultiRaftSnapshotRestoreThrottleAndFollowerReadStaleness pass `-race`.
 
-- [ ] **M8-05 · Replica set coordination** · `repl-replicaset`
+- [x] **M8-05 · Replica set coordination** · `repl-replicaset`
   - **Depends on:** M8-04
   - **Owns:** `internal/repl/replicaset.go`, `replicaset_test.go`
   - **Do:** Config model (set name, members with priority/votes/arbiter/
@@ -1707,6 +1718,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** in-process 3-node cluster initiate/election/reconfig/stepdown/
     failover; read preference routing; majority write waits; hidden/delayed
     behavior; race.
+  - **Evidence:** Replica set coordination in internal/repl/replicaset.go: typed config/members, replSetInitiate/Reconfig/GetStatus/StepDown/SyncFrom, priority/applied-index elections with quorum, failover/stepdown/health, initial sync snapshot+oplog catch-up, read preference routing with maxStaleness/tags/hidden/delayed, majority write concern acknowledgements (PSA/quorum aware), hello topology fields, NotPrimary 10107/PrimarySteppedDown 11602 fencing, metrics. Tests: TestReplicaSetInitiateElectionWritesAndFencing, TestReplicaSetPrimaryFailureFailoverAndRecovery, TestReplicaSetReconfigHiddenDelayedAndInitialSync, TestReplicaSetHelloStatusValidationAndConcurrency; `go test ./internal/repl -run TestReplicaSet`.
 
 - [ ] **M8-06 · Oplog, resume tokens, change streams** · `repl-oplog`
   - **Depends on:** M1-02, M1-21
@@ -1775,7 +1787,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** hash vectors; extract validation; bounds extraction table;
     immutability error.
 
-- [ ] **M9-02 · Chunk metadata, split, migration, balancer** · `shard-chunks`
+- [x] **M9-02 · Chunk metadata, split, migration, balancer** · `shard-chunks`
   - **Depends on:** M9-01, M8-04
   - **Owns:** `internal/shard/chunks.go`, `chunks_test.go`
   - **Do:** Chunk `[min,max)` keyed by encoded shard key; metadata stored in
@@ -1788,6 +1800,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** split/merge/migrate correctness vs single-shard reference;
     epoch stale rejection/retry; balancer converges within threshold; crash
     mid-migration resumable.
+  - **Evidence:** Chunk metadata/split/migration/balancer in internal/shard/chunks.go: versioned ConfigStore (CAS) + MemoryConfigStore, shards/collections/chunk coverage validation, SplitChunk/Merge/MaybeSplit with size threshold+samples/midpoint, snapshot+change-capture+catch-up+epoch-checked cutover migrations with crash-resumable persisted phases/cleanup, StaleConfig/ChunkNotFound/epoch rejection, MemoryShardData reference store, Balance with throttling/zone constraints/draining/RemoveShard, metrics. Tests: TestChunkSplitMergeAndAutoSplit, TestChunkMigrationEpochStaleAndWrites, TestChunkMigrationCrashResumeAtEachPhase, TestChunkBalancerConvergesThrottleDrainingZones, TestChunkConcurrentConfigCASAndWritesRace; `go test ./internal/shard -run TestChunk`.
 
 - [x] **M9-03 · Zones / data residency** · `shard-zone` — tests: self
   - **Depends on:** M9-01
@@ -1834,7 +1847,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     router restart reloads metadata; config replication survives shard leader
     failover.
 
-- [ ] **M9-07 · Sync ordering helpers (sharded streams)** · `shard-syncorder`
+- [x] **M9-07 · Sync ordering helpers (sharded streams)** · `shard-syncorder`. Ordered merge, transaction grouping, watermarks, and tombstone gaps tested.
   - **Depends on:** M1-02, M8-06
   - **Owns:** `internal/shard/syncorder.go` (new), `syncorder_test.go`
   - **Do:** Pure functions + k-way merge for per-shard scope streams ordered
@@ -1870,7 +1883,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     blocks, corruption detected, compression ratio sanity, memory-cache budget.
   - **Evidence** Warm blocks persist a delta index, zone maps, and a bloom filter alongside a ZSTD payload. `TestWarmTierReadPruneAndCache` and `TestWarmZoneAdmissionCannotHideEarlierValues` cover point reads, batched scans, corruption, compression, and cache bounds.
 
-- [ ] **M10-02 · DiskEngine warm-tier integration & relocation** · `storage-engine`
+- [x] **M10-02 · DiskEngine warm-tier integration & relocation** · `storage-engine`. Warm relocation, history, compaction, and reopen tested through DocStore.
   - **Depends on:** M1-20, M10-01
   - **Owns:** `internal/storage/disk.go`, `docstore.go`, `warm_integration_test.go`
   - **Do:** Lift M1 oversize error: docs > HotMaxBytes (≤DocMaxBytes) move to
@@ -1919,6 +1932,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Evidence:** Chunked 128-value columnar codecs: delta-of-delta timestamps, Gorilla XOR floats (exact bits incl. NaN/-0), delta+zigzag int64, RLE uint/int, random access, deterministic malformed errors; tests TestTimestampsRoundTripAndRandomAccess, TestFloatsExactBitPatternsAndRandomAccess, TestInt64DeltaZigzagAndRLE, TestCompressionRatioTypicalMetricsFixture, TestCompressionMalformedInputErrors, FuzzDecodeColumns.
 
 - [ ] **M10-06 · TS buckets** · `timeseries-buckets`
+  - **Progress:** Added capped columnar buckets, sealing and compression, late writes, pruning, and document adapters. Adaptive span selection from measured density remains open.
   - **Depends on:** M10-05, M2-10
   - **Owns:** `internal/timeseries/buckets.go`, `buckets_test.go`
   - **Do:** Bucket schema {meta, min/max time, count, columnar data}, bucket
@@ -2064,7 +2078,7 @@ client loop → sim acceptance → WASM.
     hot reload; race.
   - **Evidence** The wazero runtime meters guest instructions and memory growth, bounds host calls, and supports pinned trigger versions. Two fixture modules cover determinism, host and query budgets, cancellation, hot reload, and trigger order.
 
-- [ ] **M11-06 · Scope engine** · `edge-scope`
+- [x] **M11-06 · Scope engine** · `edge-scope`. Persisted scopes, policy coverage, and scope exits tested.
   - **Depends on:** M2-04, M2-10
   - **Owns:** `internal/edge/scope.go`, `scope_test.go`
   - **Do:** Scope definition (collections + MQL filter + projection) persisted
@@ -2275,6 +2289,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Evidence** The user store migrates legacy SCRAM records and persists roles, custom data, credential verifiers, and authorization epochs. Tests cover SCRAM interoperability, Argon2id, API keys, session expiry, throttling, device revocation, and audit hooks.
 
 - [ ] **M12-06 · Doc-layer policy enforcement + bypass tests** · `doc-policy`
+  - **Progress:** Added policy checks and bypass tests across the implemented document CRUD, count, distinct, lookup, index, and change-event paths. Remaining command handlers need policy coverage when their upstream operations land.
   - **Depends on:** M2-10, M12-04
   - **Owns:** `internal/doc/policy.go` (new), `policy_test.go`
   - **Do:** Implement `PolicyHook` over security authz: compile policy filter
@@ -2381,7 +2396,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     without config; secure defaults e2e.
   - **Accept:** full matrix under `-race`.
 
-- [ ] **M12-15 · Optional REST / SQL wire / Redis shims (P3)** · `protocol-misc`
+- [x] **M12-15 · Optional REST / SQL wire / Redis shims (P3)** · `protocol-misc`
   - **Depends on:** M5-07, M4-08
   - **Owns:** `internal/protocol/rest.go`, `sql.go`, `redis.go`, tests
   - **Do:** Per REST_API.md (net/http handlers over Engine seam, relaxed/
@@ -2390,6 +2405,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     Redis RESP2/RESP3 shim (SET/GET/TTL/HASH/LIST/ZSET subset). Deferred unless
     demanded; implement in listed order.
   - **Accept:** doc examples per protocol tested with minimal client.
+  - **Evidence:** Optional wire shims in internal/protocol/{rest.go,sql.go,redis.go}: REST data API over Engine seam (CRUD/query/cursor pagination/aggregate/indexes/collections/stats/schema/SSE changes, relaxed/extended JSON, bearer auth, CORS, ETag/If-Match, Idempotency-Key, ETag/idempotency cache, status/error mapping); pgwire v3 subset (startup/SSLRequest refusal/trust/cleartext/SCRAM-SHA-256 auth, simple+extended Parse/Bind/Describe/Execute/Sync/Close, text rows, SQLSTATE mapping, SQL SELECT/aggregate/DML over Engine with params); RESP2/RESP3 shim (HELLO negotiation, AUTH/NOAUTH, SET/GET/TTL/expiry strings, hashes, lists, sorted sets, pipelining, inline commands). Tests: TestRESTDocumentsCRUDAndErrors, TestRESTQueryPaginationAggregateIndexesAndSchema, TestRESTAuthCORSChangesSSEAndStream, TestSQLWireSimpleQueryAggregateAndDML, TestSQLWireExtendedQueryAndParams, TestSQLWireAuthenticationSSLRequestAndSCRAM, TestRESP2StringsExpiryAndPipelining, TestRESP2StringsExpiryCorrect, TestRESPHashListZSetSubset, TestRESP3HelloAuthAndConcurrency; `go test ./internal/protocol`.
 
 - [ ] **M12-16 · Protocol integration: auth commands, RBAC, audit hooks** · `protocol-dispatch`
   - **Depends on:** M5-07, M12-05, M12-04, M12-07, M12-01
@@ -2444,7 +2460,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     state equals live snapshot byte/data-equivalent; index rebuild identical;
     crash mid-restore safe.
 
-- [ ] **M13-03 · Point-in-time recovery** · `backup-core`
+- [x] **M13-03 · Point-in-time recovery** · `backup-core`
   - **Depends on:** M13-02, M8-06
   - **Owns:** `internal/backup/pitr.go` (new), `pitr_test.go`
   - **Do:** Replay WAL (single node) / oplog (cluster) from backup checkpoint
@@ -2455,6 +2471,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     errors.
   - **Accept:** PITR to arbitrary times between writes equals reference;
     idempotent replay twice; purge survival; errors.
+  - **Evidence:** `internal/backup/pitr.go` (+ backup.go Create/Restore/Verify support): WAL and oplog archive PITR from checkpoint LSN to inclusive target cluster time, idempotent replay, before-backup/beyond-log validation errors, purge-log replay after restore/PITR with tombstone above target preventing resurrection, AES-256-GCM backup key integration, atomic staged restore. Tests TestBackupRestoreVerifyAndPITR, TestPITROplogArchive pass `-race`.
 
 - [ ] **M13-04 · Cluster-wide backup/restore** · `backup-core`
   - **Depends on:** M13-03, M9-06
@@ -2664,7 +2681,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     classification tests; existing valid names accepted.
   - **Evidence:** Reserved DB/collection registry (admin/local/config/encryption + system collections), classification/policy metadata, namespace name validation per MongoDB rules; tests TestValidateDatabaseName, TestValidateCollectionName, TestReservedNamespaceClassification.
 
-- [ ] **M2-17 · DDL crash recovery & orphan data GC** · `doc-catalog`
+- [x] **M2-17 · DDL crash recovery & orphan data GC** · `doc-catalog`. WAL reconciliation, staged renames, and orphan cleanup tested.
   - **Depends on:** M1-25, M1-20, M1-28
   - **Owns:** `internal/doc/ddlrecover.go`, `ddlrecover_test.go`, `internal/doc/catalog.go` (recovery hook only — serialized after M2-08 in this lane)
   - **Do:** Make DDL WAL records source of truth; startup reconciliation between
@@ -2807,7 +2824,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     restart with snapshot+tail applies once; index rebuild matches leader;
     corrupt/partial snapshot rejected; large snapshot chunking bounded memory.
 
-- [ ] **M9-09 · Cross-shard unique indexes & upsert semantics** · `shard-router`
+- [x] **M9-09 · Cross-shard unique indexes & upsert semantics** · `shard-router`. Shard-key prefix validation and deterministic upsert targeting tested.
   - **Depends on:** M9-01, M7-01, M3-09
   - **Owns:** `internal/shard/unique.go` (new), `unique_test.go`
   - **Do:** Pin and implement helper semantics for M9-05: unique secondary
