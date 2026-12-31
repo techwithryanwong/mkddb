@@ -1,4 +1,4 @@
-# mkadmin — Desktop & Web Management UI for mkddb
+# mkadmin - Desktop & Web Management UI for mkddb
 
 `mkadmin` is a phpMyAdmin-style management app for `mkddb` (and any MySQL-protocol
 server), written in Go. One binary provides:
@@ -316,7 +316,7 @@ All endpoints are under `/api/v1`. Public: `GET /health`, `GET /me`, `POST /logi
 
 ## Architecture
 
-- `internal/mkadmin`: shared core — `Engine` interface, `LocalEngine` (`*mkddb.DB`, incl.
+- `internal/mkadmin`: shared core - `Engine` interface, `LocalEngine` (`*mkddb.DB`, incl.
   `TruncateRow`), `WireEngine` (`database/sql` + `go-sql-driver/mysql`), SQL utilities
   (identifier quoting, statement splitting, fixed-width coercion), metadata/structure/users
   services (incl. per-table slot stats/BACKFILL_ROW info and `GlobalSettings`), PBKDF2 auth,

@@ -1,6 +1,6 @@
 # mkddb Redis-Compatible Key-Value Engine
 
-**Status:** implemented and measured against Redis 7 on 1 CPU / 1 GiB.  
+**Status:** implemented, drop-in compatible with standard `redis-cli` and Redis clients, and measured against Redis 7 on 1 CPU / 1 GiB.  
 **Raw benchmark data:** [`bench/kv_benchmark_1cpu_1gb.json`](bench/kv_benchmark_1cpu_1gb.json)  ·  **Wire server:** [`internal/mkddb/rediswire`](internal/mkddb/rediswire)  ·  **Store:** [`internal/mkddb/kv`](internal/mkddb/kv)
 
 ## 1. Engine switching
@@ -73,7 +73,7 @@ The fixed-width-only storage rule is preserved:
 - **Pub/Sub:** `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` with exact-channel and glob-pattern delivery (`message`/`pmessage` push arrays), per-connection subscription sets, lock-protected subscriber writes, and disconnect cleanup.
 - **Strings/keys:** `GET`, `SET` (`NX`, `XX`, `GET`, `EX`, `PX`, `EXAT`, `PXAT`, `KEEPTTL`), `GETDEL`, `GETSET`, `GETEX`, `SETNX`, `SETEX`, `PSETEX`, `APPEND`, `SETRANGE`, `STRLEN`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `INCRBYFLOAT`, `MGET`, `MSET` (single-lock atomic), `MSETNX`, `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `RENAME`, `RENAMENX`, `COPY`, `KEYS` glob, `SCAN` (single-pass cursor 0), `RANDOMKEY`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT` (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `PERSIST`, `SORT`.
 - **Hashes:** `HSET`, `HMSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`, `HKEYS`, `HVALS`, `HINCRBY`, `HINCRBYFLOAT`, `HSTRLEN`.
-- **Lists:** `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`/`RPOP` (optional count), `LSET`, `LREM`, `LTRIM`, `LINSERT`, `RPOPLPUSH`, `LMOVE`, `LMPOP`, `LLEN`, `LRANGE` — backed by an O(1) ring deque at both ends; blocking `BLPOP`/`BRPOP`/`BLMOVE`/`BRPOPLPUSH`/`BLMPOP`.
+- **Lists:** `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`/`RPOP` (optional count), `LSET`, `LREM`, `LTRIM`, `LINSERT`, `RPOPLPUSH`, `LMOVE`, `LMPOP`, `LLEN`, `LRANGE` - backed by an O(1) ring deque at both ends; blocking `BLPOP`/`BRPOP`/`BLMOVE`/`BRPOPLPUSH`/`BLMPOP`.
 - **Sets:** `SADD`, `SREM`, `SMEMBERS`, `SCARD`, `SISMEMBER`, `SMOVE`, `SPOP` (optional count), `SUNIONSTORE`/`SINTERSTORE`/`SDIFFSTORE`/`SINTERCARD`.
 - **Bitmaps:** `SETBIT`, `GETBIT`, `BITCOUNT`, `BITOP`, `BITPOS`, `BITFIELD`.
 - **HyperLogLog / Geo:** `PFADD`, `PFCOUNT`, `PFMERGE`; `GEOADD`, `GEOPOS`, `GEODIST`, `GEOHASH`, `GEOSEARCH`, `GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`.

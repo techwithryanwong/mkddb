@@ -1,6 +1,6 @@
-# mkadmin Guide — Desktop & Web UI
+# mkadmin Guide - Desktop & Web UI
 
-`mkadmin` is the management UI for `mkddb` (and any MySQL-protocol server). One binary ships both modes with the same embedded UI:
+`mkadmin` is the management UI for `mkddb` (and any MySQL-protocol server). One binary ships both modes with the same embedded UI. `mkddb` itself ships both an SQL/MySQL-wire engine and a Redis-compatible key-value engine (`--engine mysql|redis|both`); the same binary and data directory can serve both, and standard `redis-cli` connects directly to the KV listener:
 
 - **Desktop mode** (`mkadmin desktop`): opens the UI in an app/browser window against a local `--db` directory or a wire `--dsn`; uses a one-time launch token and adds a **Quit app** button.
 - **Web mode** (`mkadmin serve`): HTTP server with password login, sessions, CSRF protection, optional multi-user roles, TLS, audit logging and systemd-friendly operation.
@@ -228,7 +228,7 @@ Lists schemas (system/current flags), create/drop database. On mkddb (single dat
 
 ### Import
 - **CSV data**: pick target table, upload CSV with matching header, Preview (first 20 rows + header validation), Import (atomic).
-- **SQL dump / script**: upload `.sql`, Preview statement count + first statements, Import runs all statements in a transaction (rolls back on error unless the script manages its own BEGIN/COMMIT). Works in both local and wire modes — use it to restore a SQL dump exported here.
+- **SQL dump / script**: upload `.sql`, Preview statement count + first statements, Import runs all statements in a transaction (rolls back on error unless the script manages its own BEGIN/COMMIT). Works in both local and wire modes - use it to restore a SQL dump exported here.
 
 ### Export
 Single-table formats: **CSV, TSV, JSON, NDJSON, XML, HTML, Markdown, Excel (.xlsx)**, plus **SQL dump** (one table or all tables, schema + batched INSERTs). Optional **gzip (.gz)** for text formats (Content-Type `application/gzip`).
@@ -281,9 +281,9 @@ Notes:
 
 ## 8. Troubleshooting
 
-- **"table ... is locked by another process"** — a `mkddb serve` or other process owns the `--db` directory. Stop it, or connect mkadmin over wire (`--dsn`/`--host`).
-- **Port in use** — change `--listen 127.0.0.1:PORT`; desktop defaults to an ephemeral port.
-- **"admin password required"** — provide `--admin-password`, `--admin-password-file`, `--admin-password-hash`, `MKADMIN_PASSWORD`, `--users-file`, or loopback `--no-auth`.
-- **Login locked (429)** — wait for `--login-lockout` or adjust lockout flags.
-- **Restore target rejected** — restores must go to a new directory under `--data-dir` (never the active DB), and source must be under `--backup-dir`.
-- **Desktop URL token missing/expired** — restart desktop mode; launch tokens are printed once per start.
+- **"table ... is locked by another process"** - a `mkddb serve` or other process owns the `--db` directory. Stop it, or connect mkadmin over wire (`--dsn`/`--host`).
+- **Port in use** - change `--listen 127.0.0.1:PORT`; desktop defaults to an ephemeral port.
+- **"admin password required"** - provide `--admin-password`, `--admin-password-file`, `--admin-password-hash`, `MKADMIN_PASSWORD`, `--users-file`, or loopback `--no-auth`.
+- **Login locked (429)** - wait for `--login-lockout` or adjust lockout flags.
+- **Restore target rejected** - restores must go to a new directory under `--data-dir` (never the active DB), and source must be under `--backup-dir`.
+- **Desktop URL token missing/expired** - restart desktop mode; launch tokens are printed once per start.
