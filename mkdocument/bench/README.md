@@ -2,7 +2,9 @@
 
 Numeric targets, baseline MongoDB config, dataset sizes, durability/fsync
 assumptions, and methodology are in [`../docs/BENCHMARKS.md`](../docs/BENCHMARKS.md)
-(single source of truth). Planned layout:
+(single source of truth). Step-by-step run instructions (including the three
+application-shaped workloads and the MongoDB comparison flow) are in
+[`RUNBOOK.md`](RUNBOOK.md). Layout:
 
 ```
 bench/

@@ -2,7 +2,11 @@
 
 Three realistic workload specifications for later execution once the engine and
 workload runner exist (bench M1-24 harness extension; see
-`docs/IMPLEMENTATION_PLAN.md` and `docs/BENCHMARKS.md`):
+`docs/IMPLEMENTATION_PLAN.md` and `docs/BENCHMARKS.md`). See
+[`../RUNBOOK.md`](../RUNBOOK.md) for the run instructions and MongoDB
+comparison flow; note the execution/seeding adapter is not implemented yet, so
+`go test ./bench/workloads` currently validates the specs and runner contract
+only.
 
 - [`cms.json`](cms.json) — multi-tenant CMS: page render by slug, editorial
   edits/revisions, publish transactions, comments, assets, tag/text search,
