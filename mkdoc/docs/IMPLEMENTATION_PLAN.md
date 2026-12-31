@@ -500,7 +500,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     slots spanning 4 KiB pages.
   - **Evidence:** Checksum CRC32C Castagnoli, zstd Compress/Decompress (bounded), varints, 24-byte SlotHeader + hot header offsets + `.crc` page helpers; tests TestChecksumCRC32CKnownVectors, TestVarintRoundTripAndTruncation, FuzzReadVarint, TestSlotHeaderRoundTripAndValidation, TestPageCRCIndexTable, TestSealPagesAndVerifyPage, TestCompressDecompressBounded.
 
-- [ ] **M1-05 · PageCache + paged file I/O** · `storage-io`
+- [x] **M1-05 · PageCache + paged file I/O** · `storage-io`
   - **Depends on:** M1-04, M1-28
   - **Owns:** `internal/storage/pagecache.go`, `internal/storage/fileio.go` (new), `pagecache_test.go`, `fileio_test.go`
   - **Do:** Implement `PagedFile` (`Open`, `ReadAt`, `WriteAt`, `Sync`, `Close`,
@@ -513,6 +513,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** concurrency stress under `-race`; budget invariant asserted
     after random ops; pin prevents eviction; dirty pages flushed on `Flush`;
     file I/O round-trip and short-read/short-write handling.
+  - **Evidence:** Sharded PageCache (FileID key, pin/unpin, dirty Flush, strict global byte budget, singleflight GetOrLoad without locks) + PagedFile on VFS with short-read/write loops and atomic `.crc` sidecar; tests TestPageCacheGetOrLoadAndBudgetInvariant, TestPageCacheGetOrLoadSingleflightAndNoShardLockDuringLoad, TestPageCachePinPreventsEvictionAndMetrics, TestPageCacheDirtyFlushAndUpdate, TestPageCacheConcurrentStressRace, TestPagedFileRoundTripAndShortReadWrite, TestPagedFileOSVFSAndSidecarCRC.
 
 - [ ] **M1-06 · Arena / BytePool / allocation helpers** · `storage-io`
   - **Depends on:** M1-05
@@ -540,7 +541,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     corrupt payload byte detected as `KindCorrupt` via page CRC; tombstone
     status; `hot_test.go` existing tests still pass.
 
-- [ ] **M1-08 · Collection manifest** · `storage-manifest`
+- [x] **M1-08 · Collection manifest** · `storage-manifest`
   - **Depends on:** M1-04, M1-28
   - **Owns:** `internal/storage/manifest.go`, `manifest_test.go`
   - **Do:** Extend `Manifest` with all fields in the file comment (format
@@ -553,8 +554,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     used by crash tests.
   - **Accept:** round-trip all fields; absent returns nil,nil; fault injection
     at write/fsync/rename leaves previous manifest intact; N-1 parse succeeds.
+  - **Evidence:** Full Manifest fields + CRC JSON envelope, current v2 / N-1 v1 load, atomic temp+fsync+rename+dir fsync, fsyncFile/renameFile hooks; tests TestManifestRoundTripAllFieldsAndAbsent, TestManifestFaultInjectionLeavesPreviousIntact, TestManifestAcceptsPrevVersionAndRejectsInvalid.
 
-- [ ] **M1-09 · LocatorTable** · `storage-locator`
+- [x] **M1-09 · LocatorTable** · `storage-locator`
   - **Depends on:** M1-04
   - **Owns:** `internal/storage/locator.go`, `locator_test.go`
   - **Do:** Implement `OpenLocatorTable(path)` / `NewLocatorTable` with exact
@@ -568,8 +570,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     torn-tail truncation; record CRC corruption returns `KindCorrupt`; DocID
     allocator monotonic across reopen; `Locator` fields preserved (add `Tier`
     `ClassBytes` `Slot`; document that no DocID field is stored in struct).
+  - **Evidence:** 32-byte MKDLOCT1 header + exact 24-byte record format on VFS, 1-based monotonic NextDocID persisted across reopen, sparse/gap records, torn-tail truncation, CRC KindCorrupt, sharded bounded LRU cache; tests TestLocatorTableModelRandomOpsAndReopen, TestLocatorTableTornTailTruncationAndCorruption, TestLocatorTableSparseIDsAndTierFields.
 
-- [ ] **M1-10 · HistoryLog (`history.dat` MVCC pre-images)** · `storage-history`
+- [x] **M1-10 · HistoryLog (`history.dat` MVCC pre-images)** · `storage-history`
   - **Depends on:** M1-04, M1-28
   - **Owns:** `internal/storage/history.go`, `history_test.go`
   - **Do:** Implement record format from the file comment
@@ -583,6 +586,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     CompactBefore preserves all needed versions; torn tail CRC handling;
     concurrent reader during compaction (old segments kept until reader
     done or document single-writer contract).
+  - **Evidence:** Segmented history.NNNNNN.dat records (len/crc/version/docID/flags/payload), fsynced Append, rebuild index + ReadVersion newest<=atVersion, crash-safe CompactBefore keeping floor+versions>=keepFrom, RWMutex reader contract, torn-tail truncate + CRC KindCorrupt; tests TestHistoryLogModelRandomVersionsAndReopen, TestHistoryLogTornTailAndCRC, TestHistoryLogCompactBeforePreservesNeededVersions, TestHistoryLogSegmentationAndConcurrentWrite.
 
 ### WAL
 
@@ -804,7 +808,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ## M2 — Document layer + embedded API + CLI · P0
 
-- [ ] **M2-01 · BSON codec** · `codec-bson`
+- [x] **M2-01 · BSON codec** · `codec-bson`
   - **Depends on:** M1-01, M2-18
   - **Owns:** `internal/codec/bson.go`, `bson_test.go`, `bson_fuzz_test.go`
   - **Do:** Full BSON encode/decode for all element types (double, string,
@@ -818,6 +822,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** golden vectors + round-trip all types; malformed corpus;
     `FuzzDecodeBSON` seed corpus (no panic, alloc bounded); large-size rejection
     before alloc; field order preserved.
+  - **Evidence:** Hand-rolled BSON encode/decode for all BSON 1.1 types (incl. binary subtype 2, decimal128, min/max, regex) with 16MiB pre-allocation cap, depth cap, UTF-8/NUL/terminator/trailing-garbage validation, copied decode, canonicalize helper; tests TestBSONGoldenVectors, TestBSONRoundTripAllTypesAndFieldOrder, TestBSONMalformedCorpus, TestBSONSizeLimitBeforeAllocation, FuzzDecodeBSON.
 
 - [x] **M2-02 · Extended/relaxed JSON codec** · `codec-json`
   - **Depends on:** M1-01
@@ -1296,7 +1301,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** round-trip each algo; decompression bomb rejected; empty/edge
     inputs; fuzz.
 
-- [ ] **M5-04 · SCRAM-SHA-256 + x.509/PLAIN auth** · `protocol-auth`
+- [x] **M5-04 · SCRAM-SHA-256 + x.509/PLAIN auth** · `protocol-auth`
   - **Depends on:** M1-02, M5-11
   - **Owns:** `internal/protocol/auth.go`, `auth_test.go`
   - **Do:** `ScramServer` state machine per RFC 5802/7677 using
@@ -1309,6 +1314,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     — define interface in protocol to avoid cycle.
   - **Accept:** RFC 7677 test vector; full client/server round-trip; bad
     password/proof/nonce/iteration errors; no secrets in errors/logs; fuzz.
+  - **Evidence:** ScramServer state machine (stdlib PBKDF2/HMAC/SHA-256, SASLprep, username escaping, constant-time proof verify, -PLUS rejected), SCRAMLookup seam, PLAIN TLS/loopback gate, X.509 mapper hook, saslSupportedMechs helper; tests TestSCRAMRFC7677TestVectorAndRoundTrip, TestSCRAMBadPasswordProofNonceIterationErrors, TestSCRAMUsernameEscapingAndSASLprep, TestPlainAuthTLSOrLoopbackAndX509, TestMechanismParsingAndSASLSupportedMechs, FuzzScramPayloads.
 
 - [x] **M5-05 · Cursor registry** · `protocol-cursor`
   - **Depends on:** M1-02
@@ -1630,7 +1636,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
 
 ## M8 — Replication: Raft, multi-raft, replica set, change streams · P0
 
-- [ ] **M8-01 · Dedicated Raft log + persistent state** · `repl-raft`
+- [x] **M8-01 · Dedicated Raft log + persistent state** · `repl-raft`
   - **Depends on:** M1-02, M1-04
   - **Owns:** `internal/repl/raftlog.go` (new), `raftlog_test.go`
   - **Do:** Raft log separate from storage WAL: entries `(index, term,
@@ -1640,6 +1646,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     tests truncation/crash/reopen; fuzz.
   - **Accept:** append/truncate/reopen matches model; fsync ordering; suffix
     truncation only on conflict; snapshot compaction.
+  - **Evidence:** RaftLog with raftlog.NNNNNN.seg segments (CRC header+records, fsync-before-return, torn-tail recovery), Append/AppendEntries conflict-suffix/TruncateSuffix, atomic CRC raft.meta currentTerm/votedFor/base, Compact (meta-first crash-safe), State monotonic vote guard; tests TestRaftLogAppendTruncateReopenModel, TestRaftLogAppendEntriesConflictSuffixOnlyOnConflict, TestRaftLogSnapshotCompactionAndTruncation, TestRaftLogPersistentStateAndFsyncOrdering, TestRaftLogTornTailAndCorruption, TestRaftLogAppendValidation, TestRaftLogRepresentsRandomModel, FuzzOpenRaftLog.
 
 - [ ] **M8-02 · Raft core + deterministic simulation + linearizability checker** · `repl-raft`
   - **Depends on:** M8-01
@@ -2019,7 +2026,7 @@ client loop → sim acceptance → WASM.
     lost push retry applied once, conflict rebase, chain/group unit handling,
     tombstone gap resync, authz/server_restored resync, two clients converge.
 
-- [ ] **M11-DEP · Build deps for M11 (wazero)** · `build`
+- [x] **M11-DEP · Build deps for M11 (wazero)** · `build`
   - **Depends on:** —
   - **Owns:** `go.mod`, `go.sum`
   - **Do:** Add `github.com/tetratelabs/wazero` (pure Go, no cgo) at a pinned
@@ -2027,6 +2034,7 @@ client loop → sim acceptance → WASM.
     build of `internal/edge`.
   - **Accept:** module checksum in `go.sum`; `go build ./...` clean; version
     recorded in the task evidence line.
+  - **Evidence:** github.com/tetratelabs/wazero v1.12.0 pinned in go.mod with go.sum checksum; CGO_ENABLED=0 go build ./... and GOOS=js GOARCH=wasm go build ./internal/edge pass.
 
 - [ ] **M11-05 · WASM UDF runtime (wazero)** · `edge-wasm`
   - **Depends on:** M1-02, M11-DEP
@@ -2208,7 +2216,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** encrypted engine opens/reopens with key; wrong key fails;
     at-rest bytes don't contain plaintext; performance smoke.
 
-- [ ] **M12-03 · Field-level + searchable encryption** · `security-enc`
+- [x] **M12-03 · Field-level + searchable encryption** · `security-enc`
   - **Depends on:** M12-02
   - **Owns:** `internal/security/fieldencryption.go`, `searchable.go`, `searchable_test.go`
   - **Do:** CSFLE metadata in collection schema (key id, algorithm,
@@ -2223,6 +2231,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     set as plaintext; ciphertext deterministic only for equality tokens;
     different plaintexts don't collide; rotation rewrites tokens; no plaintext
     in index bytes.
+  - **Evidence:** HMAC-SHA256 SIV + AES-CTR deterministic equality tokens (version/alg/keyVersion header, constant-time verify, rotation helpers), bucketed keyed monotone OPE with rotation, randomized AES-256-GCM field values, FieldEncryptionSchema JSON/validation hook + encryption.__keyVault persisted CRUD/ValidateSchema; tests TestDeterministicEncryptionPropertiesAndRoundTrip, TestDeterministicTokenRotation, TestOrderPreservingRangeQueriesAndRotation, TestDeterministicEqualityIndexMatchesPlaintext, TestFieldEncryptionSchemaAndKeyVault, TestSearchableEncryptionConcurrentRace.
 
 - [ ] **M12-04 · RBAC/ABAC/policy core** · `security-authz`
   - **Depends on:** M1-02, M2-04
@@ -2526,7 +2535,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     deletion never drops records needed by a collection whose manifest
     checkpoint lags (mixed-lag test).
 
-- [ ] **M1-26 · Disk-space guard, reserved WAL headroom, ENOSPC handling** · `storage-space`
+- [x] **M1-26 · Disk-space guard, reserved WAL headroom, ENOSPC handling** · `storage-space`
   - **Depends on:** M1-02, M1-04
   - **Owns:** `internal/storage/space.go`, `space_test.go`
   - **Do:** Implement `SpaceGuard` with configurable reserved headroom
@@ -2540,6 +2549,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** fake bounded filesystem/fault injection: write fails with
     `KindStorageFull` before data corruption; background jobs pause and resume;
     reserved headroom keeps checkpoint/recovery possible; config validation test.
+  - **Evidence:** SpaceGuard free-space probe hook (df default, works cross-compiled), Reserve/Release/Stats/SetWALReserve, headroom+pause/resume hysteresis, ENOSPC/EDQUOT/short-write MapStorageError -> KindStorageFull, config validation; tests TestSpaceGuardReserveReleaseAndBackgroundPause, TestSpaceGuardConcurrencyAndFaultInjection, TestMapStorageErrorAndConfigValidation, TestSpaceGuardDefaultProbeRealFilesystem.
 
 - [x] **M1-27 · Decimal128 arithmetic & numeric promotion** · `core-decimal`
   - **Depends on:** M1-01
@@ -2608,7 +2618,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** module checksum present; build clean.
   - **Evidence:** golang.org/x/text v0.45.0 pinned in go.mod with go.sum checksum; CGO_ENABLED=0 go build ./... passes (all packages build clean).
 
-- [ ] **M2-15 · Collation engine & wiring** · `collation`
+- [x] **M2-15 · Collation engine & wiring** · `collation`
   - **Depends on:** M1-01, M2-DEP
   - **Owns:** `internal/collation/collation.go`, `collation_test.go`
   - **Do:** Implement documented collation subset (`locale`, `strength`,
@@ -2623,6 +2633,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** golden sort-key fixtures; equality/ordering matches MongoDB for
     documented subset; index range/equality tests with collation; unsupported
     options return clear validation errors.
+  - **Evidence:** x/text/collate-backed Collation Parse/Validate/SortKey/Compare/Hash/EncodeStringKey with locale allowlist and clear errors for unsupported caseFirst/maxVariable/locale, mutex-serialized cached collators for race safety; tests TestParseValidDefaultsAndOptions, TestParseAndValidateRejectsUnsupportedOptions, TestSortKeyGoldenFixtures, TestCollationOrderingMatchesDocumentedSubset, TestSortKeyStableAndHashGrouping, TestIndexEqualityAndRangeWithCollation, TestCollationConcurrentRace.
 
 - [x] **M2-16 · System/reserved namespaces registry & validation** · `core-namespaces`
   - **Depends on:** M1-02
@@ -2723,7 +2734,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     on startup; quota/disk-full errors typed; allowDiskUse false blocks spill;
     no plaintext spill when encryption enabled (hook test).
 
-- [ ] **M5-15 · First-admin bootstrap & auth enablement flow** · `security-auth`
+- [x] **M5-15 · First-admin bootstrap & auth enablement flow** · `security-auth`
   - **Depends on:** M5-11
   - **Owns:** `internal/security/auth.go`, `auth_test.go`
   - **Do:** Define canonical persistent user store from M5 onward (system
@@ -2736,6 +2747,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** first-admin creation paths; second user creation blocked except
     authenticated admin; non-loopback without admin fails; embedded auth path;
     restart persists.
+  - **Evidence:** Canonical admin.system.users UserCollection seam + users.json fallback, AuthzEpoch init/persist/increment, EvaluateBootstrap/AuthBootstrap localhost window + non-loopback TLS/admin enforcement + insecure override state, admin-gated CreateUser, BootstrapAdminOffline CLI first-admin; tests TestAuthBootstrapLoopbackFirstAdminAndPersistence, TestAuthBootstrapNonLoopbackAndSecureDefaults, TestAuthBootstrapAdminGatedUserCreation, TestAuthBootstrapOfflineCLIAndCollectionBackend, TestAuthBootstrapConcurrentFirstAdminRace.
 
 - [ ] **M5-16 · Server connection admission & pooling layer** · `server-runtime`
   - **Depends on:** M5-09, M5-12

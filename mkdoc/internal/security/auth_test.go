@@ -212,3 +212,333 @@ func TestUserStoreAuthServiceAndCorruption(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAuthBootstrapLoopbackFirstAdminAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	store, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := store.AuthzEpoch(); e != 1 {
+		t.Fatalf("initial authz epoch = %d want 1", e)
+	}
+	boot, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatalf("loopback bootstrap should be allowed: %v", err)
+	}
+	st := boot.State()
+	if !st.BootstrapWindow || st.AuthRequired || st.Users != 0 || st.HasAdmin {
+		t.Fatalf("unexpected initial state: %+v", st)
+	}
+	if !boot.WindowOpen() {
+		t.Fatal("window should be open")
+	}
+	u, err := boot.CreateFirstAdminUser("root", "s3cret-admin")
+	if err != nil {
+		t.Fatalf("create first admin: %v", err)
+	}
+	if u.Username != "root" || u.Source != "admin" || len(u.Roles) != 1 || u.Roles[0] != "root" {
+		t.Fatalf("first admin user = %+v", u)
+	}
+	st = boot.State()
+	if st.BootstrapWindow || !st.AuthRequired || !st.HasAdmin || st.Users != 1 || st.AuthzEpoch != 2 {
+		t.Fatalf("state after first admin: %+v", st)
+	}
+	// Second first-admin creation is blocked.
+	if err := boot.CreateFirstAdmin("another", "pw"); err == nil {
+		t.Fatal("second first-admin creation succeeded")
+	}
+	if err := boot.CreateFirstAdmin("root", "pw"); err == nil {
+		t.Fatal("duplicate first-admin succeeded")
+	}
+	// Restart: reopen sees admin, window closed, auth required, persisted password works.
+	store2, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot2, err := NewAuthBootstrap(store2, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2 := boot2.State()
+	if st2.BootstrapWindow || boot2.WindowOpen() || !st2.AuthRequired || !st2.HasAdmin || st2.Users != 1 {
+		t.Fatalf("state after restart: %+v", st2)
+	}
+	got, ok, err := store2.Lookup("root")
+	if err != nil || !ok || !CheckPassword(got, "s3cret-admin") {
+		t.Fatalf("persisted admin invalid: ok=%v err=%v", ok, err)
+	}
+	if err := boot2.CreateFirstAdmin("x", "y"); err == nil {
+		t.Fatal("window reopened on restart")
+	}
+
+	// Explicit auth-disabled loopback is allowed even with users.
+	bootOff, err := NewAuthBootstrap(store2, BootstrapPolicy{Loopback: true, AuthDisabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := bootOff.State(); st.AuthRequired {
+		t.Fatalf("auth disabled loopback should not require auth: %+v", st)
+	}
+}
+
+func TestAuthBootstrapNonLoopbackAndSecureDefaults(t *testing.T) {
+	store, _ := OpenUserStore(filepath.Join(t.TempDir(), "users.json"))
+	// Non-loopback without TLS refuses.
+	if _, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: false, TLSEnabled: false}); !core.IsKind(err, core.KindValidation) {
+		t.Fatalf("remote no TLS err=%v", err)
+	}
+	// Non-loopback with TLS but no admin refuses and never opens localhost window.
+	if _, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: false, TLSEnabled: true}); !core.IsKind(err, core.KindValidation) {
+		t.Fatalf("remote no admin err=%v", err)
+	}
+	// Non-admin user does not satisfy admin requirement.
+	if _, err := store.CreateUserWithPassword("bob", "admin", "pw", []string{"read"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: false, TLSEnabled: true}); !core.IsKind(err, core.KindValidation) {
+		t.Fatalf("remote with non-admin user accepted: %v", err)
+	}
+	// Create admin offline then remote TLS starts (fresh store for first admin).
+	var err2 error
+	store, err2 = OpenUserStore(filepath.Join(t.TempDir(), "users2.json"))
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	if _, err := BootstrapAdminOffline(store, "root", "admin-pw"); err != nil {
+		t.Fatal(err)
+	}
+	boot, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: false, TLSEnabled: true})
+	if err != nil {
+		t.Fatalf("remote with TLS+admin should start: %v", err)
+	}
+	st := boot.State()
+	if !st.AuthRequired || st.BootstrapWindow || st.InsecureOverride || !st.HasAdmin {
+		t.Fatalf("remote state wrong: %+v", st)
+	}
+	if boot.WindowOpen() {
+		t.Fatal("remote listener must never open localhost window")
+	}
+	if err := boot.CreateFirstAdmin("x", "y"); err == nil {
+		t.Fatal("remote first-admin creation succeeded")
+	}
+	// Explicit insecure override allows startup with warning state.
+	bootInsecure, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: false, TLSEnabled: false, InsecureAllowRemote: true})
+	if err != nil {
+		t.Fatalf("insecure override rejected: %v", err)
+	}
+	if st := bootInsecure.State(); !st.InsecureOverride {
+		t.Fatalf("insecure state missing override: %+v", st)
+	}
+	if bootInsecure.WindowOpen() {
+		t.Fatal("insecure remote opened localhost window")
+	}
+}
+
+func TestAuthBootstrapAdminGatedUserCreation(t *testing.T) {
+	store, _ := OpenUserStore(filepath.Join(t.TempDir(), "users.json"))
+	boot, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cannot create a user via admin path before any admin exists.
+	if err := boot.CreateUser(Principal{Name: "root", Roles: []string{"root"}}, User{Username: "bob"}, "pw"); err == nil {
+		t.Fatal("admin creation succeeded with no stored admin")
+	}
+	if _, err := boot.CreateFirstAdminUser("root", "admin-pw"); err != nil {
+		t.Fatal(err)
+	}
+	// Unauthenticated / non-admin principals blocked.
+	if err := boot.CreateUser(Principal{}, User{Username: "bob"}, "pw"); err == nil {
+		t.Fatal("empty principal allowed")
+	}
+	if err := boot.CreateUser(Principal{Name: "root", Roles: []string{"read"}}, User{Username: "bob"}, "pw"); err == nil {
+		t.Fatal("non-admin principal allowed")
+	}
+	if err := boot.CreateUser(Principal{Name: "ghost", Roles: []string{"root"}}, User{Username: "bob"}, "pw"); err == nil {
+		t.Fatal("unknown actor allowed")
+	}
+	// Authenticated admin (via AuthService) can create a second user.
+	svc := NewAuthService(store)
+	admin, err := svc.Authenticate(Credential{Username: "root", Source: "admin"}, []byte("admin-pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := boot.CreateUser(admin, User{Username: "bob", Roles: []string{"readWrite"}}, "bob-pw"); err != nil {
+		t.Fatalf("authenticated admin user creation failed: %v", err)
+	}
+	if _, ok, _ := store.Lookup("bob"); !ok {
+		t.Fatal("bob not created")
+	}
+	// Duplicate creation error propagates.
+	if err := boot.CreateUser(admin, User{Username: "bob"}, "pw"); !core.IsKind(err, core.KindDuplicateKey) {
+		t.Fatalf("duplicate bob err=%v", err)
+	}
+	// Second non-admin authenticated user cannot create users.
+	bobSvc := NewAuthService(store)
+	bob, err := bobSvc.Authenticate(Credential{Username: "bob"}, []byte("bob-pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := boot.CreateUser(bob, User{Username: "carol"}, "pw"); err == nil {
+		t.Fatal("non-admin authenticated user created a user")
+	}
+}
+
+func TestAuthBootstrapOfflineCLIAndCollectionBackend(t *testing.T) {
+	// Offline CLI path creates only the first admin.
+	store, _ := OpenUserStore(filepath.Join(t.TempDir(), "users.json"))
+	u, err := BootstrapAdminOffline(store, "admin", "pw1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Username != "admin" || len(u.Roles) != 1 || u.Roles[0] != "root" {
+		t.Fatalf("offline admin = %+v", u)
+	}
+	if _, err := BootstrapAdminOffline(store, "second", "pw2"); err == nil {
+		t.Fatal("offline second user creation succeeded")
+	}
+	if _, err := BootstrapFirstAdmin(store, "second", "pw2"); err == nil {
+		t.Fatal("BootstrapFirstAdmin alias allowed second user")
+	}
+
+	// Canonical admin.system.users collection backend (fake collection).
+	if SystemUsersNamespace != "admin.system.users" {
+		t.Fatalf("system users namespace = %q", SystemUsersNamespace)
+	}
+	coll := &fakeUserCollection{users: nil}
+	cstore, err := OpenUserStoreWithCollection(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cstore.Count() != 0 || cstore.AuthzEpoch() != 1 {
+		t.Fatalf("new collection store state: count=%d epoch=%d", cstore.Count(), cstore.AuthzEpoch())
+	}
+	cboot, err := NewAuthBootstrap(cstore, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cboot.CreateFirstAdminUser("root", "pw"); err != nil {
+		t.Fatalf("collection first admin: %v", err)
+	}
+	if len(coll.users) != 1 || coll.saveCalls == 0 {
+		t.Fatalf("collection backend not persisted: %+v saves=%d", coll.users, coll.saveCalls)
+	}
+	// Reopen from the same collection retains admin and closes the window.
+	cstore2, err := OpenUserStoreWithCollection(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cboot2, err := NewAuthBootstrap(cstore2, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cboot2.WindowOpen() || !cboot2.State().HasAdmin {
+		t.Fatalf("collection reopen state: %+v", cboot2.State())
+	}
+	if _, ok, _ := cstore2.Lookup("root"); !ok {
+		t.Fatal("root missing after collection reopen")
+	}
+	if _, err := BootstrapAdminOffline(cstore2, "second", "pw"); err == nil {
+		t.Fatal("offline second admin on collection succeeded")
+	}
+	// Web/embedded fallback path with directory argument.
+	dirStore, err := OpenUserStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("embedded dir store: %v", err)
+	}
+	if !strings.HasSuffix(dirStore.Path(), "users.json") {
+		t.Fatalf("embedded dir store path = %q", dirStore.Path())
+	}
+	if dirStore.AuthzEpoch() < 1 {
+		t.Fatalf("embedded epoch = %d", dirStore.AuthzEpoch())
+	}
+	// Epoch increments and persists through mutations.
+	s2, _ := OpenUserStore(filepath.Join(t.TempDir(), "u.json"))
+	e0 := s2.AuthzEpoch()
+	if err := s2.CreateUser(User{Username: "a", Roles: []string{"read"}}, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	e1 := s2.AuthzEpoch()
+	if e1 != e0+1 {
+		t.Fatalf("epoch after create = %d want %d", e1, e0+1)
+	}
+	if err := s2.UpdateUser(User{Username: "a", Roles: []string{"readWrite"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	e2 := s2.AuthzEpoch()
+	if e2 != e1+1 {
+		t.Fatalf("epoch after update = %d", e2)
+	}
+	if err := s2.DropUser("a"); err != nil {
+		t.Fatal(err)
+	}
+	e3 := s2.AuthzEpoch()
+	if e3 != e2+1 {
+		t.Fatalf("epoch after drop = %d", e3)
+	}
+	reopened, err := OpenUserStore(s2.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.AuthzEpoch() != e3 {
+		t.Fatalf("epoch after reopen = %d want %d", reopened.AuthzEpoch(), e3)
+	}
+}
+
+func TestAuthBootstrapConcurrentFirstAdminRace(t *testing.T) {
+	store, _ := OpenUserStore(filepath.Join(t.TempDir(), "users.json"))
+	boot, err := NewAuthBootstrap(store, BootstrapPolicy{Loopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var successes int32
+	var mu sync.Mutex
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			if _, err := boot.CreateFirstAdminUser("root", "pw"); err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+			}
+		}(g)
+	}
+	wg.Wait()
+	if successes != 1 {
+		t.Fatalf("concurrent first-admin creations succeeded %d times, want 1", successes)
+	}
+	if store.Count() != 1 || !store.HasAdmin() {
+		t.Fatalf("store state after race: count=%d hasAdmin=%v", store.Count(), store.HasAdmin())
+	}
+}
+
+type fakeUserCollection struct {
+	mu        sync.Mutex
+	users     []User
+	saveCalls int
+}
+
+func (f *fakeUserCollection) LoadUsers() ([]User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]User, len(f.users))
+	for i := range f.users {
+		out[i] = cloneUser(f.users[i])
+	}
+	return out, nil
+}
+
+func (f *fakeUserCollection) SaveUsers(users []User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveCalls++
+	f.users = make([]User, len(users))
+	for i := range users {
+		f.users[i] = cloneUser(users[i])
+	}
+	return nil
+}
