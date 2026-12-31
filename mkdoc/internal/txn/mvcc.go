@@ -17,18 +17,24 @@ type Snapshot struct {
 	HasTxn bool
 }
 
-// Version is one version of a slot.
+// Version is one version of a document.
+// Pre-images are persisted in storage's history log (history.dat, D14), not
+// inline in the hot slot; this struct is the in-memory view used by the txn/GC
+// layer. DocID is stable across physical relocation.
 type Version struct {
 	CommitTS CommitTS
 	TxnID    core.TxnID
-	Slot     uint64
+	DocID    core.DocID
 	// PreImage is the previous bytes for rollback / older-snapshot reads.
-	// Nil when compacted or absent.
+	// Nil when compacted, deleted, or spilled to history.dat.
 	PreImage []byte
 	Deleted  bool
 }
 
 // SnapshotRegistry tracks active reader snapshots and drives safe GC.
+// Snapshots have a bounded lease (default 5 minutes, configurable): an expired
+// snapshot is aborted with core.KindTimeout so GC/vacuum/compaction can never be
+// starved by a forgotten reader. A transaction that needs longer must renew.
 // TODO(M1): register snapshot -> unregister on release; track oldest active
 // ReadTS; SafeGCTs() returns the oldest active snapshot (or latest commit when none).
 type SnapshotRegistry struct {

@@ -14,14 +14,14 @@ type HashIndex struct {
 }
 
 func (h *HashIndex) Spec() *IndexSpec { return &h.spec }
-func (h *HashIndex) Insert(k IndexKey, d SlotRef) error {
+func (h *HashIndex) Insert(k IndexKey, d DocRef) error {
 	panic("TODO(M3): hash insert (unique check)")
 }
-func (h *HashIndex) Remove(k IndexKey, d SlotRef) error { panic("TODO(M3): hash remove") }
-func (h *HashIndex) LookupEq(k IndexKey) ([]SlotRef, error) {
+func (h *HashIndex) Remove(k IndexKey, d DocRef) error { panic("TODO(M3): hash remove") }
+func (h *HashIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	panic("TODO(M3): hash lookup")
 }
-func (h *HashIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (h *HashIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	return nil, core.Newf(core.KindUnsupported, "range scan on hash index")
 }
 func (h *HashIndex) Stats() IndexStats { return IndexStats{} }

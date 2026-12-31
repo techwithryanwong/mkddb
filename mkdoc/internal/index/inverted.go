@@ -22,7 +22,7 @@ type InvertedIndex struct {
 
 // TextHit is a scored text-search hit.
 type TextHit struct {
-	Doc   SlotRef
+	Doc   DocRef
 	Score float32
 }
 
@@ -31,13 +31,13 @@ func (i *InvertedIndex) Search(query string, limit int) ([]TextHit, error) {
 	panic("TODO(M6): BM25 text search")
 }
 
-func (i *InvertedIndex) Spec() *IndexSpec                   { return &i.spec }
-func (i *InvertedIndex) Insert(k IndexKey, d SlotRef) error { panic("TODO(M6): inverted insert") }
-func (i *InvertedIndex) Remove(k IndexKey, d SlotRef) error { panic("TODO(M6): inverted remove") }
-func (i *InvertedIndex) LookupEq(k IndexKey) ([]SlotRef, error) {
+func (i *InvertedIndex) Spec() *IndexSpec                  { return &i.spec }
+func (i *InvertedIndex) Insert(k IndexKey, d DocRef) error { panic("TODO(M6): inverted insert") }
+func (i *InvertedIndex) Remove(k IndexKey, d DocRef) error { panic("TODO(M6): inverted remove") }
+func (i *InvertedIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	panic("TODO(M6): inverted lookup (term lookup)")
 }
-func (i *InvertedIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (i *InvertedIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	return nil, core.Newf(core.KindUnsupported, "range scan on text index")
 }
 func (i *InvertedIndex) Stats() IndexStats { return IndexStats{} }

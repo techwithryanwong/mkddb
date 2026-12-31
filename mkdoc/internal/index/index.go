@@ -16,9 +16,12 @@
 // vector snapshots.
 package index
 
-// SlotRef is a physical document reference: slot + doc version.
-type SlotRef struct {
-	Slot    uint64
+// DocRef is a stable document reference: logical DocID + doc version.
+// DocID is independent of physical location (see internal/storage/locator.go);
+// index entries never store raw slots, so moving a document between hot size
+// classes, the warm block store, or the cold tier does not rewrite indexes.
+type DocRef struct {
+	DocID   uint64
 	Version uint64
 }
 
@@ -31,19 +34,20 @@ type IndexStats struct {
 }
 
 // Index is the common interface implemented by every index type.
-// Implementations are owned by the collection's index manager (one per index).
-// All operations are expected to take a snapshot/version context in the real
-// implementation (omitted from the skeleton).
+// Implementations are owned by the collection's index manager (one per index)
+// and keyed by stable DocID (never raw slot). All operations are expected to
+// take a snapshot/version context in the real implementation (omitted from the
+// skeleton).
 type Index interface {
 	Spec() *IndexSpec
 	// Insert inserts key -> doc. Unique violations return core.KindDuplicateKey.
-	Insert(key IndexKey, doc SlotRef) error
+	Insert(key IndexKey, doc DocRef) error
 	// Remove removes key -> doc.
-	Remove(key IndexKey, doc SlotRef) error
+	Remove(key IndexKey, doc DocRef) error
 	// LookupEq performs an exact equality lookup.
-	LookupEq(key IndexKey) ([]SlotRef, error)
+	LookupEq(key IndexKey) ([]DocRef, error)
 	// LookupRange performs a range lookup on ordered indexes; nil bound means
 	// unbounded on that side.
-	LookupRange(lo, hi *IndexKey) ([]SlotRef, error)
+	LookupRange(lo, hi *IndexKey) ([]DocRef, error)
 	Stats() IndexStats
 }

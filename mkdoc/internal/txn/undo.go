@@ -1,9 +1,9 @@
 package txn
 
-// UndoEntry reverts one write (slot -> pre-image).
+// UndoEntry reverts one write (document -> pre-image).
 type UndoEntry struct {
-	Slot     uint64
-	PreImage []byte // nil means the slot did not exist before (delete on rollback)
+	DocID    uint64
+	PreImage []byte // nil means the document did not exist before (delete on rollback)
 }
 
 // UndoLog records write pre-images for rollback and savepoints.

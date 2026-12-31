@@ -6,15 +6,22 @@ func TestSizeClassSelectionPicksSmallestFit(t *testing.T) {
 	if got, ok := SizeClassForLen(1); !ok || got.Width != 64 {
 		t.Fatalf("len 1 -> %+v ok=%v, want width 64", got, ok)
 	}
-	// 45 + 19 = 64 fits 64; 46 + 19 = 65 -> 256.
-	if got, ok := SizeClassForLen(45); !ok || got.Width != 64 {
-		t.Fatalf("len 45 -> %+v ok=%v, want width 64", got, ok)
+	// payload 40 + 24 header = 64 fits the 64-byte class; 41 + 24 = 65 -> 256.
+	if got, ok := SizeClassForLen(40); !ok || got.Width != 64 {
+		t.Fatalf("len 40 -> %+v ok=%v, want width 64", got, ok)
 	}
-	if got, ok := SizeClassForLen(46); !ok || got.Width != 256 {
-		t.Fatalf("len 46 -> %+v ok=%v, want width 256", got, ok)
+	if got, ok := SizeClassForLen(41); !ok || got.Width != 256 {
+		t.Fatalf("len 41 -> %+v ok=%v, want width 256", got, ok)
 	}
-	if _, ok := SizeClassForLen(16 * 1024); ok {
-		t.Fatal("len 16384 should not fit the hot tier")
+	// 16360 + 24 = 16384 fits the 16 KiB slot; 16361..16384 payload needs the 32 KiB slot.
+	if got, ok := SizeClassForLen(16360); !ok || got.Width != 16384 {
+		t.Fatalf("len 16360 -> %+v ok=%v, want width 16384", got, ok)
+	}
+	if got, ok := SizeClassForLen(16384); !ok || got.Width != 32768 {
+		t.Fatalf("len 16384 -> %+v ok=%v, want width 32768", got, ok)
+	}
+	if _, ok := SizeClassForLen(32768); ok {
+		t.Fatal("len 32768 exceeds the largest hot slot class")
 	}
 }
 

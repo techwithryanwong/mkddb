@@ -9,13 +9,13 @@ type BitmapIndex struct {
 	spec IndexSpec
 }
 
-func (b *BitmapIndex) Spec() *IndexSpec                   { return &b.spec }
-func (b *BitmapIndex) Insert(k IndexKey, d SlotRef) error { panic("TODO(M6): bitmap insert") }
-func (b *BitmapIndex) Remove(k IndexKey, d SlotRef) error { panic("TODO(M6): bitmap remove") }
-func (b *BitmapIndex) LookupEq(k IndexKey) ([]SlotRef, error) {
+func (b *BitmapIndex) Spec() *IndexSpec                  { return &b.spec }
+func (b *BitmapIndex) Insert(k IndexKey, d DocRef) error { panic("TODO(M6): bitmap insert") }
+func (b *BitmapIndex) Remove(k IndexKey, d DocRef) error { panic("TODO(M6): bitmap remove") }
+func (b *BitmapIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	panic("TODO(M6): bitmap lookup")
 }
-func (b *BitmapIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (b *BitmapIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	panic("TODO(M6): bitmap range")
 }
 func (b *BitmapIndex) Stats() IndexStats { return IndexStats{} }

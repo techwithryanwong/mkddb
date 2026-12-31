@@ -14,6 +14,16 @@ const (
 	ReadLinearizable
 )
 
+// ClusterTime is a logical cluster timestamp (hybrid logical clock). Replica-set
+// sessions carry a causal token: `$clusterTime` (latest seen time) and reads use
+// `afterClusterTime` / `atClusterTime` so a client can request read-your-writes
+// and causal consistency across replica sets. TODO(M7/M8): wire into sessions
+// and the protocol layer (`operationTime`, `$clusterTime`, `readConcern`).
+type ClusterTime struct {
+	Time uint64
+	Inc  uint32
+}
+
 // WriteConcern is the per-write acknowledgement requirement.
 type WriteConcern struct {
 	W          uint32

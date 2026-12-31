@@ -36,12 +36,16 @@ to operate (small RSS, small on-disk). That is the target.
 ### A.1 Storage engine
 
 1. **Hybrid storage layout (the core bet).**
-   - **Hot tier:** fixed-width inline slots for documents up to a configurable cap
-     (default 4 KiB). O(1) PK address, in-place update (zero-pad), no record moves.
-     This is the OLTP win.
-   - **Warm tier:** columnar compressed blocks (ZSTD, dictionary + RLE + delta) for
-     documents 4 KiB–1 MiB and for cold collections. This is the analytics win and
-     the size win.
+   - **Hot tier:** fixed-width inline slots for documents up to 16 KiB payload
+     (size classes 64/256/1024/4096/16384/32768 total slot width, 24-byte slot
+     header; `_id` → stable DocID → Locator table). Update in place (zero-pad)
+     when it fits; O(1) primary lookup via the primary index + locator. This is
+     the OLTP win.
+   - **Warm tier:** ZSTD-compressed **block store** of encoded documents with a
+     per-block offset index, zone maps, and bloom filter (docs > 16 KiB up to
+     `DocMaxBytes`, plus cold collections). True columnar layout is used only for
+     time-series buckets and collections that declare a typed schema; arbitrary
+     schemaless documents are not shredded into columns in v1 (D19).
    - **Cold tier:** object storage (S3/GCS) for archives, with local cache. Automatic
      tiering by access recency + size (heat score).
    - A document's tier is chosen at write time by size and updated by a background
@@ -84,7 +88,10 @@ to operate (small RSS, small on-disk). That is the target.
 
 Nobody combines all of these in one engine. Integrate them all:
 
-1. **Clustered primary index** by `_id` (documents stored in PK order in hot tier).
+1. **Primary index** on `_id` (B-tree, ordered; ObjectIDs cluster by time) →
+   stable `DocID` → `Locator` table. Secondary indexes and MVCC reference DocID,
+   so relocations (size-class growth, warm promotion, compaction) never rewrite
+   indexes (D14).
 2. **Secondary B+tree** on any field path (ascending/descending, compound).
 3. **Hash index** for exact equality (O(1)).
 4. **Multi-key index** for arrays (fan-out, with dedup).
@@ -101,10 +108,10 @@ Nobody combines all of these in one engine. Integrate them all:
 13. **Zone maps / min-max** per block for range pruning on every column.
 14. **Bloom filters** per block for high-cardinality equality.
 15. **Bitmap indexes** for low-cardinality fields (status, type, tenant).
-16. **LSM-friendly write-optimized index** option for write-heavy collections
-    (memtable + SSTable + compaction), chosen per collection. Let the user pick
-    B-tree (read-optimized) or LSM (write-optimized) storage per collection —
-    Mongo forces one.
+16. **LSM mode is deferred to post-v1** (D17): v1 ships only the hybrid
+    fixed-width hot tier + warm block store. Adding a second storage layout
+    doubles the test matrix; revisit after M1–M5 benchmarks show a write-heavy
+    workload that the fixed-width + group-commit design cannot serve.
 
 Online index builds, resumable, with progress and commit quorum in clusters.
 
@@ -201,10 +208,13 @@ with hybrid (vector + BM25) via reciprocal rank fusion, and pre-filtering using
 B-tree indexes (planner picks pre vs post filter). Result: one system for RAG
 instead of Mongo + Pinecone + Elasticsearch.
 
-### B.2 Fixed-width OLTP + columnar analytics in one engine (HTAP)
-TiDB/Cockroach do HTAP via separate TiFlash columnar store. **Integrate:** hot
-tier fixed-width + warm tier columnar in the same process, with the planner
-routing aggregate queries to columnar blocks automatically. No separate cluster.
+### B.2 Fixed-width OLTP + vectorized analytics in one engine (scoped HTAP)
+TiDB/Cockroach do HTAP via a separate TiFlash columnar store. **Integrate (v1
+scope):** hot fixed-width slots + compressed warm blocks + time-series columnar
+buckets + a vectorized executor with block pruning and late materialization, all
+in one process and one query engine — no separate cluster. Explicitly NOT claimed:
+automatic columnar shredding of arbitrary schemaless documents (that requires
+declared schema/paths; D19).
 
 ### B.3 Multi-model without model tax
 ArangoDB is multi-model but pays RocksDB overhead. **Integrate:** documents as
@@ -240,9 +250,10 @@ portable). Users write Go/TinyGo/TS, compile to WASM, load into DB (wazero runti
 
 ### B.8 Tiered storage with heat-based placement
 Snowflake separates compute/storage but not tiered within one node. **Integrate:**
-hot (RAM) → warm (local SSD, fixed-width) → cold (object storage, columnar) with
-automatic migration by heat score, and query-time prefetch. Single node can hold
-PBs cheaply.
+hot (RAM/SSD fixed-width slots) → warm (compressed block store on local SSD) →
+cold (object storage, immutable blocks with local cache) with automatic migration
+by heat score, bounded caches (`MemoryBudgetBytes`), and query-time prefetch.
+Single node can hold large datasets cheaply on modest hardware.
 
 ### B.9 Zero-copy network + io_uring
 Most DBs use epoll + buffered I/O. **Integrate:** io_uring for disk I/O,
@@ -280,8 +291,8 @@ detection (alert when a query's plan/latency regresses), cost attribution per
 query/tenant.
 
 ### B.16 Serverless/edge-native
-**Integrate:** scale-to-zero, cold start < 50ms, billing per query, edge
-replicas near users. Embeddable + sync makes this trivial.
+**Integrate:** scale-to-zero, cold start per `docs/BENCHMARKS.md`, billing per
+query, edge replicas near users. Embeddable + sync makes this trivial.
 
 ---
 
@@ -295,14 +306,14 @@ replicas near users. Embeddable + sync makes this trivial.
 ├──────────────────────────────────────────────────────────────┤
 │  Query frontend: MQL + SQL + GraphQL → unified relational IR  │
 │  Optimizer: cost-based, adaptive, hints, explain             │
-│  Execution: vectorized, streaming, parallel (thread-per-core) │
+│  Execution: vectorized, streaming, actor-per-shard goroutines │
 ├──────────────────────────────────────────────────────────────┤
 │  Document layer: CRUD, update operators, aggregation, txn     │
 ├──────────────────────────────────────────────────────────────┤
 │  Index layer: B-tree, hash, multi-key, FTS, vector(HNSW),     │
 │               geo, partial, TTL, wildcard, functional, bitmap │
 ├──────────────────────────────────────────────────────────────┤
-│  Storage engine: hot fixed-width slots / warm columnar blocks │
+│  Storage engine: hot fixed-width slots / warm block store      │
 │                 / cold object storage; MVCC; WAL (group commit)│
 ├──────────────────────────────────────────────────────────────┤
 │  Concurrency: OCC + row locks + shard-per-worker goroutines   │
@@ -324,10 +335,11 @@ no Rust and no cgo on hot paths (`CGO_ENABLED=0` core build). Go gives a single
 static binary, a strong stdlib (`net`, `crypto/*`, `encoding/*`, `testing`, `pprof`),
 goroutines/channels + netpoller for concurrency, and fast team iteration. Hot
 kernels get algorithmic wins first; Go assembly/build-tagged SIMD only if
-profiling proves it is worth it. The concrete Go skeleton (17 packages, zero
-external deps, compiles and tests clean) and the detailed milestone plan live in
-`mkdoc/` — see `mkdoc/docs/IMPLEMENTATION_PLAN.md`, `mkdoc/docs/DECISIONS.md`,
-`mkdoc/docs/ARCHITECTURE.md`, `mkdoc/docs/BENCHMARKS.md`.
+profiling proves it is worth it. The concrete Go skeleton (18 internal packages + 2 commands,
+zero external deps, compiles and tests clean) and the full plan live in `mkdoc/`:
+`docs/ARCHITECTURE.md` (normative), `docs/IMPLEMENTATION_PLAN.md` (M0–M13),
+`docs/BENCHMARKS.md` (single source of targets), `docs/COMPATIBILITY.md`,
+`docs/SECURITY.md`, `docs/DECISIONS.md`.
 
 ---
 
@@ -338,19 +350,25 @@ M0–M12, with per-task checkboxes, owning packages, acceptance criteria and ben
 gates). Summary:
 
 M0: Go module + package skeleton + docs (done on this branch).
-M1: Storage engine v1 — hot fixed-width tier, WAL group commit, MVCC, basic B-tree.
-M2: Document layer + embedded Go API + CLI.
-M3: Index suite v1 — B-tree/hash/multikey/partial/TTL/wildcard/functional/online builds.
-M4: Query engine v1 — IR, MQL frontend, optimizer + stats, vectorized executor, aggregation.
-M5: Mongo wire protocol + SCRAM auth + cursors + sessions, `mongosh` works.
+Critical path: M1 → M2 → M3 → M4 → M5 → M7 → M8 → M9 → M10 → M11 → M12 → M13.
+M6 (search) is not on the critical path; start it after M8 (or in parallel once
+M3 interfaces are stable) so transactions/HA land first.
+
+M1: Storage engine v1 — hot fixed-width slots, DocID/Locator, MVCC history log,
+    WAL group commit, pread+PageCache, memory budgets; basic B-tree.
+M2: Document layer (primary index `_id`→DocID) + embedded Go API + CLI + MongoDB import.
+M3: Index suite v1 — B-tree/hash/multikey/partial/TTL/wildcard/functional/online builds (DocRef-keyed).
+M4: Query engine v1 — IR, MQL frontend, optimizer + stats, vectorized executor, aggregation, memory budgets.
+M5: Mongo wire protocol + SCRAM auth (minimal user store) + cursors + sessions, `mongosh` works, secure defaults.
 M6: Full search suite — FTS/BM25, vector HNSW/IVF-PQ, hybrid RRF, geo, bitmap/bloom/zone maps.
-M7: Transactions & consistency — multi-doc ACID, 2PC, read/write concerns, conditional writes.
-M8: Replication — Raft/multi-raft, replica sets, oplog, change streams, cross-region.
+M7: Transactions & consistency — multi-doc ACID, 2PC with Raft-replicated decision, causal tokens, conditional writes.
+M8: Replication — dedicated Raft log + multi-raft, replica sets, oplog, change streams, cross-region.
 M9: Sharding — router, shard keys, chunks/migration/balancer, online resharding, zones.
-M10: Tiered storage (warm columnar, cold object), LSM option, time-series + continuous aggregates.
-M11: Edge/embedded, CRDT sync, offline queue, WASM UDFs (wazero).
-M12: Security (TLS, at-rest + field-level + searchable encryption, RBAC/ABAC, audit),
-      observability (metrics/OTel/slow log/pprof), admin API + UI, AI-native features.
+M10: Tiered storage (warm block store, cold object) + time-series + continuous aggregates. (No LSM in v1.)
+M11: Edge/embedded, CRDT sync (unique-conflict rule), offline queue, WASM UDFs (wazero).
+M12: Security (TLS, encryption, RBAC/ABAC, audit), observability (metrics/OTel/slow log/pprof),
+     admin API + UI, opt-in AI features.
+M13: Backup, PITR, restore verification, format versions/rolling upgrades, operations/runbooks.
 
 ---
 
@@ -358,10 +376,15 @@ M12: Security (TLS, at-rest + field-level + searchable encryption, RBAC/ABAC, au
 
 - YCSB A/B/C/D/E/F, plus: nested update, aggregation, vector search (ANN
   recall@10, QPS), hybrid search, time-series ingest+query.
-- Targets (1 vCPU / 1 GiB, vs MongoDB 7.x): 3-5x QPS on YCSB C (point reads),
-  2-3x on A (update-heavy), p99 < 2ms point get, RSS < 200MB at 1M docs,
-  on-disk < 50% of Mongo for same data, cold start < 50ms (embedded).
-- Gate: every phase includes benchmark regression check.
+- All numeric targets, baseline MongoDB config, dataset sizes, durability tiers,
+  fsync assumptions, and methodology live in ONE place:
+  [`mkdoc/docs/BENCHMARKS.md`](mkdoc/docs/BENCHMARKS.md). Do not duplicate numbers
+  in other docs (D23). Headline: on the 1 vCPU / 1 GiB Linux NVMe container,
+  ≥ 2.5× MongoDB QPS on YCSB C (stretch 3.5×), ≥ 2× on YCSB A/F, ≤ 200 MiB
+  process RSS at 1M×1KB, on-disk ≤ 50% of MongoDB, cold start ≤ 30 ms, with
+  targets split by single-connection latency (c=1) and throughput (c=16).
+- Gate: every phase includes benchmark regression check (benchstat significance,
+  5 runs, >5% throughput or >10% p99 regression fails).
 
 ---
 
@@ -385,14 +408,18 @@ M12: Security (TLS, at-rest + field-level + searchable encryption, RBAC/ABAC, au
 
 ## Appendix A — Where things live
 
-The Go skeleton is in `mkdoc/` (17 packages under `internal/`, binaries in `cmd/`):
+The Go skeleton is in `mkdoc/` (18 packages under `internal/`, 2 binaries in `cmd/`):
 
 - `internal/core`, `codec` — shared types, BSON/JSON, paths
-- `internal/storage`, `wal`, `txn`, `index` — engine primitives
-- `internal/doc`, `query` — document layer + query engine
-- `internal/protocol`, `server` — Mongo wire/SQL/REST + daemon
-- `internal/repl`, `shard`, `timeseries` — distributed + time-series
+- `internal/storage`, `wal`, `txn`, `index` — engine primitives (DocID/Locator,
+  history log, pread+PageCache, group commit, MVCC, 2PC with replicated decision)
+- `internal/doc`, `query` — document layer (primary index) + query engine
+- `internal/protocol`, `server` — Mongo wire/SQL/REST + daemon (actor-per-shard runtime)
+- `internal/repl`, `shard`, `timeseries`, `backup` — distributed, sharding, time-series, backup/PITR
 - `internal/edge`, `security`, `observe` — edge/sync/WASM, security, observability/AI
+
+Normative docs: `mkdoc/docs/ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md` (M0–M13),
+`BENCHMARKS.md`, `COMPATIBILITY.md`, `SECURITY.md`, `DECISIONS.md`.
 
 Each package has stub types/interfaces and `TODO(Mx):` comments for the work to be
 done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.
@@ -401,5 +428,9 @@ done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.
 
 1. Language: **Go only** — no Rust, no cgo on hot paths.
 2. Backend: build the storage engine greenfield (no reuse of mkddb code).
-3. Scope: single-node + replica set first, then sharding.
-4. Wire compat: Mongo wire protocol first (ecosystem compatibility), SQL/REST later.
+3. Scope: single-node + replica set first, then sharding; search (M6) off the critical path.
+4. Wire compat: Mongo wire protocol first (documented subset + driver matrix), SQL/REST later.
+5. Storage: fixed slots + warm block store only in v1 (LSM deferred); pread + bounded
+   PageCache (no mmap default); MVCC history log + stable DocID/Locator.
+6. Security: loopback default; non-loopback requires auth+TLS; AI features opt-in.
+7. Targets: `mkdoc/docs/BENCHMARKS.md` is the single source of truth.

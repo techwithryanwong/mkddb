@@ -21,13 +21,13 @@ func NewMultiKeyIndex(spec IndexSpec, path string) (*MultiKeyIndex, error) {
 	panic("TODO(M3): open multikey index")
 }
 
-func (m *MultiKeyIndex) Spec() *IndexSpec                   { return &m.spec }
-func (m *MultiKeyIndex) Insert(k IndexKey, d SlotRef) error { panic("TODO(M3): multikey insert") }
-func (m *MultiKeyIndex) Remove(k IndexKey, d SlotRef) error { panic("TODO(M3): multikey remove") }
-func (m *MultiKeyIndex) LookupEq(k IndexKey) ([]SlotRef, error) {
+func (m *MultiKeyIndex) Spec() *IndexSpec                  { return &m.spec }
+func (m *MultiKeyIndex) Insert(k IndexKey, d DocRef) error { panic("TODO(M3): multikey insert") }
+func (m *MultiKeyIndex) Remove(k IndexKey, d DocRef) error { panic("TODO(M3): multikey remove") }
+func (m *MultiKeyIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	panic("TODO(M3): multikey equality lookup")
 }
-func (m *MultiKeyIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (m *MultiKeyIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	panic("TODO(M3): multikey range lookup")
 }
 func (m *MultiKeyIndex) Stats() IndexStats { return IndexStats{} }

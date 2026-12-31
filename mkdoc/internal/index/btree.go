@@ -24,11 +24,11 @@ func OpenBTreeIndex(spec IndexSpec, path string) (*BTreeIndex, error) {
 	panic("TODO(M3): BTreeIndex.Open")
 }
 
-func (b *BTreeIndex) Spec() *IndexSpec                       { return &b.spec }
-func (b *BTreeIndex) Insert(k IndexKey, d SlotRef) error     { panic("TODO(M3): btree insert") }
-func (b *BTreeIndex) Remove(k IndexKey, d SlotRef) error     { panic("TODO(M3): btree remove") }
-func (b *BTreeIndex) LookupEq(k IndexKey) ([]SlotRef, error) { panic("TODO(M3): btree point lookup") }
-func (b *BTreeIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (b *BTreeIndex) Spec() *IndexSpec                      { return &b.spec }
+func (b *BTreeIndex) Insert(k IndexKey, d DocRef) error     { panic("TODO(M3): btree insert") }
+func (b *BTreeIndex) Remove(k IndexKey, d DocRef) error     { panic("TODO(M3): btree remove") }
+func (b *BTreeIndex) LookupEq(k IndexKey) ([]DocRef, error) { panic("TODO(M3): btree point lookup") }
+func (b *BTreeIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	panic("TODO(M3): btree range scan")
 }
 func (b *BTreeIndex) Stats() IndexStats { return IndexStats{} }

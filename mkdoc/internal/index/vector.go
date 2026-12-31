@@ -7,7 +7,7 @@ import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 //
 // TODO(M6) design details to decide by benchmark:
 //   - HNSW: in-memory graph (M, efConstruction, efSearch) persisted as
-//     mmap-friendly arrays; soft-delete tombstones + periodic rebuild; per-node
+//     pread-friendly flat arrays (read via the shared PageCache, no mmap); soft-delete tombstones + periodic rebuild; per-node
 //     int8 quantization (SQ8) option for memory reduction at small recall cost
 //   - IVF-PQ: k-means coarse centroids (NList), PQ subquantizers, train on a
 //     sample, NProbe search; suitable for > 5M vectors / memory-constrained nodes
@@ -28,7 +28,7 @@ const (
 
 // VectorHit is one ANN result.
 type VectorHit struct {
-	Doc      SlotRef
+	Doc      DocRef
 	Distance float32
 }
 
@@ -45,20 +45,20 @@ func NewVectorIndex(spec IndexSpec, params VectorParams, kind VectorIndexKind) (
 }
 
 // Search returns the k nearest neighbors, optionally restricted by filter
-// (filter returns true when a SlotRef is allowed). TODO(M6): implement.
-func (v *VectorIndex) Search(query []float32, k int, filter func(SlotRef) bool) ([]VectorHit, error) {
+// (filter returns true when a DocRef is allowed). TODO(M6): implement.
+func (v *VectorIndex) Search(query []float32, k int, filter func(DocRef) bool) ([]VectorHit, error) {
 	panic("TODO(M6): ANN search")
 }
 
-func (v *VectorIndex) Spec() *IndexSpec                   { return &v.spec }
-func (v *VectorIndex) Insert(k IndexKey, d SlotRef) error { panic("TODO(M6): vector insert") }
-func (v *VectorIndex) Remove(k IndexKey, d SlotRef) error {
+func (v *VectorIndex) Spec() *IndexSpec                  { return &v.spec }
+func (v *VectorIndex) Insert(k IndexKey, d DocRef) error { panic("TODO(M6): vector insert") }
+func (v *VectorIndex) Remove(k IndexKey, d DocRef) error {
 	panic("TODO(M6): vector remove (soft delete)")
 }
-func (v *VectorIndex) LookupEq(k IndexKey) ([]SlotRef, error) {
+func (v *VectorIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	return nil, core.Newf(core.KindUnsupported, "equality lookup on vector index")
 }
-func (v *VectorIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (v *VectorIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	return nil, core.Newf(core.KindUnsupported, "range lookup on vector index")
 }
 func (v *VectorIndex) Stats() IndexStats { return IndexStats{} }

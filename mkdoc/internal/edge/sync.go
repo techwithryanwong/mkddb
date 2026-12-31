@@ -12,6 +12,9 @@ package edge
 //   - checkpoints: opaque tokens (server HLC + offset); resume safe/idempotent
 //   - auth: per-scope token with read/write permissions; tenant isolation
 //   - batching and backpressure; max batch bytes; conflict stats/metrics
+//   - unique-index conflicts: the server is authoritative for unique constraints;
+//     an offline mutation that violates one is rejected/resolved with an explicit
+//     conflict error (never silently merged) and the client rebases/queues it
 //
 // TODO(M11): implement message encoding (CBOR/BSON/JSON — choose in M11), the
 // server handler in internal/server, and the client in SDKs; test: two offline

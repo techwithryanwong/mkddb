@@ -51,7 +51,8 @@ type ApplyStateMachine interface {
 // the M8 timeline slips).
 //
 // TODO(M8):
-//   - persistent state: currentTerm, votedFor, log[] (in WAL)
+//   - persistent state: currentTerm, votedFor, and a dedicated Raft log
+//     (append + truncate suffix + fsync before replying to RPCs; NOT the storage WAL)
 //   - volatile: commitIndex, lastApplied, leader state (nextIndex[], matchIndex[])
 //   - RPCs: RequestVote (with PreVote), AppendEntries (batch + compact), InstallSnapshot
 //   - election timer randomized (150-300ms), heartbeat (50ms), leader lease for

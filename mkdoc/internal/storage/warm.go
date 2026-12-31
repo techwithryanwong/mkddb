@@ -1,15 +1,21 @@
 package storage
 
-// Warm tier: columnar compressed blocks for large or cold documents.
+// Warm tier: compressed block store for large or cold documents.
 //
-// Block format sketch:
+// Scope clarification (D19): for arbitrary schemaless documents the warm tier is
+// a ZSTD-compressed block store with a per-block offset index, not a full
+// columnar engine. A block stores the encoded documents in block order plus:
 //
-//	header: magic, block_id, doc_count, encoding ids, compressed_len, crc32c
-//	columns:
-//	  - doc_id / slot delta-encoded
-//	  - payload offsets (varint)
-//	  - payload bytes (ZSTD, optional dictionary)
-//	  - per-column zone map (min/max) + bloom filter
+//	header: magic, block_id, doc_count, codec ids, compressed_len, crc32c
+//	offset index: doc_id delta + payload offsets (varint)
+//	block-level zone map (min/max of extracted top-level fields) + bloom filter
+//	payload: ZSTD (optional dictionary for common strings/keys)
+//
+// True columnar layout (per-field columns, RLE/delta encodings) is used for
+// time-series buckets (internal/timeseries) and collections that declare a typed
+// schema/paths. Queries over the block store use vectorized decode of surviving
+// docs. The "HTAP" advantage comes from the vectorized executor + block pruning,
+// not from magically columnar-izing schemaless documents.
 //
 // TODO(M10): implement with github.com/klauspost/compress/zstd; target block
 // size 1-4 MiB; doc-level offset index for point lookups; dictionary dedup for

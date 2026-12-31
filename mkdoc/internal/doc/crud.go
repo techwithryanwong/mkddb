@@ -26,7 +26,10 @@ type WriteResult struct {
 // CollectionHandle executes CRUD against a collection. All operations are
 // expected to take a session/transaction context (from internal/txn) and to
 // begin+commit a single-doc transaction automatically for autocommit ops.
-// `_id` is the clustered PK: point lookups go straight through the id index.
+//
+// Identity path: `_id` -> PrimaryIndex -> stable DocID -> LocatorTable ->
+// {tier, class, slot}. Physical relocation (size-class growth, warm-tier
+// promotion, compaction) only updates the LocatorTable, never indexes or DocID.
 //
 // TODO(M2): implement all ops with:
 //   - insert: `_id` validation/generation (ObjectID when missing), duplicate key

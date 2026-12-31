@@ -14,5 +14,8 @@
 //  3. Checkpoint order: flush data pages -> fsync data -> advance checkpoint LSN
 //     -> rotate/delete WAL segments below it.
 //
+// Note (D15): this is the storage WAL only. Raft keeps its own log with
+// (index, term) entries and conflict-suffix truncation in internal/repl.
+//
 // Planned deps (stdlib only in skeleton): hash/crc32 (Castagnoli) for CRC32C.
 package wal

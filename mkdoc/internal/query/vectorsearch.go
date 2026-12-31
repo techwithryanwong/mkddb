@@ -25,6 +25,6 @@ type VectorSearchSpec struct {
 
 // ExecuteVectorSearch executes a vector search stage against a snapshot.
 // TODO(M6): implement against index.VectorIndex with filter pushdown.
-func ExecuteVectorSearch(spec VectorSearchSpec, idx *index.VectorIndex, filter func(index.SlotRef) bool) ([]index.VectorHit, error) {
+func ExecuteVectorSearch(spec VectorSearchSpec, idx *index.VectorIndex, filter func(index.DocRef) bool) ([]index.VectorHit, error) {
 	panic("TODO(M6): vector search execution with filter pushdown")
 }

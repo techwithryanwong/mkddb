@@ -11,8 +11,12 @@ const MaxBSONBytes = 16 * 1024 * 1024
 //     binary 0x05, objectid 0x07, bool 0x08, datetime 0x09, null 0x0A, regex 0x0B,
 //     int32 0x10, timestamp 0x11, int64 0x12, decimal128 0x13, minkey/maxkey
 //   - size cap check BEFORE allocation (untrusted client input)
-//   - zero-copy decode where possible ([]byte slices for strings/binary)
-//   - decode into pooled buffers on the hot read path
+//   - zero-copy decode ONLY inside internal batch scans where the source buffer
+//     is pinned for the scan's lifetime (Go strings are immutable; aliasing via
+//     unsafe.String is allowed only behind an internal API — public DecodeBSON
+//     COPIES strings/binary into owned memory so pooled buffers can be reused
+//     safely). See docs/COMPATIBILITY.md + ARCHITECTURE.md "Zero-copy rules".
+//   - decode into pooled buffers on the hot read path (copying out owned values)
 //   - canonical re-encode for size checks/uniqueness
 //   - fuzz target: arbitrary bytes -> no panic, bounded allocations
 

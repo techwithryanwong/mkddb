@@ -39,15 +39,15 @@ type GeoQuery struct {
 }
 
 // Search runs a geo query. TODO(M6): implement.
-func (g *GeoIndex) Search(query GeoQuery) ([]SlotRef, error) {
+func (g *GeoIndex) Search(query GeoQuery) ([]DocRef, error) {
 	panic("TODO(M6): geo search")
 }
 
-func (g *GeoIndex) Spec() *IndexSpec                       { return &g.spec }
-func (g *GeoIndex) Insert(k IndexKey, d SlotRef) error     { panic("TODO(M6): geo insert") }
-func (g *GeoIndex) Remove(k IndexKey, d SlotRef) error     { panic("TODO(M6): geo remove") }
-func (g *GeoIndex) LookupEq(k IndexKey) ([]SlotRef, error) { panic("TODO(M6): geo exact-cell lookup") }
-func (g *GeoIndex) LookupRange(lo, hi *IndexKey) ([]SlotRef, error) {
+func (g *GeoIndex) Spec() *IndexSpec                      { return &g.spec }
+func (g *GeoIndex) Insert(k IndexKey, d DocRef) error     { panic("TODO(M6): geo insert") }
+func (g *GeoIndex) Remove(k IndexKey, d DocRef) error     { panic("TODO(M6): geo remove") }
+func (g *GeoIndex) LookupEq(k IndexKey) ([]DocRef, error) { panic("TODO(M6): geo exact-cell lookup") }
+func (g *GeoIndex) LookupRange(lo, hi *IndexKey) ([]DocRef, error) {
 	panic("TODO(M6): geo cell-range lookup")
 }
 func (g *GeoIndex) Stats() IndexStats { return IndexStats{} }

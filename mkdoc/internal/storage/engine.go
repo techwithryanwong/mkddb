@@ -20,6 +20,8 @@ type SlotDoc struct {
 }
 
 // CollectionOptions configures a collection's storage behavior.
+// HotMaxBytes is the maximum document payload kept in the hot tier; larger
+// payloads go to the warm block store when AllowWarmTier is true.
 type CollectionOptions struct {
 	Name          string
 	HotMaxBytes   int

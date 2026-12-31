@@ -86,5 +86,12 @@ type TxnID uint64
 // CollectionID is a stable per-database collection identifier (survives renames).
 type CollectionID uint64
 
+// DocID is the stable logical identifier of one document within a collection.
+// It is independent of physical location: a document may move between hot
+// size classes, the warm block store, or the cold tier without changing DocID.
+// The `_id` user-facing key maps to DocID through the primary index; secondary
+// indexes and MVCC versions reference DocID (never a raw slot).
+type DocID uint64
+
 // ShardID identifies a shard / Raft group.
 type ShardID uint32

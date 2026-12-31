@@ -39,6 +39,10 @@ func MapError(err error) (int, string, []string) {
 		return 50, "MaxTimeMSExpired", nil
 	case core.KindDeadlock:
 		return 112, "WriteConflict", []string{"TransientTransactionError"}
+	case core.KindUnsupported:
+		// Unsupported/unknown command or feature: Mongo uses 59 CommandNotFound
+		// for unknown commands (and 115 UnsupportedOpQueryCommand for legacy ops).
+		return 59, "CommandNotFound", nil
 	default:
 		return 1105, "Location1105", nil
 	}

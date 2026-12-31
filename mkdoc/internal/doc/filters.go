@@ -8,7 +8,11 @@ import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 //   - comparison: $eq $ne $gt $gte $lt $lte $in $nin
 //   - logical: $and $or $nor $not
 //   - element: $exists $type
-//   - evaluation: $regex (options i/m/s/x), $mod, $expr (aggregation expression)
+//   - evaluation: $regex (options i/m/s/x) — Go's regexp package is RE2, NOT
+//     PCRE: lookahead/lookbehind/backreferences and other PCRE-only constructs
+//     are rejected with a clear validation error (documented in
+//     docs/COMPATIBILITY.md). A PCRE2 engine can be added later behind a build
+//     tag if compatibility demands it. Also $mod, $expr (aggregation expression)
 //   - array: $all $elemMatch $size
 //   - bitwise: $bitsAllSet $bitsAnySet $bitsAllClear $bitsAnyClear (later)
 //   - $text (M6), $near/$geoWithin/$geoIntersects (M6), $where (not supported)

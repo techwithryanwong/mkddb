@@ -4,11 +4,13 @@ package storage
 // docs), warm block rewrites, optional LSM compaction, index compaction.
 //
 // TODO(M1): vacuum/compact for the hot tier, coordinated with MVCC GC (respect
-// the oldest active snapshot) and slot remapping (slot moves require index
-// rebuild/update). All jobs throttled, resumable after restart, with metrics and
-// yield points.
-// TODO(M10): LSM storage mode: memtable -> SSTable flush, leveled/tiered
-// compaction (optional per collection).
+// the oldest active snapshot). Compaction may move a document to another slot;
+// only the DocID->Locator entry changes, so index entries stay valid. All jobs
+// are throttled, resumable after restart, with metrics and yield points.
+//
+// LSM storage mode (memtable -> SSTable, leveled/tiered compaction) is deferred
+// to post-v1 (D17): the v1 fixed-width hot tier + warm block store is the only
+// supported layout until benchmarks show a need. See docs/DECISIONS.md.
 
 // MaintenanceJob enumerates maintenance job kinds.
 type MaintenanceJob uint8
@@ -18,7 +20,7 @@ const (
 	JobCompactHot
 	JobCompactWarm
 	JobCompactIndexes
-	JobLSMCompaction
+	JobCompactHistory
 )
 
 // MaintenanceScheduler decides which jobs are due and runs them.

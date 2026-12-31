@@ -9,8 +9,16 @@
 //   - replicaset.go: replica set membership, roles, read preference, failover/stepdown
 //   - crossregion.go: async replication, global tables, per-field conflict resolution
 //
-// Design: log entries are the same WAL records as single-node writes, so there is
-// one ordering in WAL and replication; a snapshot = storage checkpoint + manifest.
+// Design decision D15: the Raft log is SEPARATE from the storage WAL.
+//   - Raft needs an append/truncate log with (index, term) entries and conflict
+//     suffix truncation; the storage WAL is append-only with head truncation on
+//     checkpoint and idempotent replay.
+//   - Ordering: leader appends a Raft entry -> replicated to a quorum -> commits
+//     and applies the command to the storage state machine -> storage WAL/checkpoint
+//     makes the local state durable. A follower that truncates uncommitted Raft
+//     entries never has to rewrite the storage WAL (applied entries are committed).
+//   - Snapshots = storage checkpoint + manifest + Raft snapshot metadata
+//     (last included index/term + membership).
 //
 // Planned deps: encoding/binary, crypto/tls, net (stdlib). Revisit hashicorp/raft
 // or etcd raft if the M8 timeline slips (see docs/DECISIONS.md D8).

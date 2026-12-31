@@ -39,8 +39,10 @@ const (
 	OpMsg        OpCode = 2013
 )
 
-// Wire protocol versions advertised in hello; tune for the target server version
-// compatibility window.
+// Wire protocol versions advertised in hello. Target: MongoDB 8.0 wire surface
+// (maxWireVersion 25) for the command subset documented in docs/COMPATIBILITY.md.
+// Drivers negotiate the handshake; unsupported commands return Mongo error 59
+// (CommandNotFound) with a clear message, never a crash or silent no-op.
 const (
 	MinWireVersion int32 = 0
 	MaxWireVersion int32 = 25
