@@ -1,0 +1,13 @@
+{
+  "options": {
+    "timeseries": {
+      "timeField": "ts",
+      "metaField": "meta",
+      "granularity": "seconds",
+      "bucketMaxSpanSeconds": {"$numberInt": "3600"}
+    }
+  },
+  "indexes": [
+    {"v": 2, "key": {"meta": 1}, "name": "meta_1"}
+  ]
+}

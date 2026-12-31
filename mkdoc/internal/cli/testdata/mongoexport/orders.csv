@@ -1,0 +1,3 @@
+_id,status,amount,qty,createdAt
+e1,open,42.5,2,2023-11-14T22:13:20Z
+e2,paid,19.99,1,2023-11-14T22:13:21Z

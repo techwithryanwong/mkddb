@@ -509,7 +509,7 @@ func (i *InvertedIndex) Insert(key IndexKey, doc DocRef) error {
 func (i *InvertedIndex) Remove(_ IndexKey, doc DocRef) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.removeLocked(doc.DocID)
+	i.removeLocked(doc)
 	return nil
 }
 
@@ -517,13 +517,16 @@ func (i *InvertedIndex) Remove(_ IndexKey, doc DocRef) error {
 func (i *InvertedIndex) Delete(doc DocRef) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.removeLocked(doc.DocID)
+	i.removeLocked(doc)
 	return nil
 }
 
-func (i *InvertedIndex) removeLocked(docID uint64) {
-	live, ok := i.live[docID]
+func (i *InvertedIndex) removeLocked(doc DocRef) {
+	live, ok := i.live[doc.DocID]
 	if !ok {
+		return
+	}
+	if doc.Version != 0 && live.ref.Version != 0 && doc.Version != live.ref.Version {
 		return
 	}
 	for f, n := range live.lens {
@@ -533,7 +536,7 @@ func (i *InvertedIndex) removeLocked(docID uint64) {
 			i.fieldTokenSum[f] = 0
 		}
 	}
-	delete(i.live, docID)
+	delete(i.live, doc.DocID)
 	i.tombstones++
 }
 

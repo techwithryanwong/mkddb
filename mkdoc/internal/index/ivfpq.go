@@ -1158,6 +1158,9 @@ func (x *IVFPQIndex) decodeSnapshotLocked(raw []byte) error {
 	if dim <= 0 || dim > 1<<20 || nlist <= 0 || nlist > 1<<20 || nprobe <= 0 || nprobe > nlist || m <= 0 || m > dim || nbits < 1 || nbits > 8 {
 		return corrupt("invalid header parameters")
 	}
+	if VectorMetric(metricU) > MetricL2 {
+		return corrupt("invalid vector metric")
+	}
 	specLen, err := read32()
 	if err != nil {
 		return err

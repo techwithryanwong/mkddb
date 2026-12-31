@@ -168,8 +168,8 @@ func (c *PlanCache) Get(key string) (PlanCacheEntry, bool) {
 	c.lru.MoveToFront(elem)
 	item := elem.Value.(*planCacheItem)
 	cp := item.entry
-	if item.entry.Plan.DeepCopy() != nil {
-		cp.Plan = *item.entry.Plan.DeepCopy()
+	if dc := item.entry.Plan.DeepCopy(); dc != nil {
+		cp.Plan = *dc
 	}
 	c.stats.Hits++
 	return cp, true
@@ -482,6 +482,14 @@ func (c *ResultCache) insertLocked(key string, value []byte, deps []Dep, rows in
 		item.rows = rows
 		c.bytes += int64(size)
 		c.lru.MoveToFront(elem)
+		for c.bytes > c.MaxBytes {
+			back := c.lru.Back()
+			if back == nil || back == elem {
+				break
+			}
+			c.removeElemLocked(back)
+			c.Stats.Evictions++
+		}
 	} else {
 		if rows > 0 || len(value) > 0 {
 			for c.bytes+int64(size) > c.MaxBytes {

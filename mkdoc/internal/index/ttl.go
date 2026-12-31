@@ -57,6 +57,7 @@ type TTLSweeper struct {
 	sweepMu  sync.Mutex
 	lifeMu   sync.Mutex
 	started  bool
+	runID    uint64
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	expired  atomic.Uint64
@@ -117,6 +118,9 @@ func (t *TTLSweeper) Sweep(nowMS int64) (uint64, error) {
 // SweepContext is Sweep with cancellation support. It checks the owner
 // predicate and sweeps every TTL index in expiry order.
 func (t *TTLSweeper) SweepContext(ctx context.Context, nowMS int64) (uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	start := time.Now()
 	defer func() {
 		d := time.Since(start).Milliseconds()
@@ -165,10 +169,14 @@ func (t *TTLSweeper) sweepSpec(ctx context.Context, spec IndexSpec, nowMS int64)
 		return 0, nil
 	}
 	secs := *spec.ExpireAfterSecs
-	if secs > 0 && secs > (math.MaxInt64-nowMS)/1000 {
+	if secs > math.MaxInt64/1000 {
 		return 0, nil
 	}
-	cutoff := nowMS - secs*1000
+	expireMS := secs * 1000
+	if nowMS < math.MinInt64+expireMS {
+		return 0, nil
+	}
+	cutoff := nowMS - expireMS
 	path, err := codec.ParsePath(spec.Keys[0].Path)
 	if err != nil {
 		return 0, err
@@ -237,6 +245,9 @@ func (t *TTLSweeper) sweepSpec(ctx context.Context, spec IndexSpec, nowMS int64)
 
 func (t *TTLSweeper) deleteBatch(ctx context.Context, spec IndexSpec, path codec.Path, cutoff int64, ids []core.DocID) (uint64, error) {
 	if t.Collection == nil {
+		if t.Delete == nil {
+			return 0, core.Newf(core.KindValidation, "TTL sweeper requires a delete target")
+		}
 		return t.Delete(ctx, t.Manager.collection, ids)
 	}
 	_ = spec
@@ -290,6 +301,9 @@ func (t *TTLSweeper) deleteBatch(ctx context.Context, spec IndexSpec, path codec
 // Start launches the periodic sweep loop. IntervalMS defaults to 60s. Calling
 // Start twice is a no-op; call Stop or cancel ctx to end the loop.
 func (t *TTLSweeper) Start(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t.lifeMu.Lock()
 	defer t.lifeMu.Unlock()
 	if t.started {
@@ -300,18 +314,18 @@ func (t *TTLSweeper) Start(ctx context.Context) {
 		interval = 60 * time.Second
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	t.runID++
+	id := t.runID
 	t.cancel = cancel
 	t.started = true
 	t.wg.Add(1)
 	go func() {
 		defer func() {
 			t.lifeMu.Lock()
-			if t.cancel != nil {
-				t.cancel()
+			if t.runID == id {
+				cancel()
 				t.cancel = nil
-				if t.started {
-					t.started = false
-				}
+				t.started = false
 			}
 			t.lifeMu.Unlock()
 			t.wg.Done()
@@ -341,6 +355,7 @@ func (t *TTLSweeper) Stop() {
 		t.lifeMu.Unlock()
 		return
 	}
+	t.runID++
 	cancel := t.cancel
 	t.cancel = nil
 	t.started = false

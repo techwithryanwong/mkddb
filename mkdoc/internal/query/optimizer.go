@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/timeseries"
 )
 
 // Runtime filter metadata is defined in ir.go (RuntimeFilterSpec).
@@ -67,6 +70,7 @@ type OptimizeResult struct {
 	Cost         CostEstimate
 	Rows         float64
 	PlanHash     string
+	Rollup       *RollupRewrite
 }
 
 // IndexCatalog exposes collection index specs to the optimizer. Stats
@@ -84,10 +88,18 @@ type IndexStatsProvider interface {
 // Optimizer performs rule-based rewrites + cost-based plan selection.
 type Optimizer struct {
 	cfg OptimizerConfig
+	// Rollups, when set, enables continuous-aggregate/rollup query rewrite:
+	// matching aggregation queries over a registered source collection rewrite
+	// to scans of the materialized view/rollup; non-matching queries fall back
+	// to the raw source.
+	Rollups RollupCatalog
 }
 
 // NewOptimizer creates an Optimizer with default config.
 func NewOptimizer(cfg OptimizerConfig) *Optimizer { return &Optimizer{cfg: cfg} }
+
+// SetRollupCatalog enables continuous-aggregate/rollup query rewrite.
+func (o *Optimizer) SetRollupCatalog(catalog RollupCatalog) { o.Rollups = catalog }
 
 // Optimize runs rule passes then cost-based selection.
 func (o *Optimizer) Optimize(plan LogicalPlan, stats StatsCatalog, cfg OptimizerConfig) (LogicalPlan, error) {
@@ -120,6 +132,17 @@ func (o *Optimizer) OptimizeDetailed(plan LogicalPlan, stats StatsCatalog, cfg O
 	}
 	// 1. constant folding / expression simplification.
 	o.foldPlan(p, &res.Trace)
+	// 1b. continuous aggregate / rollup query rewrite (fallback raw source).
+	if o != nil && o.Rollups != nil {
+		if rewritten, rewrite, err := RewriteRollup(*p, o.Rollups); err != nil {
+			return OptimizeResult{}, err
+		} else if rewrite != nil {
+			before := PlanHash(p)
+			*p = rewritten
+			res.Rollup = rewrite
+			trace("rollup", rewrite.Note, before, PlanHash(p))
+		}
+	}
 	// 2. predicate pushdown + safe pipeline reorder.
 	o.pushFiltersRec(p, &res.Trace)
 	// 3. limit/top-K pushdown.
@@ -2529,4 +2552,838 @@ func (o *Optimizer) ReplanIfNeeded(plan *LogicalPlan, stats StatsCatalog, cfg Op
 		return plan, false, nil
 	}
 	return &res.Plan, true, nil
+}
+
+// --- continuous aggregate / rollup query rewrite (task M10-09) ---
+
+// RollupCatalog supplies registered continuous aggregates and time-series
+// rollups for query rewrite.
+type RollupCatalog interface {
+	ContinuousAggregates(source string) []*timeseries.ContinuousAggregate
+	RollupManagers(source string) []*timeseries.RollupManager
+}
+
+// RollupRegistry is an in-memory RollupCatalog safe for concurrent lookups.
+type RollupRegistry struct {
+	mu         sync.RWMutex
+	continuous map[string][]*timeseries.ContinuousAggregate
+	rollups    map[string][]*timeseries.RollupManager
+}
+
+// NewRollupRegistry creates an empty registry.
+func NewRollupRegistry() *RollupRegistry {
+	return &RollupRegistry{
+		continuous: make(map[string][]*timeseries.ContinuousAggregate),
+		rollups:    make(map[string][]*timeseries.RollupManager),
+	}
+}
+
+// RegisterContinuousAggregate validates and registers a continuous aggregate by
+// its source collection.
+func (r *RollupRegistry) RegisterContinuousAggregate(agg *timeseries.ContinuousAggregate) error {
+	if agg == nil {
+		return core.Newf(core.KindValidation, "nil continuous aggregate")
+	}
+	if err := agg.Validate(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.continuous[agg.Source] {
+		if existing.Name == agg.Name {
+			return core.Newf(core.KindConflict, "continuous aggregate %q already registered", agg.Name)
+		}
+	}
+	r.continuous[agg.Source] = append(r.continuous[agg.Source], agg)
+	sort.Slice(r.continuous[agg.Source], func(i, j int) bool {
+		return r.continuous[agg.Source][i].Name < r.continuous[agg.Source][j].Name
+	})
+	return nil
+}
+
+// RegisterRollupManager registers a time-series rollup manager by its source.
+func (r *RollupRegistry) RegisterRollupManager(m *timeseries.RollupManager) error {
+	if m == nil {
+		return core.Newf(core.KindValidation, "nil rollup manager")
+	}
+	def := m.Definition()
+	if def.Name == "" {
+		return core.Newf(core.KindValidation, "rollup manager requires a name")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.rollups[def.Source] {
+		if existing.Definition().Name == def.Name {
+			return core.Newf(core.KindConflict, "rollup %q already registered", def.Name)
+		}
+	}
+	r.rollups[def.Source] = append(r.rollups[def.Source], m)
+	sort.Slice(r.rollups[def.Source], func(i, j int) bool {
+		return r.rollups[def.Source][i].Definition().Name < r.rollups[def.Source][j].Definition().Name
+	})
+	return nil
+}
+
+// ContinuousAggregates returns registered continuous aggregates for source.
+func (r *RollupRegistry) ContinuousAggregates(source string) []*timeseries.ContinuousAggregate {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]*timeseries.ContinuousAggregate(nil), r.continuous[source]...)
+}
+
+// RollupManagers returns registered rollup managers for source.
+func (r *RollupRegistry) RollupManagers(source string) []*timeseries.RollupManager {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]*timeseries.RollupManager(nil), r.rollups[source]...)
+}
+
+// RollupRewrite describes a successful query rewrite to a materialized view or
+// rollup; Note is surfaced in EXPLAIN output and optimizer trace.
+type RollupRewrite struct {
+	Kind               string // "continuous_aggregate" | "rollup"
+	Name               string
+	Source             string
+	View               string
+	FromMS             int64
+	ToMS               int64
+	GranularitySeconds int64
+	Metric             string
+	StepMS             int64
+	Note               string
+	Continuous         *timeseries.ContinuousRewrite
+	Rollup             *timeseries.RollupRewrite
+}
+
+type rollupQAgg struct {
+	Name         string
+	Op           string
+	Field        string
+	IsCount      bool
+	CountLiteral core.Value
+}
+
+type rollupViewAgg struct {
+	Name  string
+	Op    string
+	Field string
+}
+
+type rollupViewInfo struct {
+	target     string
+	idCanon    string
+	bucketPath string
+	timeField  string
+	granMS     int64
+	aggs       []rollupViewAgg
+}
+
+type rollupTimeBounds struct {
+	hasLow   bool
+	low      int64
+	lowIncl  bool
+	hasHigh  bool
+	high     int64
+	highIncl bool
+}
+
+func (b *rollupTimeBounds) addLow(t int64, inclusive bool) {
+	if !b.hasLow || t > b.low {
+		b.low, b.lowIncl, b.hasLow = t, inclusive, true
+	} else if t == b.low {
+		b.lowIncl = b.lowIncl && inclusive
+	}
+}
+
+func (b *rollupTimeBounds) addHigh(t int64, inclusive bool) {
+	if !b.hasHigh || t < b.high {
+		b.high, b.highIncl, b.hasHigh = t, inclusive, true
+	} else if t == b.high {
+		b.highIncl = b.highIncl && inclusive
+	}
+}
+
+// RewriteRollup matches a query pipeline/time range against registered
+// rollups/views and rewrites it to scan the view when semantics match
+// (granularity, group key, filter, aligned time window, watermark); otherwise
+// the original raw-source plan is returned with a nil rewrite.
+func RewriteRollup(plan LogicalPlan, catalog RollupCatalog) (LogicalPlan, *RollupRewrite, error) {
+	if catalog == nil {
+		return plan, nil, nil
+	}
+	root := &plan
+	agg, ancestors, ok := rollupFindAggregate(root)
+	if !ok {
+		return plan, nil, nil
+	}
+	source, filters, ok := rollupSourceAndFilters(agg.Input)
+	if !ok || source == "" {
+		return plan, nil, nil
+	}
+	groupID, aggs, ok := rollupParseQueryGroup(agg)
+	if !ok {
+		return plan, nil, nil
+	}
+	for _, ca := range catalog.ContinuousAggregates(source) {
+		if info, rewritten, ok := rollupTryContinuous(ca, source, filters, groupID, aggs, ancestors); ok {
+			return rewritten, info, nil
+		}
+	}
+	for _, rm := range catalog.RollupManagers(source) {
+		if info, rewritten, ok := rollupTryRollupManager(rm, source, filters, groupID, aggs, ancestors); ok {
+			return rewritten, info, nil
+		}
+	}
+	return plan, nil, nil
+}
+
+// canonicalNumberLongRe fixes canonicalValueJSON's malformed bare numeric
+// {"$numberLong":123"} (stray trailing quote) into the string form
+// codec.FromJSON accepts. It also accepts a properly quoted number string.
+var canonicalNumberLongRe = regexp.MustCompile(`("\$numberLong"):\s*(-?[0-9]+)"?`)
+
+func rollupDecodeCanonicalJSON(s string) (core.Document, error) {
+	fixed := canonicalNumberLongRe.ReplaceAllString(s, `${1}:"${2}"`)
+	return codec.FromJSON(fixed)
+}
+
+func rollupFindAggregate(root *LogicalPlan) (*LogicalPlan, []*LogicalPlan, bool) {
+	var ancestors []*LogicalPlan
+	cur := root
+	for cur != nil && cur.Kind != PlanAggregate {
+		ancestors = append(ancestors, cur)
+		if len(ancestors) > 256 {
+			return nil, nil, false
+		}
+		cur = cur.Input
+	}
+	if cur == nil || cur.Kind != PlanAggregate || cur.Input == nil {
+		return nil, nil, false
+	}
+	return cur, ancestors, true
+}
+
+func rollupSourceAndFilters(input *LogicalPlan) (string, []core.Document, bool) {
+	var filters []core.Document
+	cur := input
+	for cur != nil {
+		switch cur.Kind {
+		case PlanScan, PlanIndexScan:
+			if cur.Collection == "" {
+				return "", nil, false
+			}
+			return cur.Collection, filters, true
+		case PlanFilter:
+			if cur.Predicate == "" || cur.PredicateExpr != nil {
+				return "", nil, false
+			}
+			doc, err := rollupDecodeCanonicalJSON(cur.Predicate)
+			if err != nil {
+				return "", nil, false
+			}
+			filters = append(filters, doc)
+			cur = cur.Input
+		default:
+			return "", nil, false
+		}
+	}
+	return "", nil, false
+}
+
+func rollupParseQueryGroup(agg *LogicalPlan) (core.Value, []rollupQAgg, bool) {
+	if agg == nil || agg.Spec == "" {
+		return core.Value{}, nil, false
+	}
+	doc, err := rollupDecodeCanonicalJSON(agg.Spec)
+	if err != nil {
+		return core.Value{}, nil, false
+	}
+	idVal, ok := codec.Get(doc, "_id")
+	if !ok {
+		return core.Value{}, nil, false
+	}
+	aggs := make([]rollupQAgg, 0, len(doc)-1)
+	for _, f := range doc {
+		if f.Key == "_id" {
+			continue
+		}
+		if f.Value.Kind != core.KindDocument || len(f.Value.Doc) != 1 {
+			return core.Value{}, nil, false
+		}
+		op := strings.ToLower(f.Value.Doc[0].Key)
+		arg := f.Value.Doc[0].Value
+		qa := rollupQAgg{Name: f.Key, Op: op}
+		switch op {
+		case "$sum":
+			if arg.Kind == core.KindString && strings.HasPrefix(arg.Str, "$") {
+				qa.Field = strings.TrimPrefix(arg.Str, "$")
+				if _, err := codec.ParsePath(qa.Field); err != nil {
+					return core.Value{}, nil, false
+				}
+			} else if arg.IsNumber() {
+				qa.Op = "$count"
+				qa.IsCount = true
+				qa.CountLiteral = arg.Clone()
+			} else {
+				return core.Value{}, nil, false
+			}
+		case "$avg", "$min", "$max":
+			if arg.Kind != core.KindString || !strings.HasPrefix(arg.Str, "$") {
+				return core.Value{}, nil, false
+			}
+			qa.Field = strings.TrimPrefix(arg.Str, "$")
+			if _, err := codec.ParsePath(qa.Field); err != nil {
+				return core.Value{}, nil, false
+			}
+		case "$count":
+			if arg.Kind != core.KindDocument || len(arg.Doc) != 0 {
+				return core.Value{}, nil, false
+			}
+			qa.IsCount = true
+			qa.CountLiteral = core.Value{Kind: core.KindInt32, Int32: 1}
+		default:
+			return core.Value{}, nil, false
+		}
+		aggs = append(aggs, qa)
+	}
+	if len(aggs) == 0 {
+		return core.Value{}, nil, false
+	}
+	return idVal, aggs, true
+}
+
+func rollupParseDateTrunc(v core.Value) (string, int64, bool) {
+	if v.Kind != core.KindDocument || len(v.Doc) != 1 || v.Doc[0].Key != "$dateTrunc" {
+		return "", 0, false
+	}
+	arg := v.Doc[0].Value
+	if arg.Kind != core.KindDocument {
+		return "", 0, false
+	}
+	dateVal, ok := codec.Get(arg.Doc, "date")
+	if !ok || dateVal.Kind != core.KindString || !strings.HasPrefix(dateVal.Str, "$") {
+		return "", 0, false
+	}
+	field := strings.TrimPrefix(dateVal.Str, "$")
+	if _, err := codec.ParsePath(field); err != nil {
+		return "", 0, false
+	}
+	unitVal, ok := codec.Get(arg.Doc, "unit")
+	if !ok || unitVal.Kind != core.KindString {
+		return "", 0, false
+	}
+	var unitMS int64
+	switch strings.ToLower(unitVal.Str) {
+	case "second":
+		unitMS = 1000
+	case "minute":
+		unitMS = 60_000
+	case "hour":
+		unitMS = 3_600_000
+	case "day":
+		unitMS = 86_400_000
+	default:
+		return "", 0, false
+	}
+	binSize := int64(1)
+	if bs, ok := codec.Get(arg.Doc, "binSize"); ok {
+		if !bs.IsNumber() {
+			return "", 0, false
+		}
+		n, ok := rollupNumericInt(bs)
+		if !ok || n <= 0 {
+			return "", 0, false
+		}
+		binSize = n
+	}
+	if tz, ok := codec.Get(arg.Doc, "timezone"); ok {
+		if tz.Kind != core.KindString || (tz.Str != "" && tz.Str != "UTC" && tz.Str != "Etc/UTC") {
+			return "", 0, false
+		}
+	}
+	return field, unitMS * binSize, true
+}
+
+func rollupParseGroupKey(idVal core.Value) (bucketPath, timeField string, granMS int64, hasBucket, ok bool) {
+	switch idVal.Kind {
+	case core.KindDocument:
+		if tf, g, ok := rollupParseDateTrunc(idVal); ok {
+			return "_id", tf, g, true, true
+		}
+		for _, f := range idVal.Doc {
+			if tf, g, ok := rollupParseDateTrunc(f.Value); ok {
+				if hasBucket {
+					return "", "", 0, false, false
+				}
+				bucketPath = "_id." + f.Key
+				if _, err := codec.ParsePath(bucketPath); err != nil {
+					return "", "", 0, false, false
+				}
+				timeField, granMS, hasBucket = tf, g, true
+			}
+		}
+		return bucketPath, timeField, granMS, hasBucket, true
+	case core.KindString:
+		if strings.HasPrefix(idVal.Str, "$") {
+			field := strings.TrimPrefix(idVal.Str, "$")
+			if _, err := codec.ParsePath(field); err != nil {
+				return "", "", 0, false, false
+			}
+		}
+		return "", "", 0, false, true
+	default:
+		return "", "", 0, false, true
+	}
+}
+
+func rollupParseView(ca *timeseries.ContinuousAggregate) (*rollupViewInfo, bool) {
+	if ca == nil || ca.Pipeline == "" || ca.Target == "" {
+		return nil, false
+	}
+	wrapped, err := codec.FromJSON(`{"pipeline":` + ca.Pipeline + `}`)
+	if err != nil {
+		return nil, false
+	}
+	pv, ok := codec.Get(wrapped, "pipeline")
+	if !ok || pv.Kind != core.KindArray || len(pv.Array) == 0 {
+		return nil, false
+	}
+	var groupDoc core.Document
+	seenGroup := false
+	for _, sv := range pv.Array {
+		if sv.Kind != core.KindDocument || len(sv.Doc) != 1 {
+			return nil, false
+		}
+		name, arg := sv.Doc[0].Key, sv.Doc[0].Value
+		switch name {
+		case "$match":
+			if arg.Kind != core.KindDocument {
+				return nil, false
+			}
+		case "$group":
+			if seenGroup || arg.Kind != core.KindDocument {
+				return nil, false
+			}
+			seenGroup = true
+			groupDoc = arg.Doc
+		default:
+			return nil, false
+		}
+	}
+	if !seenGroup {
+		return nil, false
+	}
+	idVal, ok := codec.Get(groupDoc, "_id")
+	if !ok {
+		return nil, false
+	}
+	bucketPath, timeField, granMS, hasBucket, ok := rollupParseGroupKey(idVal)
+	if !ok || !hasBucket || granMS <= 0 || granMS%1000 != 0 {
+		return nil, false
+	}
+	info := &rollupViewInfo{
+		target:     ca.Target,
+		idCanon:    canonicalValueJSON(idVal),
+		bucketPath: bucketPath,
+		timeField:  timeField,
+		granMS:     granMS,
+	}
+	for _, f := range groupDoc {
+		if f.Key == "_id" {
+			continue
+		}
+		if f.Value.Kind != core.KindDocument || len(f.Value.Doc) != 1 {
+			return nil, false
+		}
+		op := strings.ToLower(f.Value.Doc[0].Key)
+		arg := f.Value.Doc[0].Value
+		va := rollupViewAgg{Name: f.Key, Op: op}
+		switch op {
+		case "$sum", "$avg", "$min", "$max":
+			if arg.Kind != core.KindString || !strings.HasPrefix(arg.Str, "$") {
+				return nil, false
+			}
+			va.Field = strings.TrimPrefix(arg.Str, "$")
+			if _, err := codec.ParsePath(va.Field); err != nil {
+				return nil, false
+			}
+		case "$count":
+		default:
+			return nil, false
+		}
+		info.aggs = append(info.aggs, va)
+	}
+	return info, true
+}
+
+func rollupCollectFilterFields(doc core.Document, out *[]core.Field) bool {
+	for _, f := range doc {
+		if f.Key == "$and" {
+			if f.Value.Kind != core.KindArray {
+				return false
+			}
+			for _, el := range f.Value.Array {
+				if el.Kind != core.KindDocument || !rollupCollectFilterFields(el.Doc, out) {
+					return false
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(f.Key, "$") {
+			return false
+		}
+		if _, err := codec.ParsePath(f.Key); err != nil {
+			return false
+		}
+		*out = append(*out, f)
+	}
+	return true
+}
+
+func rollupTimeMS(v core.Value) (int64, bool) {
+	switch v.Kind {
+	case core.KindDateTime:
+		return v.TimeMs, true
+	case core.KindInt32:
+		return int64(v.Int32), true
+	case core.KindInt64:
+		return v.Int64, true
+	case core.KindDouble:
+		f := v.Double
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f > 9.0e18 || f < -9.0e18 {
+			return 0, false
+		}
+		return int64(f), true
+	}
+	return 0, false
+}
+
+func rollupApplyTimeCondition(b *rollupTimeBounds, v core.Value) bool {
+	if v.Kind == core.KindDocument && len(v.Doc) > 0 {
+		allOps := true
+		for _, op := range v.Doc {
+			if !strings.HasPrefix(op.Key, "$") {
+				allOps = false
+				break
+			}
+		}
+		if allOps {
+			for _, op := range v.Doc {
+				ms, ok := rollupTimeMS(op.Value)
+				if !ok {
+					return false
+				}
+				switch strings.ToLower(op.Key) {
+				case "$gte":
+					b.addLow(ms, true)
+				case "$gt":
+					b.addLow(ms, false)
+				case "$lte":
+					b.addHigh(ms, true)
+				case "$lt":
+					b.addHigh(ms, false)
+				case "$eq":
+					b.addLow(ms, true)
+					b.addHigh(ms, true)
+				default:
+					return false
+				}
+			}
+			return true
+		}
+	}
+	ms, ok := rollupTimeMS(v)
+	if !ok {
+		return false
+	}
+	b.addLow(ms, true)
+	b.addHigh(ms, true)
+	return true
+}
+
+func rollupSplitFilters(filters []core.Document, timeField string) (rollupTimeBounds, core.Document, bool) {
+	var bounds rollupTimeBounds
+	var fields []core.Field
+	for _, doc := range filters {
+		if !rollupCollectFilterFields(doc, &fields) {
+			return bounds, nil, false
+		}
+	}
+	var rest core.Document
+	for _, f := range fields {
+		if f.Key == timeField {
+			if !rollupApplyTimeCondition(&bounds, f.Value) {
+				return bounds, nil, false
+			}
+			continue
+		}
+		rest = append(rest, f)
+	}
+	return bounds, rest, true
+}
+
+func rollupRangeBounds(b rollupTimeBounds) (int64, int64, bool) {
+	if !b.hasLow || !b.hasHigh {
+		return 0, 0, false
+	}
+	from := b.low
+	if !b.lowIncl {
+		if from == math.MaxInt64 {
+			return 0, 0, false
+		}
+		from++
+	}
+	to := b.high
+	if !b.highIncl {
+		if to == math.MinInt64 {
+			return 0, 0, false
+		}
+		to--
+	}
+	if to < from {
+		return 0, 0, false
+	}
+	return from, to, true
+}
+
+func rollupCountLiteralIsOne(v core.Value) bool {
+	switch v.Kind {
+	case core.KindInt32:
+		return v.Int32 == 1
+	case core.KindInt64:
+		return v.Int64 == 1
+	case core.KindDouble:
+		return v.Double == 1
+	}
+	return false
+}
+
+func rollupNumericInt(v core.Value) (int64, bool) {
+	switch v.Kind {
+	case core.KindInt32:
+		return int64(v.Int32), true
+	case core.KindInt64:
+		return v.Int64, true
+	case core.KindDouble:
+		f := v.Double
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f > 9.0e18 || f < -9.0e18 {
+			return 0, false
+		}
+		return int64(f), true
+	}
+	return 0, false
+}
+
+func wrapRollupAncestors(current LogicalPlan, ancestors []*LogicalPlan) LogicalPlan {
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		cp := *ancestors[i]
+		prev := current
+		cp.Input = &prev
+		current = cp
+	}
+	return current
+}
+
+func rollupTryContinuous(ca *timeseries.ContinuousAggregate, source string, filters []core.Document, groupID core.Value, aggs []rollupQAgg, ancestors []*LogicalPlan) (*RollupRewrite, LogicalPlan, bool) {
+	if ca == nil {
+		return nil, LogicalPlan{}, false
+	}
+	if ca.Source != "" && ca.Source != source {
+		return nil, LogicalPlan{}, false
+	}
+	view, ok := rollupParseView(ca)
+	if !ok || view.target == "" || view.granMS <= 0 || view.granMS%1000 != 0 {
+		return nil, LogicalPlan{}, false
+	}
+	qBucketPath, qTime, qGran, qHasBucket, ok := rollupParseGroupKey(groupID)
+	if !ok || !qHasBucket || qTime != view.timeField || qGran != view.granMS {
+		return nil, LogicalPlan{}, false
+	}
+	if canonicalValueJSON(groupID) != view.idCanon {
+		return nil, LogicalPlan{}, false
+	}
+	bounds, rest, ok := rollupSplitFilters(filters, view.timeField)
+	if !ok {
+		return nil, LogicalPlan{}, false
+	}
+	fromMS, toMS, ok := rollupRangeBounds(bounds)
+	if !ok {
+		return nil, LogicalPlan{}, false
+	}
+	restJSON := ""
+	if len(rest) > 0 {
+		s, err := codec.ToExtendedJSON(rest)
+		if err != nil {
+			return nil, LogicalPlan{}, false
+		}
+		restJSON = s
+	}
+	rw, matched := ca.MatchSelector(timeseries.ContinuousSelector{
+		Source:             source,
+		FromMS:             fromMS,
+		ToMS:               toMS,
+		GranularitySeconds: qGran / 1000,
+		Filter:             restJSON,
+	})
+	if !matched || rw.Target == "" || rw.ViewName == "" {
+		return nil, LogicalPlan{}, false
+	}
+	if rw.ToMS == math.MaxInt64 {
+		return nil, LogicalPlan{}, false
+	}
+	type fieldMap struct {
+		out, view string
+	}
+	mappings := make([]fieldMap, 0, len(aggs))
+	for _, qa := range aggs {
+		if qa.IsCount && !rollupCountLiteralIsOne(qa.CountLiteral) {
+			return nil, LogicalPlan{}, false
+		}
+		var matchedView rollupViewAgg
+		found := false
+		for _, va := range view.aggs {
+			if qa.IsCount {
+				if va.Op == "$count" {
+					matchedView, found = va, true
+					break
+				}
+			} else if va.Op == qa.Op && va.Field == qa.Field {
+				matchedView, found = va, true
+				break
+			}
+		}
+		if !found {
+			return nil, LogicalPlan{}, false
+		}
+		mappings = append(mappings, fieldMap{out: qa.Name, view: matchedView.Name})
+	}
+	bucketPath := qBucketPath
+	if bucketPath == "" {
+		bucketPath = view.bucketPath
+	}
+	if _, err := codec.ParsePath(bucketPath); err != nil {
+		return nil, LogicalPlan{}, false
+	}
+	opDoc := core.Document{
+		{Key: "$gte", Value: core.Value{Kind: core.KindDateTime, TimeMs: rw.FromMS}},
+		{Key: "$lt", Value: core.Value{Kind: core.KindDateTime, TimeMs: rw.ToMS + 1}},
+	}
+	filterDoc := core.Document{{Key: bucketPath, Value: core.Value{Kind: core.KindDocument, Doc: opDoc}}}
+	predJSON, err := codec.ToExtendedJSON(filterDoc)
+	if err != nil {
+		return nil, LogicalPlan{}, false
+	}
+	scan := LogicalPlan{Kind: PlanScan, Collection: rw.Target, Index: "rollup:" + ca.Name, Spec: "rollup=" + ca.Name}
+	filterPlan := LogicalPlan{Kind: PlanFilter, Collection: rw.Target, Input: &scan, Predicate: predJSON}
+	projFields := []ProjectField{{Path: "_id", Include: true}}
+	projDoc := core.Document{{Key: "_id", Value: core.Value{Kind: core.KindInt32, Int32: 1}}}
+	for _, m := range mappings {
+		if m.out == m.view {
+			projFields = append(projFields, ProjectField{Path: m.out, Include: true})
+			projDoc = append(projDoc, core.Field{Key: m.out, Value: core.Value{Kind: core.KindInt32, Int32: 1}})
+		} else {
+			projFields = append(projFields, ProjectField{Path: m.out, Expr: FieldPath{Path: m.view}})
+			projDoc = append(projDoc, core.Field{Key: m.out, Value: core.Value{Kind: core.KindString, Str: "$" + m.view}})
+		}
+	}
+	projSpec, err := codec.ToExtendedJSON(projDoc)
+	if err != nil {
+		return nil, LogicalPlan{}, false
+	}
+	project := LogicalPlan{Kind: PlanProject, Collection: rw.Target, Input: &filterPlan, Projection: projFields, Spec: projSpec}
+	top := wrapRollupAncestors(project, ancestors)
+	rwCopy := rw
+	note := fmt.Sprintf("rewrote aggregate query on %s to continuous aggregate %q (view %q, granularity %ds, range [%dms,%dms])",
+		source, ca.Name, rw.Target, rw.GranularitySeconds, rw.FromMS, rw.ToMS)
+	info := &RollupRewrite{
+		Kind:               "continuous_aggregate",
+		Name:               ca.Name,
+		Source:             source,
+		View:               rw.Target,
+		FromMS:             rw.FromMS,
+		ToMS:               rw.ToMS,
+		GranularitySeconds: rw.GranularitySeconds,
+		Note:               note,
+		Continuous:         &rwCopy,
+	}
+	return info, top, true
+}
+
+func rollupTryRollupManager(rm *timeseries.RollupManager, source string, filters []core.Document, groupID core.Value, aggs []rollupQAgg, ancestors []*LogicalPlan) (*RollupRewrite, LogicalPlan, bool) {
+	if rm == nil {
+		return nil, LogicalPlan{}, false
+	}
+	def := rm.Definition()
+	if def.Name == "" || (def.Source != "" && def.Source != source) {
+		return nil, LogicalPlan{}, false
+	}
+	_, qTime, qGran, qHasBucket, ok := rollupParseGroupKey(groupID)
+	if !ok || !qHasBucket || qGran <= 0 || qGran%1000 != 0 {
+		return nil, LogicalPlan{}, false
+	}
+	bounds, rest, ok := rollupSplitFilters(filters, qTime)
+	if !ok || len(rest) > 0 {
+		return nil, LogicalPlan{}, false
+	}
+	fromMS, toMS, ok := rollupRangeBounds(bounds)
+	if !ok {
+		return nil, LogicalPlan{}, false
+	}
+	metric := ""
+	for _, qa := range aggs {
+		if qa.IsCount && !rollupCountLiteralIsOne(qa.CountLiteral) {
+			return nil, LogicalPlan{}, false
+		}
+		if qa.IsCount {
+			continue
+		}
+		if qa.Op != "$sum" && qa.Op != "$avg" && qa.Op != "$min" && qa.Op != "$max" {
+			return nil, LogicalPlan{}, false
+		}
+		if qa.Field == "" {
+			return nil, LogicalPlan{}, false
+		}
+		if metric == "" {
+			metric = qa.Field
+		} else if metric != qa.Field {
+			return nil, LogicalPlan{}, false
+		}
+	}
+	if metric == "" {
+		if len(def.Metrics) == 0 {
+			return nil, LogicalPlan{}, false
+		}
+		metric = def.Metrics[0]
+	}
+	rw, matched := rm.MatchSelector(timeseries.RollupSelector{
+		Source:             source,
+		Metric:             metric,
+		FromMS:             fromMS,
+		ToMS:               toMS,
+		GranularitySeconds: qGran / 1000,
+	})
+	if !matched || rw.Name == "" {
+		return nil, LogicalPlan{}, false
+	}
+	spec := fmt.Sprintf("rollup=%s metric=%s step_ms=%d from_ms=%d to_ms=%d granularity_s=%d",
+		rw.Name, rw.Metric, rw.StepMS, rw.FromMS, rw.ToMS, rw.GranularitySeconds)
+	scan := LogicalPlan{Kind: PlanScan, Collection: rw.Name, Index: "rollup:" + rw.Name, Spec: spec}
+	top := wrapRollupAncestors(scan, ancestors)
+	rwCopy := rw
+	note := fmt.Sprintf("rewrote aggregate query on %s to rollup %q (granularity %ds, step %dms, metric %q, range [%dms,%dms])",
+		source, rw.Name, rw.GranularitySeconds, rw.StepMS, rw.Metric, rw.FromMS, rw.ToMS)
+	info := &RollupRewrite{
+		Kind:               "rollup",
+		Name:               rw.Name,
+		Source:             source,
+		View:               rw.Name,
+		FromMS:             rw.FromMS,
+		ToMS:               rw.ToMS,
+		GranularitySeconds: rw.GranularitySeconds,
+		Metric:             rw.Metric,
+		StepMS:             rw.StepMS,
+		Note:               note,
+		Rollup:             &rwCopy,
+	}
+	return info, top, true
 }

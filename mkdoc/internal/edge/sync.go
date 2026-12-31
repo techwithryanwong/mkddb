@@ -300,6 +300,30 @@ func (s *SyncSession) HandshakeDone() bool {
 	return s.handshakeDone
 }
 
+// ServerLimits returns the cached handshake limits.
+func (s *SyncSession) ServerLimits() HandshakeResponse {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Limits
+}
+
+// SetAckWatermark updates the durable ack watermark string.
+func (s *SyncSession) SetAckWatermark(v string) {
+	if v == "" {
+		return
+	}
+	s.mu.Lock()
+	s.AckWatermark = v
+	s.mu.Unlock()
+}
+
+// Identity returns the session client ID and scope under the session lock.
+func (s *SyncSession) Identity() (string, Scope) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ClientID, s.Scope
+}
+
 // Handshake negotiates protocol version/capabilities and learns server limits.
 func (s *SyncSession) Handshake(req HandshakeRequest) (HandshakeResponse, error) {
 	return s.HandshakeContext(context.Background(), req)
@@ -504,7 +528,11 @@ func (s *SyncSession) PushContext(ctx context.Context, req PushRequest) (PushRes
 		default:
 			return PushResult{}, &SyncError{Code: ErrBadRequest, Message: fmt.Sprintf("invalid push op %q", op.Op)}
 		}
-		total += len(op.Doc) + len(op.UpdatedFields) + len(op.ID) + len(op.Namespace) + len(op.OpID)
+		total += len(op.Doc) + len(op.UpdatedFields) + len(op.ID) + len(op.Namespace) + len(op.OpID) +
+			len(op.BaseVersion) + len(op.PrevOpID) + 8
+		for _, f := range op.RemovedFields {
+			total += len(f)
+		}
 	}
 	if total > maxBytes {
 		return PushResult{}, &SyncError{Code: ErrPayloadTooLarge, Message: fmt.Sprintf("push payload %d exceeds max %d", total, maxBytes)}

@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/index"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/wal"
 )
 
@@ -60,25 +62,30 @@ type EncryptionMetadata struct {
 
 // Manifest is the checksummed backup metadata.
 type Manifest struct {
-	FormatVersion  uint32
-	BackupID       string
-	CreatedAtMS    int64
-	ClusterTime    uint64 // HLC timestamp of the snapshot
-	CheckpointLSN  core.LSN
-	Incremental    bool
-	BaseBackupID   string
-	IncludeIndexes bool
-	Files          []FileEntry
-	PurgeLogOffset int64
-	Encryption     *EncryptionMetadata
+	FormatVersion   uint32
+	BackupID        string
+	CreatedAtMS     int64
+	ClusterTime     uint64 // HLC timestamp of the snapshot
+	CheckpointLSN   core.LSN
+	Incremental     bool
+	BaseBackupID    string
+	IncludeIndexes  bool
+	Files           []FileEntry
+	PurgeLogOffset  int64
+	PurgeLogSHA256  [32]byte
+	Encryption      *EncryptionMetadata
+	LegalHold       bool
+	LegalHoldReason string
 }
 
 // CreateOptions configures CreateWithOptions.
 type CreateOptions struct {
-	IncludeIndexes bool
-	Incremental    bool
-	BaseBackupDir  string
-	Key            []byte
+	IncludeIndexes  bool
+	Incremental     bool
+	BaseBackupDir   string
+	Key             []byte
+	LegalHold       bool
+	LegalHoldReason string
 }
 
 // RestoreOptions configures RestoreWithOptions / PointInTimeWithOptions.
@@ -86,6 +93,10 @@ type RestoreOptions struct {
 	Force       bool
 	Key         []byte
 	PurgeReplay PurgeReplayHook
+	// RebuildIndexes deterministically rebuilds derived index files from the
+	// authoritative restored documents (also implied when the backup omitted
+	// indexes).
+	RebuildIndexes bool
 }
 
 // PurgeRecord is one durable right-to-be-forgotten record. It is replayed after
@@ -110,17 +121,20 @@ type manifestFileWire struct {
 }
 
 type manifestWire struct {
-	FormatVersion  uint32              `json:"format_version"`
-	BackupID       string              `json:"backup_id"`
-	CreatedAtMS    int64               `json:"created_at_ms"`
-	ClusterTime    uint64              `json:"cluster_time"`
-	CheckpointLSN  core.LSN            `json:"checkpoint_lsn"`
-	Incremental    bool                `json:"incremental"`
-	BaseBackupID   string              `json:"base_backup_id,omitempty"`
-	IncludeIndexes bool                `json:"include_indexes"`
-	Files          []manifestFileWire  `json:"files"`
-	PurgeLogOffset int64               `json:"purge_log_offset,omitempty"`
-	Encryption     *EncryptionMetadata `json:"encryption,omitempty"`
+	FormatVersion   uint32              `json:"format_version"`
+	BackupID        string              `json:"backup_id"`
+	CreatedAtMS     int64               `json:"created_at_ms"`
+	ClusterTime     uint64              `json:"cluster_time"`
+	CheckpointLSN   core.LSN            `json:"checkpoint_lsn"`
+	Incremental     bool                `json:"incremental"`
+	BaseBackupID    string              `json:"base_backup_id,omitempty"`
+	IncludeIndexes  bool                `json:"include_indexes"`
+	Files           []manifestFileWire  `json:"files"`
+	PurgeLogOffset  int64               `json:"purge_log_offset,omitempty"`
+	PurgeLogSHA256  string              `json:"purge_log_sha256,omitempty"`
+	Encryption      *EncryptionMetadata `json:"encryption,omitempty"`
+	LegalHold       bool                `json:"legal_hold,omitempty"`
+	LegalHoldReason string              `json:"legal_hold_reason,omitempty"`
 }
 
 type manifestEnvelope struct {
@@ -135,7 +149,10 @@ func manifestToWire(m *Manifest) manifestWire {
 		FormatVersion: m.FormatVersion, BackupID: m.BackupID, CreatedAtMS: m.CreatedAtMS,
 		ClusterTime: m.ClusterTime, CheckpointLSN: m.CheckpointLSN, Incremental: m.Incremental,
 		BaseBackupID: m.BaseBackupID, IncludeIndexes: m.IncludeIndexes, PurgeLogOffset: m.PurgeLogOffset,
-		Encryption: m.Encryption,
+		Encryption: m.Encryption, LegalHold: m.LegalHold, LegalHoldReason: m.LegalHoldReason,
+	}
+	if !isZeroSHA(m.PurgeLogSHA256) {
+		w.PurgeLogSHA256 = hex.EncodeToString(m.PurgeLogSHA256[:])
 	}
 	w.Files = make([]manifestFileWire, len(m.Files))
 	for i, f := range m.Files {
@@ -152,7 +169,14 @@ func manifestFromWire(w manifestWire) (*Manifest, error) {
 		FormatVersion: w.FormatVersion, BackupID: w.BackupID, CreatedAtMS: w.CreatedAtMS,
 		ClusterTime: w.ClusterTime, CheckpointLSN: w.CheckpointLSN, Incremental: w.Incremental,
 		BaseBackupID: w.BaseBackupID, IncludeIndexes: w.IncludeIndexes, PurgeLogOffset: w.PurgeLogOffset,
-		Encryption: w.Encryption,
+		Encryption: w.Encryption, LegalHold: w.LegalHold, LegalHoldReason: w.LegalHoldReason,
+	}
+	if w.PurgeLogSHA256 != "" {
+		h, err := hex.DecodeString(w.PurgeLogSHA256)
+		if err != nil || len(h) != 32 {
+			return nil, core.Newf(core.KindCorrupt, "invalid purge log SHA-256")
+		}
+		copy(m.PurgeLogSHA256[:], h)
 	}
 	m.Files = make([]FileEntry, len(w.Files))
 	seen := make(map[string]bool, len(w.Files))
@@ -471,16 +495,20 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 	}
 	// Copy purge log if present.
 	purgeOffset := int64(0)
+	var purgeSHA [32]byte
 	if p, err := os.ReadFile(filepath.Join(src, "purge.log")); err == nil {
 		if len(opts.Key) > 0 {
-			if enc, eerr := encryptBytes(opts.Key, p); eerr == nil {
-				p = enc
+			enc, eerr := encryptBytes(opts.Key, p)
+			if eerr != nil {
+				return nil, core.Wrap(core.KindInternal, eerr, "encrypt purge log")
 			}
+			p = enc
 		}
 		if err := writeFileAtomic(filepath.Join(dst, "purge.log"), p, 0o600); err != nil {
 			return nil, err
 		}
 		purgeOffset = int64(len(p))
+		purgeSHA = sha256.Sum256(p)
 	}
 
 	idBytes := make([]byte, 16)
@@ -488,26 +516,36 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 		return nil, core.Wrap(core.KindInternal, err, "generate backup id")
 	}
 	m := &Manifest{
-		FormatVersion:  BackupFormatVersion,
-		BackupID:       hex.EncodeToString(idBytes),
-		CreatedAtMS:    time.Now().UnixMilli(),
-		ClusterTime:    clusterTime,
-		CheckpointLSN:  checkpointLSN,
-		Incremental:    opts.Incremental,
-		BaseBackupID:   backupIDOf(opts.BaseBackupDir),
-		IncludeIndexes: opts.IncludeIndexes,
-		Files:          entries,
-		PurgeLogOffset: purgeOffset,
+		FormatVersion:   BackupFormatVersion,
+		BackupID:        hex.EncodeToString(idBytes),
+		CreatedAtMS:     time.Now().UnixMilli(),
+		ClusterTime:     clusterTime,
+		CheckpointLSN:   checkpointLSN,
+		Incremental:     opts.Incremental,
+		BaseBackupID:    backupIDOf(opts.BaseBackupDir),
+		IncludeIndexes:  opts.IncludeIndexes,
+		Files:           entries,
+		PurgeLogOffset:  purgeOffset,
+		PurgeLogSHA256:  purgeSHA,
+		LegalHold:       opts.LegalHold,
+		LegalHoldReason: opts.LegalHoldReason,
 	}
 	if len(opts.Key) > 0 {
 		m.Encryption = &EncryptionMetadata{Algorithm: "AES-256-GCM", KeyID: keyID(opts.Key)}
 	}
-	// Include purge log in manifest FileEntry? Keep separate but checksummed
-	// via manifest encryption/verification below.
 	if err := writeManifest(dst, m); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+func isZeroSHA(sum [32]byte) bool {
+	for _, b := range sum {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func backupIDOf(dir string) string {
@@ -615,13 +653,29 @@ func Verify(backupDir string) error {
 			return core.Newf(core.KindCorrupt, "backup file %q checksum mismatch", f.Path)
 		}
 	}
-	if m.Encryption != nil {
-		if m.Encryption.Algorithm != "AES-256-GCM" {
-			return core.Newf(core.KindCorrupt, "unsupported backup encryption algorithm %q", m.Encryption.Algorithm)
+	if m.Encryption != nil && m.Encryption.Algorithm != "AES-256-GCM" {
+		return core.Newf(core.KindCorrupt, "unsupported backup encryption algorithm %q", m.Encryption.Algorithm)
+	}
+	if m.PurgeLogOffset > 0 || !isZeroSHA(m.PurgeLogSHA256) {
+		p := filepath.Join(backupDir, "purge.log")
+		st, err := os.Stat(p)
+		if err != nil {
+			return core.Newf(core.KindCorrupt, "backup purge log is missing: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(backupDir, "purge.log")); err == nil {
-			// purge log presence is not part of files list; nothing further to
-			// verify here beyond readability.
+		if !st.Mode().IsRegular() {
+			return core.Newf(core.KindCorrupt, "backup purge log is not a regular file")
+		}
+		if m.PurgeLogOffset > 0 && st.Size() != m.PurgeLogOffset {
+			return core.Newf(core.KindCorrupt, "backup purge log size mismatch: got %d want %d", st.Size(), m.PurgeLogOffset)
+		}
+		if !isZeroSHA(m.PurgeLogSHA256) {
+			sum, err := hashFile(p)
+			if err != nil {
+				return err
+			}
+			if sum != m.PurgeLogSHA256 {
+				return core.Newf(core.KindCorrupt, "backup purge log checksum mismatch")
+			}
 		}
 	}
 	return nil
@@ -677,6 +731,13 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 		return nil, core.Newf(core.KindValidation, "backup is encrypted; decryption key is required")
 	}
 	dst := filepath.Clean(dataDir)
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return nil, core.Wrap(core.KindIO, err, "create restore parent directory")
+	}
+	if err := recoverInterruptedRestore(dst); err != nil {
+		return nil, err
+	}
 	if st, err := os.Stat(dst); err == nil {
 		if !st.IsDir() {
 			return nil, core.Newf(core.KindValidation, "restore target %q is not a directory", dataDir)
@@ -690,10 +751,6 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, core.Wrap(core.KindIO, err, "stat restore target")
-	}
-	parent := filepath.Dir(dst)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return nil, core.Wrap(core.KindIO, err, "create restore parent directory")
 	}
 	stage, err := os.MkdirTemp(parent, ".mkdoc-restore-*")
 	if err != nil {
@@ -723,22 +780,33 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 			return nil, err
 		}
 	}
-	// Restore purge log and replay purge records after restore.
+	// Restore the purge log (decrypting when needed) and replay purge records
+	// after restore so purged documents cannot be resurrected.
 	var purges []PurgeRecord
-	if p := filepath.Join(backupDir, "purge.log"); m.PurgeLogOffset > 0 {
-		if data, rerr := os.ReadFile(p); rerr == nil {
-			if m.Encryption != nil {
-				if plain, derr := decryptBytes(opts.Key, data); derr == nil {
-					data = plain
-				}
+	if data, rerr := os.ReadFile(filepath.Join(backupDir, "purge.log")); rerr == nil {
+		if m.Encryption != nil {
+			decrypted, derr := decryptBytes(opts.Key, data)
+			if derr != nil {
+				return nil, derr
 			}
-			_ = os.WriteFile(filepath.Join(stage, "purge.log"), data, 0o600)
+			data = decrypted
 		}
+		if err := writeFileAtomic(filepath.Join(stage, "purge.log"), data, 0o600); err != nil {
+			return nil, err
+		}
+		purges = append(purges, parsePurgeLogData(data)...)
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return nil, core.Wrap(core.KindIO, rerr, "read backup purge log")
 	}
-	purges = append(purges, readPurgeLog(filepath.Join(backupDir, "purge.log"))...)
-	purges = append(purges, readPurgeLog(filepath.Join(stage, "purge.log"))...)
 	if len(purges) > 0 {
 		if err := applyPurgesToDir(stage, purges, opts.PurgeReplay); err != nil {
+			return nil, err
+		}
+	}
+	// Deterministically rebuild derived index files when indexes were omitted
+	// from the backup, damaged, or explicitly requested.
+	if opts.RebuildIndexes || !m.IncludeIndexes {
+		if err := rebuildIndexesInDir(stage); err != nil {
 			return nil, err
 		}
 	}
@@ -767,13 +835,7 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 	return m, nil
 }
 
-// --- Purge log helpers ---
-
-func readPurgeLog(path string) []PurgeRecord {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
+func parsePurgeLogData(data []byte) []PurgeRecord {
 	var out []PurgeRecord
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -788,6 +850,186 @@ func readPurgeLog(path string) []PurgeRecord {
 	return out
 }
 
+// recoverInterruptedRestore repairs a target left missing by a crash between
+// the two swap renames (dst -> dst.old-*, stage -> dst).
+func recoverInterruptedRestore(dst string) error {
+	parent := filepath.Dir(dst)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return core.Wrap(core.KindIO, err, "list restore parent directory")
+	}
+	prefix := filepath.Base(dst) + ".old-"
+	var olds []string
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			olds = append(olds, filepath.Join(parent, e.Name()))
+		}
+	}
+	if len(olds) == 0 {
+		return nil
+	}
+	sort.Strings(olds)
+	if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+		// The previous restore crashed after moving the old target aside and
+		// before activating the staged directory: put the old target back.
+		if rerr := os.Rename(olds[len(olds)-1], dst); rerr != nil {
+			return core.Wrap(core.KindIO, rerr, "recover interrupted restore target")
+		}
+		olds = olds[:len(olds)-1]
+	}
+	for _, old := range olds {
+		_ = os.RemoveAll(old)
+	}
+	return nil
+}
+
+// rebuildIndexesInDir deterministically rebuilds derived index files for every
+// restored collection from its authoritative documents.
+func rebuildIndexesInDir(dir string) error {
+	cfg := core.DefaultConfig()
+	cfg.DataDir = dir
+	cfg.ReservedDiskBytes = 0
+	cfg.BackgroundMaintenance = false
+	engine, err := storage.OpenDiskEngine(cfg)
+	if err != nil {
+		return err
+	}
+	names, err := engine.ListCollections()
+	if err != nil {
+		_ = engine.Close()
+		return err
+	}
+	for _, name := range names {
+		collDir, err := engine.CollectionDir(name)
+		if err != nil {
+			_ = engine.Close()
+			return err
+		}
+		if err := os.RemoveAll(filepath.Join(collDir, "index")); err != nil {
+			_ = engine.Close()
+			return core.Wrap(core.KindIO, err, "clear restored index directory")
+		}
+		mgr, err := index.OpenManager(name, collDir, engine)
+		if err != nil {
+			_ = engine.Close()
+			return err
+		}
+		if err := mgr.Rebuild(); err != nil {
+			_ = engine.Close()
+			return err
+		}
+		if err := mgr.Checkpoint(); err != nil {
+			_ = engine.Close()
+			return err
+		}
+	}
+	return engine.Close()
+}
+
+// --- Rotation & legal hold ---
+
+// RotationPolicy configures backup retention pruning.
+type RotationPolicy struct {
+	// KeepCount keeps the newest N backups (0 = no count limit).
+	KeepCount int
+	// MaxAgeMS drops backups older than NowMS-MaxAgeMS (0 = no age limit).
+	MaxAgeMS int64
+	// PurgeRetentionMS drops a backup that contains purge records older than
+	// the configured purge retention window (0 = no purge-based expiry).
+	PurgeRetentionMS int64
+	// NowMS is the reference time in milliseconds (0 = time.Now).
+	NowMS int64
+}
+
+// RotateBackups applies policy to a set of backup directories and removes
+// expired backups. Backups with a legal hold are never deleted. It returns the
+// removed directory paths.
+func RotateBackups(backupDirs []string, policy RotationPolicy) ([]string, error) {
+	now := policy.NowMS
+	if now == 0 {
+		now = time.Now().UnixMilli()
+	}
+	type ref struct {
+		dir string
+		m   *Manifest
+	}
+	refs := make([]ref, 0, len(backupDirs))
+	for _, dir := range backupDirs {
+		m, err := LoadManifest(dir)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref{dir: dir, m: m})
+	}
+	sort.SliceStable(refs, func(i, j int) bool {
+		if refs[i].m.CreatedAtMS != refs[j].m.CreatedAtMS {
+			return refs[i].m.CreatedAtMS > refs[j].m.CreatedAtMS
+		}
+		return refs[i].m.BackupID > refs[j].m.BackupID
+	})
+	var dropped []string
+	for i, r := range refs {
+		if r.m.LegalHold {
+			continue
+		}
+		drop := false
+		if policy.KeepCount > 0 && i >= policy.KeepCount {
+			drop = true
+		}
+		if policy.MaxAgeMS > 0 && now-r.m.CreatedAtMS > policy.MaxAgeMS {
+			drop = true
+		}
+		if policy.PurgeRetentionMS > 0 && r.m.Encryption == nil {
+			for _, rec := range readPurgeLog(filepath.Join(r.dir, "purge.log")) {
+				at := rec.AtMS
+				if at == 0 {
+					at = r.m.CreatedAtMS
+				}
+				if now-at > policy.PurgeRetentionMS {
+					drop = true
+					break
+				}
+			}
+		}
+		if !drop {
+			continue
+		}
+		if err := os.RemoveAll(r.dir); err != nil {
+			return dropped, core.Wrap(core.KindIO, err, "drop expired backup %q", r.dir)
+		}
+		dropped = append(dropped, r.dir)
+	}
+	return dropped, nil
+}
+
+// SetLegalHold records or clears the legal-hold policy on a backup manifest.
+func SetLegalHold(backupDir string, hold bool, reason string) error {
+	m, err := LoadManifest(backupDir)
+	if err != nil {
+		return err
+	}
+	m.LegalHold = hold
+	if hold {
+		m.LegalHoldReason = reason
+	} else {
+		m.LegalHoldReason = ""
+	}
+	return writeManifest(backupDir, m)
+}
+
+// --- Purge log helpers ---
+
+func readPurgeLog(path string) []PurgeRecord {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return parsePurgeLogData(data)
+}
+
 // AppendPurgeRecord appends a durable purge record to <dir>/purge.log.
 func AppendPurgeRecord(dir string, rec PurgeRecord) error {
 	if dir == "" || rec.Collection == "" || rec.DocID == 0 {
@@ -795,6 +1037,11 @@ func AppendPurgeRecord(dir string, rec PurgeRecord) error {
 	}
 	if rec.AtMS == 0 {
 		rec.AtMS = time.Now().UnixMilli()
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "manifest.json")); statErr == nil {
+		if m, lerr := LoadManifest(dir); lerr == nil && m.Encryption != nil {
+			return core.Newf(core.KindUnsupported, "appending purge records to an encrypted backup is not supported")
+		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return core.Wrap(core.KindIO, err, "create purge log directory")
@@ -815,7 +1062,23 @@ func AppendPurgeRecord(dir string, rec PurgeRecord) error {
 		_ = f.Close()
 		return core.Wrap(core.KindIO, err, "sync purge log")
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return core.Wrap(core.KindIO, err, "close purge log")
+	}
+	// When appending to a backup directory, keep its manifest purge checksum
+	// current so Verify continues to cover the full purge log.
+	if _, statErr := os.Stat(filepath.Join(dir, "manifest.json")); statErr == nil {
+		if m, lerr := LoadManifest(dir); lerr == nil {
+			if data, rerr := os.ReadFile(filepath.Join(dir, "purge.log")); rerr == nil {
+				m.PurgeLogOffset = int64(len(data))
+				m.PurgeLogSHA256 = sha256.Sum256(data)
+				if err := writeManifest(dir, m); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // ApplyPurgeRecords replays purge records against a data directory.

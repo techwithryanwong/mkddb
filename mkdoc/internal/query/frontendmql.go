@@ -2882,7 +2882,7 @@ func writeCanonicalJSON(b *strings.Builder, v core.Value) {
 		writeJSONString(b, v.OID.Hex())
 		b.WriteByte('}')
 	case core.KindDateTime:
-		b.WriteString(`{"$date":{"$numberLong":`)
+		b.WriteString(`{"$date":{"$numberLong":"`)
 		b.WriteString(strconv.FormatInt(v.TimeMs, 10))
 		b.WriteString(`"}}`)
 	case core.KindBinary:
