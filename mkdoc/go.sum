@@ -4,3 +4,5 @@ github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0
 github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 go.mongodb.org/mongo-driver/v2 v2.11.0 h1:phnmiCQ98UlYgwhH+xKdK6db6LOnYo4zFDJ0hrfRtiw=
 go.mongodb.org/mongo-driver/v2 v2.11.0/go.mod h1:EfSUvHutRLXJCQhZWwMUvYmzyMcrD3ml1onMeskjhpA=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=

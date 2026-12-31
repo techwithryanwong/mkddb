@@ -484,7 +484,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ### Storage I/O & formats
 
-- [ ] **M1-04 · Storage encodings: CRC32C, varints, slot/page codec** · `storage-io`
+- [x] **M1-04 · Storage encodings: CRC32C, varints, slot/page codec** · `storage-io`
   - **Depends on:** M1-01, M1-02
   - **Owns:** `internal/storage/encoding.go`, `internal/storage/slot.go` (new), `encoding_test.go`, `slot_test.go`
   - **Do:** Implement `Checksum` via `hash/crc32` Castagnoli. Implement
@@ -498,6 +498,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** CRC32C known vectors; varint round-trip/fuzz; slot header
     round-trip, bad-length rejection; page boundary/offset math table tests incl.
     slots spanning 4 KiB pages.
+  - **Evidence:** Checksum CRC32C Castagnoli, zstd Compress/Decompress (bounded), varints, 24-byte SlotHeader + hot header offsets + `.crc` page helpers; tests TestChecksumCRC32CKnownVectors, TestVarintRoundTripAndTruncation, FuzzReadVarint, TestSlotHeaderRoundTripAndValidation, TestPageCRCIndexTable, TestSealPagesAndVerifyPage, TestCompressDecompressBounded.
 
 - [ ] **M1-05 · PageCache + paged file I/O** · `storage-io`
   - **Depends on:** M1-04, M1-28
@@ -585,7 +586,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ### WAL
 
-- [ ] **M1-11 · WAL frame codec & record payloads** · `wal`
+- [x] **M1-11 · WAL frame codec & record payloads** · `wal`
   - **Depends on:** M1-01, M1-02
   - **Owns:** `internal/wal/record.go`, `record_test.go`, `record_fuzz_test.go`
   - **Do:** Implement frame encode/decode per §0 decision (CRC32C Castagnoli
@@ -598,6 +599,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** round-trip every record type; truncation at every byte boundary
     → `(nil,nil)` only for prefix-truncated tail; checksum flip → `KindCorrupt`;
     fuzz decoder (no panic, bounded alloc).
+  - **Evidence:** WAL frame encode/decode (CRC32C over lsn||payload, common header, 64 MiB cap before alloc) + typed payloads for all record types; tests TestWALFrameRoundTripAllTypes, TestWALTypedPayloadRoundTrip, TestWALFrameTruncationAndCorruption, FuzzDecodeFrame.
 
 - [ ] **M1-12 · Segmented node-level WAL, rotation, index** · `wal`
   - **Depends on:** M1-11, M1-28, M1-26
@@ -662,7 +664,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ### Transactions / MVCC
 
-- [ ] **M1-16 · Snapshot registry, visibility, leases** · `txn-snapshot`
+- [x] **M1-16 · Snapshot registry, visibility, leases** · `txn-snapshot`
   - **Depends on:** M1-02
   - **Owns:** `internal/txn/mvcc.go`, `mvcc_test.go`
   - **Do:** Implement `SnapshotRegistry` with `Register(readTS, ttl)` returning
@@ -673,8 +675,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     (`Renew(handle, ttl)`); concurrency-safe. Keep `NewSnapshotRegistry`.
   - **Accept:** concurrent register/release race; expired snapshot `KindTimeout`;
     GC not below oldest active; SafeGCTs advances after release; renew extends.
+  - **Evidence:** SnapshotRegistry with injected core.Clock, leases/expiry KindTimeout, Renew, Sweep/RunSweeper, SafeGCTs/latest commit, Visible; tests TestSnapshotRegistryLeaseExpiryRenewAndGC, TestSnapshotRegistryExpiredCheckWithoutSweep, TestSnapshotRegistryRegisterCurrent, TestSnapshotRegistryConcurrentRaceAndSweeper.
 
-- [ ] **M1-17 · UndoLog with budget spill** · `txn-undo`
+- [x] **M1-17 · UndoLog with budget spill** · `txn-undo`
   - **Depends on:** M1-01
   - **Owns:** `internal/txn/undo.go`, `undo_test.go`
   - **Do:** Implement budgeted `UndoLog` (byte budget per txn, spill to temp
@@ -684,8 +687,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     entries). Ensure no data loss.
   - **Accept:** spill path produces identical rollback sequence as in-memory;
     savepoints nested; revert error stops and surfaces; temp file cleanup; race.
+  - **Evidence:** Budgeted UndoLog with length-prefixed spill file, savepoints/release, reverse rollback with error stop, cleanup on Close; tests TestUndoLogInMemoryAndSpillRollbackEquivalent, TestUndoLogSavepointsNestedAndRelease, TestUndoLogRollbackErrorStopsAndSurfaces, TestUndoLogConcurrentRecordAndClose.
 
-- [ ] **M1-18 · LockManager with deadlock detection** · `txn-lock`
+- [x] **M1-18 · LockManager with deadlock detection** · `txn-lock`
   - **Depends on:** M1-02
   - **Owns:** `internal/txn/lockmgr.go`, `lockmgr_test.go`
   - **Do:** Sharded lock table keyed `LockKey{Collection, DocID}` (change Slot→
@@ -695,8 +699,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     `Acquire(ctx, txn, key, mode)` signature. No busy-wait.
   - **Accept:** concurrent readers/writer exclusivity; upgrade deadlock/cycle
     detection; timeout; release wakes waiters; race/fuzz high contention.
+  - **Evidence:** Sharded LockManager{Collection,DocID}, shared/exclusive/upgrade rules, FIFO queues, context/timeout, wait-for graph cycle detection -> KindDeadlock, ReleaseAll wakeups, metrics; tests TestLockManagerSharedExclusiveExclusivity, TestLockManagerUpgradeAndDeadlockDetection, TestLockManagerTimeoutCancelAndBoundedWait, TestLockManagerFIFOAndReleaseWakesWaiters, TestLockManagerUpgradeWithQueuedWriter, TestLockManagerCancelHeadWakesNextWaiter, TestLockManagerHighContentionRace, FuzzLockManagerOperations.
 
-- [ ] **M1-19 · OCC validator** · `txn-occ`
+- [x] **M1-19 · OCC validator** · `txn-occ`
   - **Depends on:** M1-01
   - **Owns:** `internal/txn/occ.go`, `occ_test.go`
   - **Do:** Redefine `ReadObservation`/`WriteObservation` to
@@ -706,6 +711,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     callback); helper `AddRead/AddWrite`; deterministic error details.
   - **Accept:** unchanged passes; read changed conflicts; write-write conflict;
     conflict details carry collection/doc; race.
+  - **Evidence:** OCCValidator with CurrentVersionFunc lookup, {Collection,DocID,Version} read/write observations, AddRead/AddWrite, deterministic KindConflict details; tests TestOCCValidateUnchangedPasses, TestOCCValidateConflictsAndDetails, TestOCCWriteWriteConflictAcrossValidations, TestOCCValidateConcurrentRace.
 
 - [ ] **M1-20 · DiskEngine + DocStore** · `storage-engine`
   - **Depends on:** M1-07, M1-08, M1-09, M1-10, M1-13, M1-14, M1-15, M1-26, M1-28
@@ -813,7 +819,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     `FuzzDecodeBSON` seed corpus (no panic, alloc bounded); large-size rejection
     before alloc; field order preserved.
 
-- [ ] **M2-02 · Extended/relaxed JSON codec** · `codec-json`
+- [x] **M2-02 · Extended/relaxed JSON codec** · `codec-json`
   - **Depends on:** M1-01
   - **Owns:** `internal/codec/json.go`, `json_test.go`
   - **Do:** `ToRelaxedJSON`, `ToExtendedJSON`, `FromJSON` supporting `$oid`,
@@ -822,6 +828,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     order (token-stream decoder, not map); size/depth limits; clear errors.
   - **Accept:** round-trip fixtures for every BSON type in both modes; field
     order preserved; invalid input errors; depth limit.
+  - **Evidence:** Relaxed/canonical Extended JSON v2 encoder and ordered token-stream decoder with $oid/$date/$numberLong/$numberInt/$numberDouble/$numberDecimal/$binary/$regularExpression/legacy $regex/$timestamp/min-max, depth/size/UTF-8 limits; tests TestJSONRoundTripAllBSONTypesBothModes, TestJSONFieldOrderAndTypedShapes, TestJSONExtendedInputForms, TestJSONInvalidInputErrors, TestJSONDepthLimit, TestJSONFieldNameLimit, FuzzFromJSON.
 
 - [ ] **M2-03 · Document helpers & field paths** · `codec-doc`
   - **Depends on:** M1-01, M2-01
@@ -1303,7 +1310,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** RFC 7677 test vector; full client/server round-trip; bad
     password/proof/nonce/iteration errors; no secrets in errors/logs; fuzz.
 
-- [ ] **M5-05 · Cursor registry** · `protocol-cursor`
+- [x] **M5-05 · Cursor registry** · `protocol-cursor`
   - **Depends on:** M1-02
   - **Owns:** `internal/protocol/cursor.go`, `cursor_test.go`
   - **Do:** CursorID random uint64; `CursorRegistry` per connection/session with
@@ -1313,8 +1320,9 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     (M8), metrics. Cursor owns source `Next`/`Close`.
   - **Accept:** batch sizes, exhaustion, kill, timeout, max cap, concurrent
     access race, cancel closes source.
+  - **Evidence:** CursorRegistry with CursorSource ownership, random IDs, bounded batches, idle timeout/sweeper, max-open overload, Kill/KillAll, tailable/awaitData hooks, metrics, SliceSource; tests TestCursorRegistryBatchSizesAndExhaustion, TestCursorRegistryKillAllAndMaxCap, TestCursorRegistryIdleTimeoutAndSweeper, TestCursorRegistryCancelClosesSource, TestCursorRegistryTailableHook, TestCursorRegistryConcurrentRace.
 
-- [ ] **M5-06 · Mongo error mapping** · `protocol-errors`
+- [x] **M5-06 · Mongo error mapping** · `protocol-errors`
   - **Depends on:** M1-02
   - **Owns:** `internal/protocol/errorcodes.go`, `errorcodes_test.go`
   - **Do:** Complete `MapError(err)` catalog: 11000 DuplicateKey, 121
@@ -1326,6 +1334,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     SQLSTATE helper stub for M12.
   - **Accept:** table per kind/detail; unknown error fallback; reply document
     shape/tests.
+  - **Evidence:** Complete MapError catalog (codes 2/6/9/13/14/22/26/48/50/59/89/91/112/117/118/121/211/244/251/259/11000 etc.), labels, ErrorReply builder/Document, SQLState stub; tests TestMapErrorCatalogTable, TestErrorReplyShapeAndLabels, TestSQLStateStub.
 
 - [ ] **M5-07 · Command dispatch (handlers over Engine seam)** · `protocol-dispatch`
   - **Depends on:** M5-02, M5-06, M2-10, M4-07
@@ -1361,7 +1370,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     reapply; different txnNumber executes; expiry; malformed lsid error;
     concurrent sessions race; restart persistence via fake store.
 
-- [ ] **M5-09 · Transport listeners** · `protocol-transport`
+- [x] **M5-09 · Transport listeners** · `protocol-transport`
   - **Depends on:** M1-02
   - **Owns:** `internal/protocol/transport.go`, `transport_test.go`
   - **Do:** `ListenerConfig` + `Listen`/`AcceptLoop`: TCP + Unix socket,
@@ -1373,6 +1382,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** TCP + Unix accept/echo; connection cap; SO_REUSEPORT two
     listeners on Linux/macOS (skip if unsupported); graceful shutdown waits
     handlers; race.
+  - **Evidence:** Listener TCP/Unix, SO_REUSEPORT workers with build-tagged fallback, TLS hook, connection cap, idle timeout, pooled buffers, graceful Shutdown, UsedBytes/stream metrics, net.Pipe helpers; tests TestTransportTCPAcceptEchoAndUsedBytes, TestTransportUnixSocket, TestTransportConnectionCap, TestTransportGracefulShutdownWaitsHandlers, TestTransportSOReusePortTwoListeners, TestTransportTLSHook, TestTransportPipePairAndConcurrentRace.
 
 - [ ] **M5-10 · Mongo connection loop** · `protocol-wire`
   - **Depends on:** M5-02, M5-04, M5-07, M5-09
@@ -1389,7 +1399,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     success/failure, CRUD via fake engine, compression on/off, malformed input
     no panic, concurrent connections race.
 
-- [ ] **M5-11 · Minimal credential store & user commands data layer** · `security-auth`
+- [x] **M5-11 · Minimal credential store & user commands data layer** · `security-auth`
   - **Depends on:** M1-02
   - **Owns:** `internal/security/auth.go`, `auth_test.go`
   - **Do:** Implement minimal user store persisted atomically in
@@ -1403,6 +1413,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** create/lookup/drop; wrong password proof fails; duplicate
     user error; persistence across reopen; SCRAM stored-key vector check;
     file permissions.
+  - **Evidence:** Atomic 0600 users.json credential store with SCRAM-SHA-256 derivation (DeriveSCRAM/CheckPassword/GetSCRAM), Create/Update/Drop/UsersInfo/Lookup, redacted info, AuthService, API-key placeholder; tests TestDeriveSCRAMKnownVector, TestUserStoreCRUDPersistenceAndPermissions, TestUserStoreAuthServiceAndCorruption.
 
 - [ ] **M5-12 · Server runtime (actor-per-shard + connection dispatch)** · `server-runtime`
   - **Depends on:** M5-09, M1-21, M2-10, M5-10
@@ -1644,7 +1655,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     entries preserved across leader changes, log matching, snapshot install,
     membership safety, linearizability; race-free.
 
-- [ ] **M8-03 · Raft transport** · `repl-transport`
+- [x] **M8-03 · Raft transport** · `repl-transport`
   - **Depends on:** M1-02
   - **Owns:** `internal/repl/transport.go`, `transport_test.go`
   - **Do:** Framed binary RPC `u32 len | u16 version | u8 msg_type | payload`,
@@ -1653,6 +1664,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     IDs, fault-injection hooks, metrics; in-memory transport for sim.
   - **Accept:** net.Pipe/TCP unit tests; pool reuse; reconnect; oversized frame
     rejection; race.
+  - **Evidence:** Framed Raft transport (len/version/msg_type/payload), TCP/TLS, per-peer pooling, in-flight backpressure, reconnect backoff, cluster/node handshake, fault hooks, metrics, InMemoryNetwork; tests TestTransportFramingRoundTripAndValidation, TestTCPTransportSendReceivePoolAndMetrics, TestTCPTransportReconnectBackoffAndFaultInjection, TestTCPTransportTLSHook, TestInMemoryNetworkAndFaults, TestTransportFramingOverNetPipe, TestTCPTransportConcurrentSendsRace.
 
 - [ ] **M8-04 · Multi-Raft** · `repl-multiraft`
   - **Depends on:** M8-02, M8-03, M8-11
@@ -1875,7 +1887,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** no oscillation under steady heat; migration preserves docs/
     snapshots; crash mid-migration resumes; bounded batch memory.
 
-- [ ] **M10-05 · TS compression codecs** · `timeseries-codec`
+- [x] **M10-05 · TS compression codecs** · `timeseries-codec`
   - **Depends on:** M1-01
   - **Owns:** `internal/timeseries/compression.go`, `compression_test.go`
   - **Do:** Delta-of-delta timestamps (FIRST/DOD), Gorilla XOR/Chimp float
@@ -1885,6 +1897,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     ratio test data.
   - **Accept:** exact round-trip bit patterns; random access within block;
     compression ratio ≥5x on typical metrics fixture; malformed input errors.
+  - **Evidence:** Chunked 128-value columnar codecs: delta-of-delta timestamps, Gorilla XOR floats (exact bits incl. NaN/-0), delta+zigzag int64, RLE uint/int, random access, deterministic malformed errors; tests TestTimestampsRoundTripAndRandomAccess, TestFloatsExactBitPatternsAndRandomAccess, TestInt64DeltaZigzagAndRLE, TestCompressionRatioTypicalMetricsFixture, TestCompressionMalformedInputErrors, FuzzDecodeColumns.
 
 - [ ] **M10-06 · TS buckets** · `timeseries-buckets`
   - **Depends on:** M10-05, M2-10
@@ -1961,7 +1974,7 @@ client loop → sim acceptance → WASM.
   - **Accept:** export/open round-trip; file copy backup; JS build check in
     script; sidecar WAL crash recovery.
 
-- [ ] **M11-02 · CRDT types** · `edge-crdt`
+- [x] **M11-02 · CRDT types** · `edge-crdt`
   - **Depends on:** M1-01, M1-02
   - **Owns:** `internal/edge/crdt.go`, `crdt_test.go`
   - **Do:** Implement version vector merge, LWWRegister merge by
@@ -1971,6 +1984,7 @@ client loop → sim acceptance → WASM.
     commutative/idempotent; schema field→CRDT type mapping + mergeDoc helper.
   - **Accept:** convergence property tests under random reorder/duplicate;
     algebraic laws; deterministic JSON/bytes encoding round-trip.
+  - **Evidence:** Convergent CRDTs: VersionVector, LWWRegister, GCounter, PNCounter, ORSet, LWWMap, RGAText with tombstones, deterministic binary/JSON encodings, CRDTSchema + MergeDoc; tests TestVersionVectorMergeLawsAndEncoding, TestLWWRegisterMergeAndTieBreak, TestCountersConvergenceAndEncoding, TestORSetConvergenceRemoveAddAndEncoding, TestLWWMapMergeAndEncoding, TestRGATextConvergenceTombstonesAndEncoding, TestMergeDocSchemaAndAssociativity, TestMergeDocCrossTypeTieBreakCommutative.
 
 - [ ] **M11-03 · Offline outbox (`PendingOp` queue)** · `edge-offline`
   - **Depends on:** M1-21, M2-12
@@ -2158,7 +2172,7 @@ client loop → sim acceptance → WASM.
 
 Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
 
-- [ ] **M12-01 · TLS/mTLS config & cert reload** · `security-tls`
+- [x] **M12-01 · TLS/mTLS config & cert reload** · `security-tls`
   - **Depends on:** M1-02
   - **Owns:** `internal/security/tls.go`, `tls_test.go`
   - **Do:** `BuildServerConfig(cfg TLSConfig) (*tls.Config, error)` (update stub
@@ -2168,8 +2182,9 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     test cert generation.
   - **Accept:** config builds/validates; reload picks new cert; mTLS rejects
     bad client cert; self-signed handshake test.
+  - **Evidence:** TLS 1.3 BuildServerConfig/WithReloader, mTLS client CA verification, ALPN, content-aware cert hot reload, client/node identity configs, self-signed/CA/cert generators; tests TestBuildServerConfigValidationAndSelfSignedHandshake, TestMTLSRejectsUntrustedClientCert, TestTLSReloadConcurrentRace.
 
-- [ ] **M12-02 · At-rest encryption, KMS, rotation (security core)** · `security-enc`
+- [x] **M12-02 · At-rest encryption, KMS, rotation (security core)** · `security-enc`
   - **Depends on:** M1-02
   - **Owns:** `internal/security/encryption.go`, `encryption_test.go`
   - **Do:** AES-256-GCM per 4 KiB page/block with random 96-bit nonce, tag
@@ -2180,6 +2195,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     tamper/nonce uniqueness/rotation/restart.
   - **Accept:** round-trip/tamper detection; nonce reuse detection in test;
     rotation with in-flight reads; LocalKMS unwrap wrong key error.
+  - **Evidence:** AES-256-GCM block/page encryption with random nonces + key id header/AAD, LocalKMS wrap/unwrap, KeyManager DEK creation/rotation/rewrap/restart state file, old-key reads, ReencryptBlock, WAL/backup helpers, zeroize; tests TestLocalKMSWrapUnwrapAndWrongKey, TestKeyManagerEncryptDecryptTamperAndNonceUniqueness, TestKeyManagerRotationInFlightReadsAndPersistence.
 
 - [ ] **M12-02b · Storage encryption integration** · `storage-engine`
   - **Depends on:** M1-20, M10-02, M12-02
@@ -2248,7 +2264,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** cross-tenant reads/writes blocked on every path; policy changes
     invalidate cache; bypass matrix passes; performance overhead smoke.
 
-- [ ] **M12-07 · Tamper-evident audit log** · `security-audit`
+- [x] **M12-07 · Tamper-evident audit log** · `security-audit`
   - **Depends on:** M1-02
   - **Owns:** `internal/security/audit.go`, `audit_test.go`
   - **Do:** Append-only hash chain `{seq, ts, principal, srcIP, action,
@@ -2260,6 +2276,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     events; tests.
   - **Accept:** chain verifies; edit/delete/reorder detected; anchor catches
     truncation; concurrent append ordering; retention.
+  - **Evidence:** Hash-chained audit log with fsync policy, atomic file persistence, external anchor checkpoints, tamper/truncation/reorder detection, archive retention with baseline verification, Search/filters, emit helpers, memory backend; tests TestAuditLogChainVerifyAndSearch, TestAuditLogTamperDetectionEditDeleteReorder, TestAuditLogAnchorCatchesTruncation, TestAuditLogConcurrentAppendOrdering, TestAuditLogRetentionAndArchive, TestMemoryAuditLog.
 
 - [ ] **M12-08 · Rate limiting & resource governor** · `security-ratelimit`
   - **Depends on:** M1-02, M4-05
@@ -2524,7 +2541,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     `KindStorageFull` before data corruption; background jobs pause and resume;
     reserved headroom keeps checkpoint/recovery possible; config validation test.
 
-- [ ] **M1-27 · Decimal128 arithmetic & numeric promotion** · `core-decimal`
+- [x] **M1-27 · Decimal128 arithmetic & numeric promotion** · `core-decimal`
   - **Depends on:** M1-01
   - **Owns:** `internal/core/decimal.go`, `decimal_test.go`
   - **Do:** Implement `Decimal128` (16-byte BID or IEEE 754 decimal128)
@@ -2536,6 +2553,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     reference vectors.
   - **Accept:** arithmetic/rounding/overflow/NaN vectors; promotion table tests;
     no precision loss in comparison/encoding round-trips.
+  - **Evidence:** Decimal128 BID parse/string/compare, add/sub/mul/div with 34-digit round-half-even, NaN/Inf/-0/overflow/underflow, numeric promotion helpers NumericAdd/Sub/Mul/Div/Avg/ToDecimal; tests TestDecimal128ParseStringAndPreservation, TestDecimal128CompareAndValueIntegration, TestDecimal128ArithmeticVectors, TestDecimal128RoundingAndOverflow, TestDecimal128Components, TestDecimal128PromotionTable.
 
 - [x] **M1-28 · VFS abstraction for OS / memory / WASM** · `storage-vfs`
   - **Depends on:** —
@@ -2582,12 +2600,13 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     weights >0, non-empty collections/operations, reject malformed specs;
     deterministic mix selection test.
 
-- [ ] **M2-DEP · Build dep: `golang.org/x/text` for collation** · `build`
+- [x] **M2-DEP · Build dep: `golang.org/x/text` for collation** · `build`
   - **Depends on:** —
   - **Owns:** `go.mod`, `go.sum`
   - **Do:** Add `golang.org/x/text` pinned version; verify `CGO_ENABLED=0 go
     build ./...`.
   - **Accept:** module checksum present; build clean.
+  - **Evidence:** golang.org/x/text v0.45.0 pinned in go.mod with go.sum checksum; CGO_ENABLED=0 go build ./... passes (all packages build clean).
 
 - [ ] **M2-15 · Collation engine & wiring** · `collation`
   - **Depends on:** M1-01, M2-DEP
@@ -2605,7 +2624,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     documented subset; index range/equality tests with collation; unsupported
     options return clear validation errors.
 
-- [ ] **M2-16 · System/reserved namespaces registry & validation** · `core-namespaces`
+- [x] **M2-16 · System/reserved namespaces registry & validation** · `core-namespaces`
   - **Depends on:** M1-02
   - **Owns:** `internal/core/namespaces.go`, `namespaces_test.go`
   - **Do:** Define reserved DBs (`admin`, `local`, `config`), system collections
@@ -2617,6 +2636,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     catalog M2-08/DDL and protocol later.
   - **Accept:** naming validation table vs MongoDB rules; reserved namespace
     classification tests; existing valid names accepted.
+  - **Evidence:** Reserved DB/collection registry (admin/local/config/encryption + system collections), classification/policy metadata, namespace name validation per MongoDB rules; tests TestValidateDatabaseName, TestValidateCollectionName, TestReservedNamespaceClassification.
 
 - [ ] **M2-17 · DDL crash recovery & orphan data GC** · `doc-catalog`
   - **Depends on:** M1-25, M1-20, M1-28
@@ -2629,7 +2649,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** crash-matrix for create/drop/rename/collMod leaves no orphan or
     half-visible collection; catalog epoch monotonic; reopen deterministic.
 
-- [ ] **M2-18 · Limits catalog enforcement** · `core-limits`
+- [x] **M2-18 · Limits catalog enforcement** · `core-limits`
   - **Depends on:** M1-02
   - **Owns:** `internal/core/limits.go`, `limits_test.go`
   - **Do:** Centralize hard limits from OPERATIONS §2 (BSON nesting depth 100,
@@ -2642,6 +2662,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     M5-02 depend on M2-18 and call its validators (no edits to their files).
   - **Accept:** every OPERATIONS §2 limit has a unit test; no off-by-one;
     error kinds/messages deterministic.
+  - **Evidence:** Centralized OPERATIONS §2 limits constants + deterministic validators for docs/depth/fields/arrays/index keys/compound indexes/aggregation/facet/write batch/message/filter/projection/sync/txn/buckets/collections/cursors; tests TestLimitsCatalogBoundaries, TestLimitHelperErrorsDeterministic, TestOperationDefaultsCatalog.
 
 - [ ] **M2-19 · Migration fidelity fixtures (`mongodump`/`mongoexport`)** · `cli`
   - **Depends on:** M2-13
