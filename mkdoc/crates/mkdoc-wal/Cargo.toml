@@ -1,0 +1,8 @@
+[package]
+name = "mkdoc-wal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mkdoc-core = { workspace = true }

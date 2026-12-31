@@ -1,0 +1,9 @@
+[package]
+name = "mkdoc-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mkdoc-core = { workspace = true }
+mkdoc-codec = { workspace = true }

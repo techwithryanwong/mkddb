@@ -28,3 +28,6 @@ __pycache__/
 !/bench/baseline/priority1_2_scorecard.md
 !/bench/baseline/suites/
 !/bench/baseline/suites/**
+
+# Rust build outputs (mkdoc)
+/mkdoc/target/

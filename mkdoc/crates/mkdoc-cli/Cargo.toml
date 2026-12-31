@@ -1,0 +1,15 @@
+[package]
+name = "mkdoc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mkdoc"
+path = "src/main.rs"
+
+[dependencies]
+mkdoc-core = { workspace = true }
+mkdoc-codec = { workspace = true }
+mkdoc-doc = { workspace = true }
+mkdoc-query = { workspace = true }

@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mkdoc-core",
+    "crates/mkdoc-codec",
+    "crates/mkdoc-storage",
+    "crates/mkdoc-wal",
+    "crates/mkdoc-txn",
+    "crates/mkdoc-index",
+    "crates/mkdoc-doc",
+    "crates/mkdoc-query",
+    "crates/mkdoc-protocol",
+    "crates/mkdoc-repl",
+    "crates/mkdoc-shard",
+    "crates/mkdoc-timeseries",
+    "crates/mkdoc-edge",
+    "crates/mkdoc-security",
+    "crates/mkdoc-observe",
+    "crates/mkdoc-server",
+    "crates/mkdoc-cli",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.92"
+authors = ["mkdoc contributors"]
+
+[workspace.dependencies]
+mkdoc-core = { path = "crates/mkdoc-core" }
+mkdoc-codec = { path = "crates/mkdoc-codec" }
+mkdoc-storage = { path = "crates/mkdoc-storage" }
+mkdoc-wal = { path = "crates/mkdoc-wal" }
+mkdoc-txn = { path = "crates/mkdoc-txn" }
+mkdoc-index = { path = "crates/mkdoc-index" }
+mkdoc-doc = { path = "crates/mkdoc-doc" }
+mkdoc-query = { path = "crates/mkdoc-query" }
+mkdoc-protocol = { path = "crates/mkdoc-protocol" }
+mkdoc-repl = { path = "crates/mkdoc-repl" }
+mkdoc-shard = { path = "crates/mkdoc-shard" }
+mkdoc-timeseries = { path = "crates/mkdoc-timeseries" }
+mkdoc-edge = { path = "crates/mkdoc-edge" }
+mkdoc-security = { path = "crates/mkdoc-security" }
+mkdoc-observe = { path = "crates/mkdoc-observe" }
+mkdoc-server = { path = "crates/mkdoc-server" }
+mkdoc-cli = { path = "crates/mkdoc-cli" }
+
+# NOTE: Skeleton has ZERO external dependencies so `cargo check` works offline.
+# Dependencies to add per phase are documented in docs/IMPLEMENTATION_PLAN.md:
+#   - codec:    serde, serde_json, bson, rand
+#   - storage:  zstd, crc32c, memmap2, parking_lot, roaring, rayon
+#   - index:    hnsw_rs / instant-distance, roaring, unicode-segmentation, rust-stemmers
+#   - security: rustls, aes-gcm, argon2, sha2, hmac, jsonwebtoken
+#   - observe:  tracing, opentelemetry, prometheus
+#   - edge:     wasmtime (optional feature)
+#   - protocol: tokio (or std threads + mio), flate2, zstd
+#   - repl:     openraft or hand-rolled Raft (see docs/DECISIONS.md)
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+debug = 1
