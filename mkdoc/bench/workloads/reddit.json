@@ -1,0 +1,623 @@
+{
+  "workload": "reddit",
+  "version": 1,
+  "description": "Reddit-like social feed workload: subscription/fan-out feeds, subreddit timelines, comment trees, votes and karma updates, full-text search, moderation log, and trending aggregates. Exercises multikey/compound indexes, high-contention counter updates ($inc on posts/comments/users/subreddits), transactional vote/comment writes, comment-tree range queries, and deep cursor pagination.",
+  "status": "specified; executed by the future bench/workloads runner (M1-24 harness extension)",
+  "deployments": {
+    "container": {
+      "hardware": "1 vCPU / 1 GiB / Linux NVMe",
+      "durability_default": "balanced",
+      "users": 50000,
+      "subreddits": 5000,
+      "posts": 250000,
+      "comments": 1000000,
+      "votes": 2000000,
+      "subscriptions": 500000,
+      "mod_log_entries": 100000,
+      "avg_subscriptions_per_user": 10,
+      "avg_comments_per_post": 4,
+      "avg_votes_per_user": 40
+    },
+    "host": {
+      "hardware": "8-16 cores / 32 GiB / NVMe",
+      "durability_default": "balanced",
+      "users": 1000000,
+      "subreddits": 100000,
+      "posts": 10000000,
+      "comments": 50000000,
+      "votes": 200000000,
+      "subscriptions": 20000000,
+      "mod_log_entries": 5000000,
+      "avg_subscriptions_per_user": 20,
+      "avg_comments_per_post": 5,
+      "avg_votes_per_user": 200
+    }
+  },
+  "seed": {
+    "base_date": "2023-01-01T00:00:00Z",
+    "span_days": 1095,
+    "user_id": "u-<000000..n>",
+    "subreddit_id": "sr-<0000..n>",
+    "post_id": "ObjectId",
+    "comment_id": "ObjectId",
+    "distributions": {
+      "userId": "zipfian(1.15) so a few users create/vote heavily",
+      "subredditId": "zipfian(1.2) over subreddits (top 100 subs ~50% of activity)",
+      "postTime": "exponential recency bias; 60% last 30 days, 40% uniform over span",
+      "postScore": "lognormal(median=15), heavy tail to 100k; ~35% of posts score <= 5",
+      "hotRank": "computed as log10(max(score,1)) + sign(score) * secondsSinceEpoch/45000 then stored float64; refreshed by job",
+      "commentDepth": "80% depth 0-2, max depth 12; parent chosen from same post earlier comments",
+      "commentScore": "lognormal(median=3), heavy tail to 20k",
+      "voteValue": {"up": 0.9, "down": 0.1},
+      "postType": {"link": 0.45, "text": 0.40, "image": 0.13, "video": 0.02},
+      "postState": {"published": 0.96, "hidden": 0.02, "removed": 0.02},
+      "commentState": {"visible": 0.97, "removed": 0.02, "deleted": 0.01},
+      "tags": "0-5 tags from zipfian set of 5000"
+    }
+  },
+  "collections": [
+    {
+      "name": "reddit_users",
+      "docCount": {"container": 50000, "host": 1000000},
+      "avgDocBytes": 520,
+      "fields": {
+        "_id": "string user id",
+        "username": "string unique (3-20)",
+        "displayName": "string",
+        "email": "string (synthetic)",
+        "createdAt": "Date",
+        "karma": "int (postKarma + commentKarma)",
+        "postKarma": "int",
+        "commentKarma": "int",
+        "goldCount": "int",
+        "flagged": "bool",
+        "prefs": {"theme": "dark|light", "locale": "string", "nsfw": "bool", "feedSort": "hot|new|top"},
+        "profile": {"bio": "string", "avatar": "string", "bannerColor": "string"}
+      }
+    },
+    {
+      "name": "reddit_subreddits",
+      "docCount": {"container": 5000, "host": 100000},
+      "avgDocBytes": 1500,
+      "fields": {
+        "_id": "string sr id",
+        "name": "string unique",
+        "title": "string",
+        "description": "string(100-2000)",
+        "category": "string (news|technology|gaming|sports|...30 categories)",
+        "tags": ["string"],
+        "subscriberCount": "int",
+        "postCount": "int",
+        "createdAt": "Date",
+        "rules": [{"title": "string", "body": "string"}],
+        "settings": {"nsfw": "bool", "restricted": "bool", "defaultSort": "hot|new|top"},
+        "moderatorIds": ["string"]
+      }
+    },
+    {
+      "name": "reddit_posts",
+      "docCount": {"container": 250000, "host": 10000000},
+      "avgDocBytes": 1400,
+      "fields": {
+        "_id": "ObjectId",
+        "subredditId": "string",
+        "authorId": "string",
+        "type": "link|text|image|video",
+        "title": "string(10-300)",
+        "url": "string|null (for link/image/video)",
+        "body": "string (for text; 0-10 KiB)",
+        "domain": "string|null",
+        "score": "int (upvotes - downvotes)",
+        "upvotes": "int",
+        "downvotes": "int",
+        "controversiality": "double 0..1",
+        "commentCount": "int",
+        "hotRank": "double",
+        "state": "published|hidden|removed",
+        "flair": "string|null",
+        "tags": ["string"],
+        "awards": [{"kind": "string", "count": "int"}],
+        "createdAt": "Date",
+        "updatedAt": "Date",
+        "editedAt": "Date|null"
+      }
+    },
+    {
+      "name": "reddit_comments",
+      "docCount": {"container": 1000000, "host": 50000000},
+      "avgDocBytes": 650,
+      "fields": {
+        "_id": "ObjectId",
+        "postId": "ObjectId",
+        "parentId": "ObjectId|null",
+        "path": "string materialized path e.g. 'a.b.c' (child ids joined, for subtree scans)",
+        "authorId": "string",
+        "body": "string(1-4000)",
+        "score": "int",
+        "controversiality": "double 0..1",
+        "depth": "int 0..12",
+        "replyCount": "int",
+        "state": "visible|removed|deleted",
+        "awards": [{"kind": "string", "count": "int"}],
+        "createdAt": "Date",
+        "updatedAt": "Date"
+      }
+    },
+    {
+      "name": "reddit_votes",
+      "docCount": {"container": 2000000, "host": 200000000},
+      "avgDocBytes": 140,
+      "fields": {
+        "_id": "ObjectId",
+        "userId": "string",
+        "targetId": "ObjectId",
+        "targetType": "post|comment",
+        "value": "int (+1|-1)",
+        "createdAt": "Date",
+        "updatedAt": "Date"
+      }
+    },
+    {
+      "name": "reddit_subscriptions",
+      "docCount": {"container": 500000, "host": 20000000},
+      "avgDocBytes": 130,
+      "fields": {
+        "_id": "ObjectId",
+        "userId": "string",
+        "subredditId": "string",
+        "sortPreference": "hot|new|top",
+        "createdAt": "Date"
+      }
+    },
+    {
+      "name": "reddit_mod_log",
+      "docCount": {"container": 100000, "host": 5000000},
+      "avgDocBytes": 420,
+      "fields": {
+        "_id": "ObjectId",
+        "subredditId": "string",
+        "moderatorId": "string",
+        "action": "remove_post|approve_post|remove_comment|ban_user|unban_user|lock_post|distinguish",
+        "targetId": "ObjectId",
+        "targetType": "post|comment|user",
+        "reason": "string",
+        "createdAt": "Date"
+      }
+    }
+  ],
+  "indexes": [
+    {"collection": "reddit_users", "name": "username_unique", "key": {"username": 1}, "options": {"unique": true}},
+    {"collection": "reddit_users", "name": "createdAt", "key": {"createdAt": -1}, "options": {}},
+    {"collection": "reddit_subreddits", "name": "name_unique", "key": {"name": 1}, "options": {"unique": true}},
+    {"collection": "reddit_subreddits", "name": "category_subscribers", "key": {"category": 1, "subscriberCount": -1}, "options": {}},
+    {"collection": "reddit_subreddits", "name": "subscriberCount", "key": {"subscriberCount": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "subreddit_state_createdAt", "key": {"subredditId": 1, "state": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "subreddit_state_hotRank", "key": {"subredditId": 1, "state": 1, "hotRank": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "subreddit_state_score", "key": {"subredditId": 1, "state": 1, "score": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "author_createdAt", "key": {"authorId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "author_state_hotRank", "key": {"authorId": 1, "state": 1, "hotRank": -1}, "options": {}},
+    {"collection": "reddit_posts", "name": "tags", "key": {"tags": 1}, "options": {}},
+    {"collection": "reddit_posts", "name": "post_text", "key": {"title": "text", "body": "text"}, "options": {"weights": {"title": 5, "body": 1}, "default_language": "english"}},
+    {"collection": "reddit_posts", "name": "domain_createdAt", "key": {"domain": 1, "createdAt": -1}, "options": {"sparse": true}},
+    {"collection": "reddit_comments", "name": "post_path", "key": {"postId": 1, "path": 1}, "options": {}},
+    {"collection": "reddit_comments", "name": "post_parent_createdAt", "key": {"postId": 1, "parentId": 1, "createdAt": 1}, "options": {}},
+    {"collection": "reddit_comments", "name": "post_state_score", "key": {"postId": 1, "state": 1, "score": -1}, "options": {}},
+    {"collection": "reddit_comments", "name": "author_createdAt", "key": {"authorId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_comments", "name": "parent_replies", "key": {"parentId": 1, "createdAt": 1}, "options": {}},
+    {"collection": "reddit_votes", "name": "user_target_unique", "key": {"userId": 1, "targetId": 1, "targetType": 1}, "options": {"unique": true}},
+    {"collection": "reddit_votes", "name": "target_type_value", "key": {"targetId": 1, "targetType": 1, "value": 1}, "options": {}},
+    {"collection": "reddit_votes", "name": "user_createdAt", "key": {"userId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_subscriptions", "name": "user_subreddit_unique", "key": {"userId": 1, "subredditId": 1}, "options": {"unique": true}},
+    {"collection": "reddit_subscriptions", "name": "subreddit_user", "key": {"subredditId": 1, "userId": 1}, "options": {}},
+    {"collection": "reddit_subscriptions", "name": "user_createdAt", "key": {"userId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_mod_log", "name": "subreddit_createdAt", "key": {"subredditId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_mod_log", "name": "moderator_createdAt", "key": {"moderatorId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "reddit_mod_log", "name": "target_createdAt", "key": {"targetId": 1, "createdAt": -1}, "options": {}}
+  ],
+  "parameterSources": {
+    "userId": {"kind": "zipf", "collection": "reddit_users", "field": "_id", "distribution": "zipfian(1.15)"},
+    "subredditId": {"kind": "zipf", "collection": "reddit_subreddits", "field": "_id", "distribution": "zipfian(1.2)"},
+    "postId": {"kind": "zipf-recent", "collection": "reddit_posts", "field": "_id", "distribution": "zipfian(1.0) over posts created in last 90 days"},
+    "commentId": {"kind": "uniform", "collection": "reddit_comments"},
+    "parentCommentIds": {"kind": "lookup", "collection": "reddit_comments", "filter": {"postId": "{{postId}}", "depth": 0}, "limit": 5},
+    "subscribedSubredditIds": {"kind": "lookup", "collection": "reddit_subscriptions", "filter": {"userId": "{{userId}}"}, "limit": 50},
+    "hotCursor": {"kind": "sampled", "note": "value sampled from seeded hotRank range for cursor page 2/3"},
+    "searchText": {"kind": "sample", "values": ["python release", "game recommendation", "world news", "cooking recipe", "hardware review", "debugging help", "linux kernel"]},
+    "now": {"kind": "clock", "note": "fixed base clock per run"},
+    "windowStart": {"kind": "relative-time", "note": "now - 7d (top week) or now - 24h (trending)"}
+  },
+  "operations": [
+    {
+      "name": "home_feed",
+      "weight": 18,
+      "phase": "read",
+      "operation": {
+        "description": "Fetch user's subscriptions (limit 50), then find posts in those subreddits sorted by hotRank. Runner may execute as two round-trips (client fanout) and optionally as an aggregation $lookup variant.",
+        "steps": [
+          {"find": "reddit_subscriptions", "filter": {"userId": "{{userId}}"}, "projection": {"subredditId": 1}, "limit": 50},
+          {"find": "reddit_posts", "filter": {"subredditId": {"$in": "{{subscribedSubredditIds}}"}, "state": "published", "createdAt": {"$gte": "{{feedWindowStart}}"}}, "sort": {"hotRank": -1}, "projection": {"title": 1, "subredditId": 1, "authorId": 1, "score": 1, "commentCount": 1, "createdAt": 1, "hotRank": 1, "type": 1, "url": 1, "domain": 1}, "limit": 25}
+        ]
+      },
+      "expectedRows": "25",
+      "indexExpected": "reddit_subscriptions.user_subreddit_unique + reddit_posts.subreddit_state_hotRank (per-subreddit merge or $in index union)",
+      "notes": "Core Reddit feed path. In the sharded/variant run, execute the $lookup aggregation form too."
+    },
+    {
+      "name": "subreddit_feed_new",
+      "weight": 12,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_posts",
+        "filter": {"subredditId": "{{subredditId}}", "state": "published", "createdAt": {"$lt": "{{createdBefore}}"}},
+        "sort": {"createdAt": -1},
+        "projection": {"title": 1, "authorId": 1, "score": 1, "commentCount": 1, "createdAt": 1, "type": 1, "domain": 1},
+        "limit": 25
+      },
+      "expectedRows": "25",
+      "indexExpected": "subreddit_state_createdAt",
+      "notes": "Pagination cursor on createdAt; include 3-page cursor variant."
+    },
+    {
+      "name": "subreddit_top_week",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_posts",
+        "filter": {"subredditId": "{{subredditId}}", "state": "published", "createdAt": {"$gte": "{{windowStart}}"}},
+        "sort": {"score": -1},
+        "projection": {"title": 1, "authorId": 1, "score": 1, "commentCount": 1, "createdAt": 1},
+        "limit": 25
+      },
+      "expectedRows": "0-25",
+      "indexExpected": "subreddit_state_score (filter window then sort by score; optionally composite subreddit_status_createdAt_score variant)",
+      "notes": "Top-of-week ranking; also run a variant using hotRank sort."
+    },
+    {
+      "name": "post_detail",
+      "weight": 10,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_posts",
+        "filter": {"_id": "{{postId}}", "state": "published"},
+        "limit": 1
+      },
+      "expectedRows": "1",
+      "indexExpected": "primary _id",
+      "notes": "Point read of full post body (warm tier for >16 KiB text/link previews)."
+    },
+    {
+      "name": "post_comments_top",
+      "weight": 8,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_comments",
+        "filter": {"postId": "{{postId}}", "state": "visible"},
+        "sort": {"score": -1},
+        "projection": {"parentId": 1, "authorId": 1, "body": 1, "score": 1, "createdAt": 1, "depth": 1, "replyCount": 1},
+        "limit": 50
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "post_state_score",
+      "notes": "Top comments by score for a post detail page."
+    },
+    {
+      "name": "comment_thread_expand",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_comments",
+        "filter": {"postId": "{{postId}}", "parentId": {"$in": "{{parentCommentIds}}"}},
+        "sort": {"parentId": 1, "createdAt": 1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "post_parent_createdAt",
+      "notes": "Replies for expanded top-level comments."
+    },
+    {
+      "name": "comment_subtree_recent",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_comments",
+        "filter": {"postId": "{{postId}}", "path": {"$regex": "^{{parentPath}}\\."}, "createdAt": {"$gte": "{{windowStart}}"}},
+        "sort": {"createdAt": -1},
+        "limit": 50
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "post_path (prefix scan on path)",
+      "notes": "Materialized-path subtree prefix query; tests regex prefix bounds / index range conversion."
+    },
+    {
+      "name": "user_profile_posts",
+      "weight": 5,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_posts",
+        "filter": {"authorId": "{{userId}}", "state": {"$in": ["published", "hidden"]}},
+        "sort": {"createdAt": -1},
+        "projection": {"title": 1, "subredditId": 1, "score": 1, "commentCount": 1, "createdAt": 1},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "author_createdAt",
+      "notes": "Profile overview tab."
+    },
+    {
+      "name": "user_profile_comments",
+      "weight": 4,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_comments",
+        "filter": {"authorId": "{{userId}}", "state": "visible"},
+        "sort": {"createdAt": -1},
+        "projection": {"postId": 1, "body": 1, "score": 1, "createdAt": 1},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "author_createdAt",
+      "notes": "Profile comments tab."
+    },
+    {
+      "name": "user_votes_lookup",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_votes",
+        "filter": {"userId": "{{userId}}", "createdAt": {"$gte": "{{windowStart}}"}},
+        "sort": {"createdAt": -1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "user_createdAt",
+      "notes": "Vote history / duplicate-vote UI state."
+    },
+    {
+      "name": "vote_upsert_and_apply",
+      "weight": 9,
+      "phase": "write",
+      "transaction": "multi-document transaction: upsert vote + $inc target score + author karma",
+      "operation": {
+        "transaction": [
+          {
+            "update": "reddit_votes",
+            "updates": [
+              {"q": {"userId": "{{userId}}", "targetId": "{{postId}}", "targetType": "post"}, "u": {"$set": {"value": 1, "updatedAt": "{{now}}"}, "$setOnInsert": {"createdAt": "{{now}}"}}, "upsert": true}
+            ]
+          },
+          {
+            "update": "reddit_posts",
+            "updates": [
+              {"q": {"_id": "{{postId}}"}, "u": {"$inc": {"score": 1, "upvotes": 1}}}
+            ]
+          },
+          {
+            "update": "reddit_users",
+            "updates": [
+              {"q": {"_id": "{{postAuthorId}}"}, "u": {"$inc": {"karma": 1, "postKarma": 1}}}
+            ]
+          }
+        ],
+        "writeConcern": {"w": 1, "j": true}
+      },
+      "expectedRows": "3 documents changed (or vote unchanged + 2)",
+      "indexExpected": "reddit_votes.user_target_unique (upsert unique), primary _id on posts/users",
+      "notes": "Hot contention benchmark. Run variants: (a) transaction as above, (b) non-transactional 3-op sequence for failure/idempotency measurement, (c) duplicate vote (same user/target re-vote) hitting upsert unique path."
+    },
+    {
+      "name": "vote_flip",
+      "weight": 3,
+      "phase": "write",
+      "operation": {
+        "transaction": [
+          {"update": "reddit_votes", "updates": [{"q": {"userId": "{{userId}}", "targetId": "{{postId}}", "targetType": "post"}, "u": {"$set": {"value": -1, "updatedAt": "{{now}}"}}}]},
+          {"update": "reddit_posts", "updates": [{"q": {"_id": "{{postId}}"}, "u": {"$inc": {"score": -2, "upvotes": -1, "downvotes": 1}}}]}
+        ]
+      },
+      "expectedRows": "2 documents changed",
+      "indexExpected": "reddit_votes.user_target_unique, primary _id",
+      "notes": "Changing vote sign; also measures conflict retries on same target."
+    },
+    {
+      "name": "create_post",
+      "weight": 3,
+      "phase": "write",
+      "transaction": "insert post + $inc subreddit postCount (+ author post count if tracked)",
+      "operation": {
+        "transaction": [
+          {
+            "insert": "reddit_posts",
+            "documents": [
+              {"_id": "{{newPostId}}", "subredditId": "{{subredditId}}", "authorId": "{{userId}}", "type": "text", "title": "{{newTitle}}", "url": null, "body": "{{newBody}}", "domain": null, "score": 1, "upvotes": 1, "downvotes": 0, "controversiality": 0, "commentCount": 0, "hotRank": "{{computedHotRank}}", "state": "published", "flair": null, "tags": ["{{tag}}"], "awards": [], "createdAt": "{{now}}", "updatedAt": "{{now}}", "editedAt": null}
+            ]
+          },
+          {
+            "update": "reddit_subreddits",
+            "updates": [{"q": {"_id": "{{subredditId}}"}, "u": {"$inc": {"postCount": 1}}}]
+          }
+        ]
+      },
+      "expectedRows": "1 insert + 1 update",
+      "indexExpected": "primary _id + all reddit_posts secondary/text/tag indexes + subreddit primary",
+      "notes": "Insert crosses multiple indexes (incl. text); watch index build/update cost."
+    },
+    {
+      "name": "create_comment",
+      "weight": 6,
+      "phase": "write",
+      "transaction": "insert comment + $inc post.commentCount + $inc user commentKarma",
+      "operation": {
+        "transaction": [
+          {
+            "insert": "reddit_comments",
+            "documents": [
+              {"_id": "{{newCommentId}}", "postId": "{{postId}}", "parentId": "{{parentId}}", "path": "{{parentPath}}.{{newCommentId}}", "authorId": "{{userId}}", "body": "{{commentBody}}", "score": 1, "controversiality": 0, "depth": "{{parentDepthPlusOne}}", "replyCount": 0, "state": "visible", "awards": [], "createdAt": "{{now}}", "updatedAt": "{{now}}"}
+            ]
+          },
+          {"update": "reddit_posts", "updates": [{"q": {"_id": "{{postId}}"}, "u": {"$inc": {"commentCount": 1}}}]},
+          {"update": "reddit_users", "updates": [{"q": {"_id": "{{userId}}"}, "u": {"$inc": {"commentKarma": 1, "karma": 1}}}]}
+        ]
+      },
+      "expectedRows": "1 insert + 2 updates",
+      "indexExpected": "reddit_comments post_path/post_parent_createdAt/post_state_score/author_createdAt; primary _id posts/users",
+      "notes": "Reply creation updates parent replyCount in a variant ($inc parent.replyCount)."
+    },
+    {
+      "name": "edit_post",
+      "weight": 3,
+      "phase": "write",
+      "operation": {
+        "update": "reddit_posts",
+        "updates": [
+          {"q": {"_id": "{{postId}}", "authorId": "{{userId}}", "state": "published"}, "u": {"$set": {"title": "{{newTitle}}", "body": "{{newBody}}", "editedAt": "{{now}}", "updatedAt": "{{now}}"}}}
+        ]
+      },
+      "expectedRows": "modified 0-1",
+      "indexExpected": "primary _id; text index update on title/body",
+      "notes": "Text index re-indexing cost."
+    },
+    {
+      "name": "soft_delete_post",
+      "weight": 2,
+      "phase": "write",
+      "operation": {
+        "update": "reddit_posts",
+        "updates": [
+          {"q": {"_id": "{{postId}}"}, "u": {"$set": {"state": "removed", "updatedAt": "{{now}}"}}}
+        ]
+      },
+      "expectedRows": "modified 0-1",
+      "indexExpected": "primary _id + subreddit state indexes (state key changes)",
+      "notes": "Moderation state change; variant deletes comments/subscriptions in a transaction."
+    },
+    {
+      "name": "subscribe_upsert",
+      "weight": 2,
+      "phase": "write",
+      "operation": {
+        "transaction": [
+          {"update": "reddit_subscriptions", "updates": [{"q": {"userId": "{{userId}}", "subredditId": "{{subredditId}}"}, "u": {"$setOnInsert": {"_id": "{{newSubId}}", "sortPreference": "hot", "createdAt": "{{now}}"}}, "upsert": true}]},
+          {"update": "reddit_subreddits", "updates": [{"q": {"_id": "{{subredditId}}"}, "u": {"$inc": {"subscriberCount": 1}}}]}
+        ]
+      },
+      "expectedRows": "0-1 insert + 1 update",
+      "indexExpected": "user_subreddit_unique (upsert), primary _id subreddit",
+      "notes": "Also run unsubscribe (delete + $inc -1) variant; rounds subscriberCount under concurrency."
+    },
+    {
+      "name": "subreddit_search_text",
+      "weight": 5,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_posts",
+        "filter": {"$text": {"$search": "{{searchText}}"}, "subredditId": "{{subredditId}}", "state": "published"},
+        "projection": {"title": 1, "score": 1, "subredditId": 1, "authorId": 1, "createdAt": 1, "textScore": {"$meta": "textScore"}},
+        "sort": {"textScore": {"$meta": "textScore"}},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "post_text",
+      "notes": "FTS + subreddit filter; measures post-filtered BM25."
+    },
+    {
+      "name": "trending_subreddits",
+      "weight": 2,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "reddit_posts",
+        "pipeline": [
+          {"$match": {"createdAt": {"$gte": "{{windowStart}}"}}, "state": "published", "subredditId": {"$in": "{{activeSubredditIds}}"}},
+          {"$group": {"_id": "$subredditId", "posts": {"$sum": 1}, "score": {"$sum": "$score"}, "comments": {"$sum": "$commentCount"}}},
+          {"$sort": {"score": -1}},
+          {"$limit": 20}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "20",
+      "indexExpected": "subreddit_state_createdAt (scatter across active subs) or createdAt index",
+      "notes": "Trending aggregate; compare with continuous-aggregate/rollup variant later."
+    },
+    {
+      "name": "subreddit_mod_log",
+      "weight": 2,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_mod_log",
+        "filter": {"subredditId": "{{subredditId}}", "createdAt": {"$gte": "{{windowStart}}"}},
+        "sort": {"createdAt": -1},
+        "limit": 50
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "subreddit_createdAt",
+      "notes": "Moderation log page."
+    },
+    {
+      "name": "subreddit_meta",
+      "weight": 2,
+      "phase": "read",
+      "operation": {
+        "find": "reddit_subreddits",
+        "filter": {"_id": "{{subredditId}}"},
+        "limit": 1
+      },
+      "expectedRows": "1",
+      "indexExpected": "primary _id",
+      "notes": "Subreddit header/rules fetch."
+    },
+    {
+      "name": "hot_rank_refresh_batch",
+      "weight": 1,
+      "phase": "background-write",
+      "operation": {
+        "description": "Recompute hotRank for posts updated in the last hour (batched updateMany / bulkWrite by post ids in batches of 100).",
+        "bulkWrite": "reddit_posts",
+        "opsPerBatch": 100,
+        "forms": [
+          {"updateOne": {"filter": {"_id": "{{postId}}", "updatedAt": {"$gte": "{{hourAgo}}"}, "state": "published"}, "update": {"$set": {"hotRank": "{{computedHotRank}}"}}}}
+        ],
+        "ordered": false
+      },
+      "expectedRows": "100 modified",
+      "indexExpected": "primary _id + hotRank index entry updates",
+      "notes": "Background ranking job; measures write amplification on hotRank index."
+    }
+  ],
+  "workloadMixes": {
+    "browse_read_heavy": {"read": 0.82, "write": 0.12, "aggregate": 0.04, "background-write": 0.02},
+    "mixed_session": {"read": 0.65, "write": 0.25, "aggregate": 0.08, "background-write": 0.02},
+    "vote_storm": {"read": 0.35, "write": 0.60, "aggregate": 0.03, "background-write": 0.02}
+  },
+  "durabilityVariants": [
+    {"name": "balanced_default", "collection_durability": "balanced"},
+    {"name": "strict_writes", "collection_durability": "strict"},
+    {"name": "fast_writes", "collection_durability": "fast"}
+  ],
+  "correctnessChecks": [
+    "Vote unique index prevents duplicate (userId,targetId,targetType); upsert returns one document.",
+    "Score/karma increments are atomic: after run, post.score == upvotes - downvotes and user.karma == postKarma + commentKarma.",
+    "Home feed only returns posts from subscribed subreddits and only state=published.",
+    "Comment tree queries match a reference tree built from parentId/path.",
+    "Moderation soft-delete hides posts from feeds but preserves document for audit.",
+    "Text search returns only documents matching query terms and state=published within the subreddit filter."
+  ],
+  "performance": {
+    "measure": [
+      "feed/home ops/s and p50/p95/p99 at c=1 and c=16/64",
+      "comment tree/thread query latency and rows examined",
+      "vote/comment transaction commit latency, conflict/retry rate, aborted txns",
+      "hot counter contention (top 100 posts/users) tail latency",
+      "process RSS and kernel page cache; memory stability under 10M+ docs",
+      "on-disk bytes, index bytes, text index size, write amplification",
+      "aggregate latency and spill/memory budget use",
+      "replication/wal group-commit batching under mixed writes",
+      "crash recovery time at 1M posts / 5M comments dataset"
+    ],
+    "reporting": "Follow docs/BENCHMARKS.md §4 (2 warmup passes, 5 measured runs, median + min/max, JSON results, state durability tier and hardware). Compare against MongoDB 7.0/8.0 with identical collections/indexes and dataset scale.",
+    "notes": [
+      "Run browse_read_heavy, mixed_session and vote_storm separately; report latency per mix and per operation.",
+      "For vote/comment write transactions report both commit path and conflict retry histogram.",
+      "Measure warm feed (read-your-writes/after-warmup) and cold-start feed latency separately.",
+      "No new numeric targets in this file; targets remain in docs/BENCHMARKS.md."
+    ]
+  }
+}

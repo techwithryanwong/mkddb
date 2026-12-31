@@ -41,7 +41,9 @@ type Operator interface {
 //   - Streaming with backpressure: bounded channel between stages; a slow client
 //     stalls the pipeline without unbounded buffering
 //   - Memory budget per query: hash tables/sorts spill to temporary files when
-//     over budget (allowDiskUse); accounting via a per-query arena
+//     over budget (allowDiskUse) via SpillManager (spill.go; task M4-10:
+//     quotas, crash GC, encryption hook, allowDiskUse:false enforcement);
+//     accounting via a per-query arena
 //   - Cancellation: context.Context deadline/cancel checked at batch boundaries
 //     and inside long loops; returns core.KindTimeout; disconnect cancels
 //   - Parallelism: intra-query parallelism for scans/aggregates/joins on large

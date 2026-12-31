@@ -25,11 +25,14 @@ const (
 //
 // Payload starts with RecordType:u8 followed by type-specific fields (little-endian).
 type Record struct {
-	LSN     core.LSN
-	TxnID   core.TxnID
-	HasTxn  bool
-	Type    RecordType
-	Payload []byte
+	LSN   core.LSN
+	TxnID core.TxnID
+	// CollectionID scopes this record to a collection in the node-level WAL
+	// (D27; records from multiple collections may share one transaction batch).
+	CollectionID core.CollectionID
+	HasTxn       bool
+	Type         RecordType
+	Payload      []byte
 }
 
 // EncodeFrame encodes the record as a length-prefixed, CRC32C-protected frame.

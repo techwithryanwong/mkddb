@@ -189,3 +189,94 @@ AI features are off by default and require opt-in. Details: `docs/SECURITY.md`.
 it. Targets are split into single-connection latency and throughput at stated
 concurrency, with explicit hardware/durability/fsync assumptions. Baseline MongoDB
 config and dataset sizes are part of the methodology.
+
+## D24 — Client strategy: MongoDB drivers primary; reuse PouchDB for offline web
+**Status:** decided.
+**Decision:** online clients are the official **MongoDB drivers**, `mongosh`,
+ODMs (Mongoose/Prisma), Compass and BI tooling via the wire protocol — server-side
+compatibility only; no general-purpose client library is written. Offline sync:
+native/embedded apps use the embedded mkdoc engine (Go/WASM) + the thin sync loop
+from OFFLINE_SYNC.md; web/JS apps can reuse **PouchDB** through an optional
+**CouchDB Replication Protocol** subset frontend (M11b, stretch). Sync endpoints
+are plain HTTPS JSON/SSE (`/sync/v1/*`) for other languages. Secondary frontends
+(REST, SQL wire, Redis/RESP) come later.
+**Why:** leverage mature, well-maintained ecosystems (MongoDB drivers for online
+use; PouchDB for local-first JS) instead of building and maintaining our own.
+**Revisit:** revisit CouchDB-compat priorities after M11 native sync lands.
+
+## D25 — Offline sync model: local-first, scoped, checkpointed, explicit conflicts
+**Status:** decided (normative spec: docs/OFFLINE_SYNC.md).
+**Decision:** client keeps a durable local database + append-only outbox
+(`opId` idempotency key `(clientId, opId)`) applied atomically with local writes;
+per-scope pull/push with opaque checkpoints persisted with applied state;
+resumable paginated bootstrap at a frozen checkpoint then incremental deltas + SSE
+live stream; server-authoritative scopes (collection + filter + projection,
+ANDed with RBAC/ABAC + document-level policy). Conflict policy per
+collection/field: default `reject` + client rebase (OCC `baseVersion`), per-field
+LWW (server-clamped HLC + clientId tiebreak), `merge_ops`, CRDT types (LWW-
+register, PN-counter, OR-set, LWW-map, RGA text) or custom WASM resolver; unique
+constraints rejected as `duplicate_key`; deletes carry `baseVersion` and
+tombstones are retained >= tombstoneRetentionSecs (default 30 days) with
+`resyncRequired` for stale checkpoints. Best practices adopted from CouchDB/
+PouchDB replication (checkpoints, pull→push loop, conflict siblings, upsert on
+409), Firestore offline (persistent cache cap, pending queue, local queries,
+fromCache), Electric shapes (scoped sync, auth) and CRDTs (Automerge/Yjs).
+**Why:** zero data loss, predictable convergence, bounded resource use on low-end
+clients, and clear security boundaries.
+
+## D26 — Sync retention matrix, incarnation/authz epochs, purge propagation & sharded scope ordering
+**Status:** decided (normative details: docs/OFFLINE_SYNC.md §5.1, §6.4, §9;
+retention enforced via `core.Config.Sync`). Refines D25.
+
+**Decision:**
+- **Retention matrix:** `OplogRetentionSecs`, `TombstoneRetentionSecs`,
+  `IdempotencyRetentionSecs`, `ConflictSiblingRetentionSecs` all default to
+  **30 days** and must satisfy `Oplog ≥ Tombstone ≥ longest supported offline
+  window` and `Idempotency ≥ offline/retry window` (startup validation rejects
+  inconsistent values). `Config.SnapshotLease` stays 5 minutes (MVCC snapshot
+  lifetime, not a sync window). MVCC `history.dat` GC prunes below the minimum of
+  the oldest active snapshot and the oldest oplog/sync watermark that still needs
+  pre-images. Losing conflict revisions are retained for
+  `ConflictSiblingRetentionSecs`, capped per document (default 10).
+- **Chained edits & offline transactions:** ops on a document already having
+  pending local edits carry `prevOpId` (server chains on the parent's version;
+  parent conflict → `dependency_failed`, rebase the chain as a unit). Offline
+  multi-document transactions use `txnGroupID` + `atomic` (≤100 ops, one server
+  transaction/oplog txn, all-or-nothing, `groupStatus`).
+- **Checkpoint identity:** checkpoints carry `clusterId`, `incarnation`
+  (incremented on restore/PITR/new data dir) and `authzEpoch` (incremented on any
+  RBAC/ABAC/policy change); mismatch returns `resyncRequired` with reason
+  `server_restored` / `authz_changed` (plus `scope_changed`, `tombstone_gap`).
+- **Scopes:** persisted in `_sync_scopes`, compiled predicates; caps: 32
+  scopes/client, 16 collections/scope, filter depth 20, 64 projection fields;
+  evaluation only for scopes referencing the changed collection with metrics;
+  derived `scope_exit` events when a document leaves a scope/ACL.
+- **Sharded scope ordering:** oplog entries carry `ClusterTime` (HLC, monotonic
+  through Raft/config), `ShardID`, op index; the sync coordinator merges per-shard
+  scope streams in `(ClusterTime.wallMs, ClusterTime.logical, ShardID, opIndex)`
+  order, returns one strictly increasing scope stream + watermark checkpoint;
+  cross-shard transaction entries share `TxnID`/`ClusterTime` and arrive
+  contiguously; compacted shard logs → `resyncRequired(tombstone_gap)`.
+- **Purge / right-to-be-forgotten (D21/D22):** admin purge removes doc + MVCC
+  history + tombstone, writes a durable purge record/purge log retained at least
+  as long as backups/PITR, emits scope-exit/delete events to offline clients, and
+  is replayed after backup/PITR restore; backup rotation drops backups still
+  containing purged data within the configured retention; legal hold is an
+  explicit recorded policy. Offline local cache/outbox are encrypted at rest;
+  `device_revoked` wipes local data; purge/wipe/CouchDB-compat auth details in
+  SECURITY.md §9.
+- **Targets:** offline-sync numeric targets live in BENCHMARKS.md §2.1.
+
+## D27 — Node-level WAL for multi-collection atomicity
+**Status:** decided (audit gap G1, 2026-12-30).
+**Decision:** The storage WAL is node-level at `<data_dir>/wal/`; every record
+carries its `CollectionID`, and a single commit sequencer/group committer serves
+the node. A transaction touching multiple collections is one atomic WAL batch and
+replays atomically across collections. Sharded deployments have one data dir/WAL
+per shard node; this does not conflict with D15's separate Raft log.
+**Why:** Per-collection WAL streams cannot provide atomic multi-collection
+transactions without an extra durable coordinator; node-level WAL keeps the
+simple single-fsync commit path on low hardware.
+**Revisit:** if write contention on one commit queue becomes a bottleneck after
+M5 benchmarks, shard the sequencer by collection *sets* with an explicit
+cross-set transaction coordinator.

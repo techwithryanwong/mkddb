@@ -8,8 +8,11 @@ package storage
 //	<collection>/hot-<width>.dat       one file per active slot width (64,256,1024,4096,16384,32768)
 //	<collection>/used-<width>.bits     derived used-slot bitmap per class (rebuildable)
 //	<collection>/history.dat           MVCC pre-images / version records
-//	<collection>/wal/                  WAL segments wal.NNNNNN
 //	<collection>/index/<name>.{btree,hash,...}
+//
+// The storage WAL is node-level at <data_dir>/wal/ (D27), not per collection.
+// Per-collection hot files also have a derived hot-<width>.crc sidecar
+// (CRC32C per 4 KiB page; see task M1-04/M1-07).
 //
 // Layout of a hot-<width>.dat file:
 //

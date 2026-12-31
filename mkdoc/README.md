@@ -17,7 +17,8 @@ MongoDB / Couchbase / DynamoDB-class systems, especially on **low hardware**
 - **ACID** multi-document transactions (MVCC snapshot isolation), OCC + row locks,
   group-commit WAL with per-collection durability tiers, causal reads.
 - **Multi-Raft replication** (dedicated Raft log), replica sets, change streams,
-  sharding, time-series, edge/embedded mode with CRDT sync, WASM UDFs (wazero),
+  sharding, time-series, embedded/local-first mode with **scoped offline sync**
+  (durable outbox, checkpoints, conflict policies, CRDTs), WASM UDFs (wazero),
   backup + PITR, security (TLS, RBAC/ABAC, audit, documented searchable
   encryption), observability, and opt-in AI features.
 
@@ -27,9 +28,11 @@ and the standard library only. Every subsystem has stub types/interfaces and
 
 ## Docs (sources of truth)
 
+- [docs/WHY_US.md](docs/WHY_US.md) — the positive case for mkdoc: advantages,
+  low-hardware story, built-in capabilities, and client ecosystem.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — **normative design**: identity,
   storage layout, I/O + memory, MVCC/history, concurrency, failure model.
-- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — milestones M0–M13
+- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — milestones M0–M13 (+ optional M11b)
   with tasks, owning packages, acceptance criteria, indicative effort.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — **single source of truth** for all
   numeric targets, baseline MongoDB config, methodology.
@@ -37,7 +40,17 @@ and the standard library only. Every subsystem has stub types/interfaces and
   aggregation subset, `$regex` RE2 limits, driver test matrix.
 - [docs/SECURITY.md](docs/SECURITY.md) — secure defaults, auth sequencing,
   encryption/searchable-encryption leakage model, audit, supply chain.
-- [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs D1–D23.
+- [docs/OFFLINE_SYNC.md](docs/OFFLINE_SYNC.md) — **offline sync spec & best
+  practices**: scopes, checkpoints, durable outbox, idempotent push/pull,
+  conflict policies/CRDTs, tombstones/resync, optional CouchDB/PouchDB
+  replication compatibility.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md) — configuration/flags, hard limits &
+  defaults, error-code catalog, CLI reference, admin API, backup/PITR/upgrade/
+  purge procedures, runbooks.
+- [docs/REST_API.md](docs/REST_API.md) — planned REST/HTTP data API (M12).
+- [docs/SQL_FRONTEND.md](docs/SQL_FRONTEND.md) — planned SQL-for-documents
+  syntax, lowering to the shared IR, pgwire frontend (M4/M12).
+- [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs D1–D26.
 
 ## Layout
 
@@ -54,11 +67,11 @@ mkdoc/
     index/       B+tree, hash, multikey, FTS, vector, geo, bitmap, bloom/zone maps, TTL, builds (keyed by stable DocID)
     doc/         collections, primary index (_id -> DocID), CRUD, update operators, filters, projection, sort, validation, schema evolution
     query/       IR, MQL + SQL frontends, optimizer, stats, vectorized executor, aggregation, vector/graph search, explain, caches
-    protocol/    Mongo wire, SCRAM auth, cursors, error codes, transport, SQL/REST/Redis frontends, compression
+    protocol/    Mongo wire, SCRAM auth, cursors, error codes, transport, SQL/REST/Redis frontends, optional CouchDB replication frontend, compression
     repl/        Raft (dedicated log), multi-raft, transport, oplog, change streams, replica set, cross-region
     shard/       router, shard keys, chunks/migration/balancer, resharding, zones
     timeseries/  buckets, retention, continuous aggregates, compression
-    edge/        embedded API, CRDTs, sync, offline queue, WASM runtime (wazero)
+    edge/        embedded API, offline sync (scopes, checkpoints, pull/push, durable outbox), CRDTs, WASM runtime (wazero)
     backup/      full/incremental backup, restore, verify, point-in-time recovery
     security/    TLS, at-rest + field-level + searchable encryption, auth, RBAC/ABAC, audit, rate limiting
     observe/     metrics, tracing, slow log, index advisor, regression detection, NL query, admin API
@@ -71,6 +84,16 @@ mkdoc/
   admin-ui/      admin web UI placeholder
 ```
 
+## Clients
+
+- **Online:** official **MongoDB clients** — drivers (Go, Node.js, Python, Java,
+  C#, …), `mongosh`, ODMs, Compass — via the wire protocol; mkdoc implements the
+  server side only.
+- **Offline:** the embedded mkdoc engine (Go/WASM) + the `/sync/v1` protocol, or
+  **PouchDB/CouchDB replication compatibility** (optional M11b) for web/JS apps.
+  See [docs/OFFLINE_SYNC.md](docs/OFFLINE_SYNC.md).
+- Planned secondary frontends: REST/HTTP, SQL wire, Redis/RESP compatibility.
+
 ## Build
 
 ```bash
@@ -78,13 +101,14 @@ cd mkdoc
 go build ./...        # skeleton builds with zero external dependencies
 go vet ./...
 go test ./...         # 5 basic tests for now
+./scripts/check.sh    # gofmt + vet + build + test -race (CI-equivalent)
 ```
 
 `mkdoc` is a **nested Go module**: run Go commands from `mkdoc/`. The repository
 root's `go test ./...` does not include it. CI must run (working directory
 `mkdoc/`): `gofmt -l ./cmd ./internal`, `go vet ./...`, `go build ./...`,
-`go test ./... -race -count=1`. (Add the GitHub Actions workflow once the push
-token has `workflow` scope.)
+`go test ./... -race -count=1` — run locally with `./scripts/check.sh` (the
+GitHub Actions workflow file can be added once the push token has `workflow` scope).
 
 ## Dependencies policy
 

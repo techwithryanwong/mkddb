@@ -14,7 +14,8 @@ type SegmentID uint64
 //   - segment header: magic, format version, segment id, base LSN
 //   - append with a single Write; preallocate to avoid fragmentation
 //   - rotation at core.Config.WALSegmentBytes, maintain `wal.index`
-//   - multi-stream support: one stream of segments per shard
+//   - node-level WAL at <data_dir>/wal (D27); records carry CollectionID; one
+//     stream per node, one data dir/WAL per shard node
 //   - fsync coordination with group commit
 //   - safe deletion only after the checkpoint LSN has passed all records in the segment
 type SegmentWriter struct {

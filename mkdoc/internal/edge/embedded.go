@@ -8,6 +8,8 @@ package edge
 //   - single-file snapshot format: a `.mkdoc` file = manifest + hot/warm data +
 //     indexes (checkpointed) for easy copy/backup; runtime still uses a sidecar WAL
 //   - build tags: tiny footprint build (exclude server/protocol/tls packages)
+//   - storage/WAL use the storage.VFS abstraction (M1-28) so GOOS=js WASM can
+//     persist via OPFS/IndexedDB and the in-memory adapter backs tests
 //   - graceful Close: checkpoint + release data dir lock
 //
 // Public API sketch (Go):

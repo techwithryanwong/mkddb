@@ -1,6 +1,6 @@
 package query
 
-// MQL -> LogicalPlan frontend.
+// MQL -> LogicalPlan frontend (primary query language).
 //
 // Parses Mongo-style filter documents, projection, sort, and aggregation
 // pipeline JSON into LogicalPlan. This file only translates; it never touches

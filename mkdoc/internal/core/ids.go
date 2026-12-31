@@ -32,7 +32,12 @@ func init() {
 }
 
 // NewObjectID generates a fresh ObjectId.
-// TODO(M2): shard the counter per worker goroutine to avoid the atomic on hot paths.
+//
+// M1 decision: the 3-byte counter is a single process-wide atomic. It is
+// worker-safe and guarantees uniqueness across concurrent generators without
+// per-P partitioning (sharding is deferred until profiling shows contention on
+// the id-generation hot path). The random 5-byte process value plus random
+// counter seed prevent collisions across restarts.
 func NewObjectID() ObjectID {
 	var id ObjectID
 	binary.BigEndian.PutUint32(id[0:4], uint32(time.Now().Unix()))
@@ -41,6 +46,14 @@ func NewObjectID() ObjectID {
 	id[9] = byte(c >> 16)
 	id[10] = byte(c >> 8)
 	id[11] = byte(c)
+	return id
+}
+
+// NewObjectIDAt generates a fresh ObjectId whose timestamp field is nowMs
+// (milliseconds since the Unix epoch). Mainly useful for tests and imports.
+func NewObjectIDAt(nowMs int64) ObjectID {
+	id := NewObjectID()
+	binary.BigEndian.PutUint32(id[0:4], uint32(nowMs/1000))
 	return id
 }
 

@@ -1,0 +1,587 @@
+{
+  "workload": "logging_analytics",
+  "version": 1,
+  "description": "High-volume observability/log-analytics workload: time-series log events and metrics, distributed trace spans, audit events, batched ingestion, recent-error dashboards, trace lookups, percentile latency aggregates, per-minute error rates, and retention jobs. Exercises time-series buckets/compression, time-range aggregates, high write throughput, TTL/retention, and bounded-memory analytical queries.",
+  "status": "specified; executed by the future bench/workloads runner (M1-24 harness extension)",
+  "deployments": {
+    "container": {
+      "hardware": "1 vCPU / 1 GiB / Linux NVMe",
+      "durability_default": "balanced",
+      "span_days": 7,
+      "services": 60,
+      "hosts": 300,
+      "log_event_docs": 2000000,
+      "metric_point_docs": 10000000,
+      "span_docs": 500000,
+      "audit_docs": 200000,
+      "events_per_sec_target": 2000,
+      "retention": {"log_events_days": 7, "metrics_days": 30, "spans_days": 7, "audit_days": 90}
+    },
+    "host": {
+      "hardware": "8-16 cores / 32 GiB / NVMe",
+      "durability_default": "balanced",
+      "span_days": 30,
+      "services": 500,
+      "hosts": 5000,
+      "log_event_docs": 100000000,
+      "metric_point_docs": 500000000,
+      "span_docs": 20000000,
+      "audit_docs": 5000000,
+      "events_per_sec_target": 50000,
+      "retention": {"log_events_days": 30, "metrics_days": 90, "spans_days": 14, "audit_days": 365}
+    }
+  },
+  "seed": {
+    "base_date": "2026-01-01T00:00:00Z",
+    "note": "Queries use a fixed run clock (now) and inclusive [from, to) ranges; generator emits deterministic timestamps over the deployment span ending at now so filters hit predictable buckets.",
+    "id_format": {"traceId": "32 hex chars (W3C trace id)", "spanId": "16 hex chars", "requestId": "UUID-like string"},
+    "distributions": {
+      "ts": "uniform over span with diurnal (sine) traffic pattern; last 24h denser for query realism",
+      "service": "zipfian(1.0) over services (checkout, auth, search, payments top)",
+      "host": "uniform over hosts; each host pinned to one service",
+      "env": {"prod": 0.85, "staging": 0.10, "dev": 0.05},
+      "level": {"debug": 0.18, "info": 0.62, "warn": 0.13, "error": 0.06, "fatal": 0.01},
+      "logger": "package/class component name (20-80 per service)",
+      "httpStatus": {"200": 0.90, "201": 0.02, "204": 0.02, "301": 0.01, "400": 0.02, "401": 0.005, "403": 0.005, "404": 0.01, "429": 0.003, "500": 0.008, "503": 0.004},
+      "latencyMs": "lognormal(median 35ms, p95 480ms, p99 1800ms, max 30000ms); error requests ~4x slower",
+      "message": "templated service/logger log strings with variable ids; includes phrases like 'request completed', 'connection refused', 'timeout waiting for upstream', 'panic: nil pointer'",
+      "metricName": ["cpu.util", "mem.used", "mem.free", "disk.io.read", "disk.io.write", "net.rx.bytes", "net.tx.bytes", "gc.pause.ms", "http.req.rate", "http.err.rate", "queue.depth", "cache.hit.ratio"],
+      "metricValue": "metric-specific range: cpu 0..100, ratios 0..1, counters monotonic with resets, latency ms",
+      "metricResolution": "one point per host per metric per 10s for 12 metrics on host matrix; 30s on container"
+    }
+  },
+  "collections": [
+    {
+      "name": "logs_events",
+      "kind": "time-series",
+      "options": {
+        "timeField": "ts",
+        "metaField": "service",
+        "granularity": "seconds",
+        "bucketMaxSpanSeconds": 3600,
+        "expireAfterSeconds": 604800
+      },
+      "docCount": {"container": 2000000, "host": 100000000},
+      "avgDocBytes": 700,
+      "fields": {
+        "ts": "Date",
+        "service": "string (meta)",
+        "host": "string",
+        "env": "prod|staging|dev",
+        "level": "debug|info|warn|error|fatal",
+        "logger": "string",
+        "traceId": "string(32)",
+        "spanId": "string(16)|null",
+        "requestId": "string|null",
+        "userId": "string|null",
+        "message": "string(20-500)",
+        "fields": "map<string,string|number|bool> (0-12 keys)",
+        "http": {"method": "GET|POST|PUT|PATCH|DELETE", "path": "string route template", "status": "int", "durationMs": "double", "bytes": "int"},
+        "error": {"type": "string (e.g. TimeoutError, DBError, NullPointerError, ValidationError)", "message": "string", "stack": "string|null (0-2 KiB; 20% of error docs)", "code": "string|null"},
+        "durationMs": "double"
+      },
+      "sample": {
+        "ts": "2026-01-01T12:00:00Z",
+        "service": "checkout",
+        "host": "host-0042",
+        "env": "prod",
+        "level": "error",
+        "logger": "checkout.payment.client",
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "00f067aa0ba902b7",
+        "requestId": "req-8f03c2",
+        "userId": "u-20931",
+        "message": "timeout waiting for upstream payment gateway",
+        "fields": {"gateway": "stripe", "attempt": 2, "region": "us-east-1"},
+        "http": {"method": "POST", "path": "/checkout/pay", "status": 504, "durationMs": 3021.4, "bytes": 512},
+        "error": {"type": "TimeoutError", "message": "context deadline exceeded", "stack": "at pay (payment.go:142)...", "code": "UPSTREAM_TIMEOUT"},
+        "durationMs": 3021.4
+      }
+    },
+    {
+      "name": "logs_metrics",
+      "kind": "time-series",
+      "options": {
+        "timeField": "ts",
+        "metaField": "metric",
+        "granularity": "seconds",
+        "bucketMaxSpanSeconds": 3600,
+        "expireAfterSeconds": 7776000
+      },
+      "docCount": {"container": 10000000, "host": 500000000},
+      "avgDocBytes": 120,
+      "fields": {
+        "ts": "Date",
+        "metric": "string (meta; e.g. cpu.util)",
+        "host": "string",
+        "env": "string",
+        "value": "double",
+        "tags": "map<string,string> (0-4 keys)",
+        "unit": "string"
+      }
+    },
+    {
+      "name": "logs_spans",
+      "kind": "normal",
+      "options": {"expireAfterSeconds": 604800},
+      "docCount": {"container": 500000, "host": 20000000},
+      "avgDocBytes": 520,
+      "fields": {
+        "_id": "ObjectId",
+        "traceId": "string(32)",
+        "spanId": "string(16)",
+        "parentSpanId": "string(16)|null",
+        "service": "string",
+        "operation": "string (HTTP route, db query, rpc name)",
+        "kind": "server|client|internal|producer|consumer",
+        "startMs": "int64 epoch ms",
+        "ts": "Date (same as startMs for indexing)",
+        "durationMs": "double",
+        "status": "ok|error",
+        "errorMessage": "string|null",
+        "tags": "map<string,string|number|bool>",
+        "logs": "array<{ts,msg,fields}> (0-5)"
+      }
+    },
+    {
+      "name": "logs_audit",
+      "kind": "normal",
+      "options": {"expireAfterSeconds": 7776000},
+      "docCount": {"container": 200000, "host": 5000000},
+      "avgDocBytes": 450,
+      "fields": {
+        "_id": "ObjectId",
+        "ts": "Date",
+        "actor": "string (user/service id)",
+        "action": "login|logout|create|update|delete|export|admin|grant|revoke",
+        "resource": "string (namespace:id)",
+        "outcome": "success|failure",
+        "ip": "string",
+        "requestId": "string",
+        "details": "map<string,string> (0-8 keys)"
+      }
+    }
+  ],
+  "indexes": [
+    {"collection": "logs_events", "name": "service_ts", "key": {"service": 1, "ts": -1}, "options": {"note": "time-series metaField prefix index"}},
+    {"collection": "logs_events", "name": "service_level_ts", "key": {"service": 1, "level": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_events", "name": "traceId", "key": {"traceId": 1}, "options": {"sparse": true}},
+    {"collection": "logs_events", "name": "logger_ts", "key": {"logger": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_events", "name": "message_text", "key": {"message": "text", "error.message": "text"}, "options": {"weights": {"message": 2, "error.message": 3}, "default_language": "english"}},
+    {"collection": "logs_metrics", "name": "metric_ts", "key": {"metric": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_metrics", "name": "metric_host_ts", "key": {"metric": 1, "host": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_spans", "name": "trace_start", "key": {"traceId": 1, "startMs": 1}, "options": {}},
+    {"collection": "logs_spans", "name": "service_start", "key": {"service": 1, "startMs": -1}, "options": {}},
+    {"collection": "logs_spans", "name": "parentSpanId", "key": {"parentSpanId": 1}, "options": {"sparse": true}},
+    {"collection": "logs_spans", "name": "service_operation_duration", "key": {"service": 1, "operation": 1, "durationMs": -1}, "options": {}},
+    {"collection": "logs_spans", "name": "ts_ttl", "key": {"ts": 1}, "options": {"expireAfterSeconds": 604800}},
+    {"collection": "logs_audit", "name": "actor_ts", "key": {"actor": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_audit", "name": "resource_ts", "key": {"resource": 1, "ts": -1}, "options": {}},
+    {"collection": "logs_audit", "name": "ts_ttl", "key": {"ts": 1}, "options": {"expireAfterSeconds": 7776000}},
+    {"collection": "logs_audit", "name": "action_outcome_ts", "key": {"action": 1, "outcome": 1, "ts": -1}, "options": {}}
+  ],
+  "parameterSources": {
+    "service": {"kind": "zipf", "valuesFrom": "service catalog of deployment", "distribution": "zipfian(1.0)"},
+    "serviceList": {"kind": "sample", "values": ["checkout", "auth", "search", "payments", "inventory", "notifications"]},
+    "host": {"kind": "lookup", "note": "host pinned to service"},
+    "traceId": {"kind": "lookup", "collection": "logs_spans", "field": "traceId", "note": "prefer traces with 5-30 spans and errors 10% of time"},
+    "level": {"kind": "weighted", "values": {"error": 0.25, "warn": 0.15, "info": 0.6}},
+    "httpPath": {"kind": "lookup", "field": "http.path", "distribution": "top routes of selected service"},
+    "metric": {"kind": "weighted", "values": {"cpu.util": 0.25, "mem.used": 0.15, "http.req.rate": 0.15, "gc.pause.ms": 0.10, "queue.depth": 0.10, "cache.hit.ratio": 0.10, "disk.io.write": 0.05, "net.rx.bytes": 0.05, "net.tx.bytes": 0.05}},
+    "window": {"kind": "relative-time", "variants": ["15m", "1h", "6h", "24h", "7d"]},
+    "now": {"kind": "clock", "note": "fixed run clock; timestamps generated relative to it"},
+    "actor": {"kind": "uniform", "values": "user ids + service accounts"},
+    "searchText": {"kind": "sample", "values": ["timeout", "connection refused", "panic", "deadline exceeded", "out of memory", "rate limit"]}
+  },
+  "operations": [
+    {
+      "name": "ingest_events_batch",
+      "weight": 14,
+      "phase": "write",
+      "operation": {
+        "insert": "logs_events",
+        "batchSize": 500,
+        "ordered": false,
+        "documentsGenerator": "random log events spread around now-1m with Zipfian service/level/status/latency distributions; ~1% include 1-2 KiB stack traces",
+        "writeConcern": {"w": 1, "j": true}
+      },
+      "expectedRows": "500 inserted",
+      "indexExpected": "time-series bucket append + service/level/logger/trace/text indexes",
+      "notes": "Primary ingest throughput op. Report docs/s and bytes/s; run single-doc insert variant for latency. Batch sizes 100/500/1000 sweep."
+    },
+    {
+      "name": "ingest_events_single",
+      "weight": 4,
+      "phase": "write",
+      "operation": {
+        "insert": "logs_events",
+        "batchSize": 1,
+        "documentsGenerator": "one random log event"
+      },
+      "expectedRows": "1 inserted",
+      "indexExpected": "same as batch",
+      "notes": "Single-writer latency with Balanced durability."
+    },
+    {
+      "name": "ingest_metrics_batch",
+      "weight": 10,
+      "phase": "write",
+      "operation": {
+        "insert": "logs_metrics",
+        "batchSize": 5000,
+        "ordered": false,
+        "documentsGenerator": "points for random host/metric pairs at fixed 10s/30s step; monotonic counters reset on host restart fixture",
+        "writeConcern": {"w": 1, "j": true}
+      },
+      "expectedRows": "5000 inserted",
+      "indexExpected": "time-series bucket append + metric/host indexes",
+      "notes": "High-volume tiny-doc ingest; measures batch commit memory and TS compression ratio."
+    },
+    {
+      "name": "ingest_spans_batch",
+      "weight": 5,
+      "phase": "write",
+      "operation": {
+        "insert": "logs_spans",
+        "batchSize": 500,
+        "ordered": false,
+        "documentsGenerator": "spans grouped by traceId (one trace per 5-30 spans) with realistic operation/status/tags"
+      },
+      "expectedRows": "500 inserted",
+      "indexExpected": "trace_start, service_start, parentSpanId, service_operation_duration, ttl",
+      "notes": "Write amplification with 5 secondary indexes + TTL."
+    },
+    {
+      "name": "ingest_audit_batch",
+      "weight": 2,
+      "phase": "write",
+      "operation": {
+        "insert": "logs_audit",
+        "batchSize": 100,
+        "ordered": false,
+        "documentsGenerator": "audit events"
+      },
+      "expectedRows": "100 inserted",
+      "indexExpected": "actor_ts, resource_ts, action_outcome_ts, ts_ttl",
+      "notes": "Lower-volume durable audit stream."
+    },
+    {
+      "name": "recent_errors_by_service",
+      "weight": 8,
+      "phase": "read",
+      "operation": {
+        "find": "logs_events",
+        "filter": {"service": "{{service}}", "level": {"$in": ["error", "fatal"]}, "ts": {"$gte": "{{nowMinus15m}}"}},
+        "sort": {"ts": -1},
+        "projection": {"ts": 1, "level": 1, "logger": 1, "message": 1, "traceId": 1, "error.type": 1, "error.message": 1, "http.status": 1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "service_level_ts",
+      "notes": "Primary alert-triage query; bucket pruning on ts + index range."
+    },
+    {
+      "name": "service_log_tail",
+      "weight": 8,
+      "phase": "read",
+      "operation": {
+        "find": "logs_events",
+        "filter": {"service": "{{service}}", "ts": {"$gte": "{{nowMinus5m}}"}},
+        "sort": {"ts": -1},
+        "limit": 200
+      },
+      "expectedRows": "0-200",
+      "indexExpected": "service_ts",
+      "notes": "Live tail snapshot (non-tailable variant); 200-doc response ~140 KiB."
+    },
+    {
+      "name": "error_message_regex_search",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "logs_events",
+        "filter": {"service": "{{service}}", "ts": {"$gte": "{{nowMinus1h}}"}, "message": {"$regex": "{{searchText}}", "$options": "i"}},
+        "projection": {"ts": 1, "level": 1, "message": 1, "traceId": 1},
+        "limit": 50
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "service_ts for time range, then filt/RE2 on decoded message (no message index)",
+      "notes": "Deliberately measures unindexed regex/filter cost over a time window; compare with text-search variant."
+    },
+    {
+      "name": "fulltext_error_search",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "logs_events",
+        "filter": {"$text": {"$search": "{{searchText}}"}, "service": "{{service}}", "ts": {"$gte": "{{nowMinus6h}}"}},
+        "projection": {"ts": 1, "level": 1, "message": 1, "traceId": 1, "score": {"$meta": "textScore"}},
+        "sort": {"score": {"$meta": "textScore"}},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "message_text",
+      "notes": "FTS index on time-series collection; measures filtered BM25 and write overhead observed in ingest ops."
+    },
+    {
+      "name": "trace_spans_lookup",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "logs_spans",
+        "filter": {"traceId": "{{traceId}}"},
+        "sort": {"startMs": 1},
+        "limit": 200
+      },
+      "expectedRows": "5-30",
+      "indexExpected": "trace_start",
+      "notes": "Trace detail waterfall fetch; returns all spans in start order."
+    },
+    {
+      "name": "trace_events_lookup",
+      "weight": 5,
+      "phase": "read",
+      "operation": {
+        "find": "logs_events",
+        "filter": {"traceId": "{{traceId}}"},
+        "sort": {"ts": 1},
+        "limit": 500
+      },
+      "expectedRows": "0-500",
+      "indexExpected": "traceId",
+      "notes": "Logs correlated to a trace; direct traceId index."
+    },
+    {
+      "name": "http_latency_percentiles_by_endpoint",
+      "weight": 6,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_events",
+        "pipeline": [
+          {"$match": {"service": "{{service}}", "ts": {"$gte": "{{nowMinus1h}}"}, "http.path": {"$exists": true}}},
+          {"$group": {"_id": "$http.path", "requests": {"$sum": 1}, "avgMs": {"$avg": "$http.durationMs"}, "p95Ms": {"$percentile": {"input": "$http.durationMs", "p": [0.95], "method": "approximate"}}, "p99Ms": {"$percentile": {"input": "$http.durationMs", "p": [0.99], "method": "approximate"}}, "errorCount": {"$sum": {"$cond": [{"$gte": ["$http.status", 500]}, 1, 0]}}}},
+          {"$sort": {"p99Ms": -1}},
+          {"$limit": 20}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "service_ts (1h bucket range)",
+      "notes": "Dashboard latency aggregate; measure memory/spill, rows decoded, bucket pruning. Also run exact percentile variant on smaller window for correctness."
+    },
+    {
+      "name": "error_rate_per_minute",
+      "weight": 5,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_events",
+        "pipeline": [
+          {"$match": {"service": "{{service}}", "ts": {"$gte": "{{nowMinus24h}}"}}},
+          {"$group": {"_id": {"minute": {"$dateTrunc": {"date": "$ts", "unit": "minute"}}, "level": "$level"}, "count": {"$sum": 1}}},
+          {"$match": {"_id.level": {"$in": ["error", "fatal"]}}},
+          {"$sort": {"_id.minute": 1}}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "0-1440",
+      "indexExpected": "service_ts",
+      "notes": "Time-bucketed error count; compare against continuous aggregate/rollup variant in M10."
+    },
+    {
+      "name": "top_error_types",
+      "weight": 4,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_events",
+        "pipeline": [
+          {"$match": {"service": "{{service}}", "level": {"$in": ["error", "fatal"]}, "ts": {"$gte": "{{nowMinus24h}}"}}},
+          {"$group": {"_id": {"type": "$error.type", "code": "$error.code"}, "count": {"$sum": 1}, "lastSeen": {"$max": "$ts"}}},
+          {"$sort": {"count": -1}},
+          {"$limit": 20}
+        ]
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "service_level_ts",
+      "notes": "Error grouping dashboard."
+    },
+    {
+      "name": "request_volume_per_hour_by_service",
+      "weight": 4,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_events",
+        "pipeline": [
+          {"$match": {"ts": {"$gte": "{{nowMinus24h}}"}}, "env": "prod"},
+          {"$group": {"_id": {"service": "$service", "hour": {"$dateTrunc": {"date": "$ts", "unit": "hour"}}}, "count": {"$sum": 1}}},
+          {"$sort": {"_id.hour": 1, "_id.service": 1}}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "0-3600",
+      "indexExpected": "collection/bucket time-range scan across all services (or per-service fanout)",
+      "notes": "Cross-service dashboard; measures wide time-range scan and group spilling."
+    },
+    {
+      "name": "host_metric_range_query",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "logs_metrics",
+        "filter": {"metric": "{{metric}}", "host": "{{host}}", "ts": {"$gte": "{{nowMinus6h}}", "$lt": "{{now}}"}},
+        "sort": {"ts": 1},
+        "projection": {"ts": 1, "value": 1, "tags": 1},
+        "limit": 10000
+      },
+      "expectedRows": "0-10000",
+      "indexExpected": "metric_host_ts",
+      "notes": "Chart data fetch; response decode/streaming, no full-bucket blowup."
+    },
+    {
+      "name": "metric_dashboard_1h_avg_max",
+      "weight": 4,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_metrics",
+        "pipeline": [
+          {"$match": {"metric": "{{metric}}", "host": "{{host}}", "ts": {"$gte": "{{nowMinus1h}}"}}},
+          {"$group": {"_id": {"bucket": {"$dateTrunc": {"date": "$ts", "unit": "minute", "binSize": 5}}}, "avg": {"$avg": "$value"}, "max": {"$max": "$value"}, "min": {"$min": "$value"}, "points": {"$sum": 1}}},
+          {"$sort": {"_id.bucket": 1}}
+        ]
+      },
+      "expectedRows": "12",
+      "indexExpected": "metric_host_ts (1h pressure/pruning)",
+      "notes": "Timeseries dashboard aggregate; compare with continuous aggregate rollup."
+    },
+    {
+      "name": "slowest_operations_by_service",
+      "weight": 4,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_spans",
+        "pipeline": [
+          {"$match": {"service": "{{service}}", "startMs": {"$gte": "{{nowMinus24hMs}}"}}},
+          {"$group": {"_id": "$operation", "spans": {"$sum": 1}, "avgMs": {"$avg": "$durationMs"}, "p95Ms": {"$percentile": {"input": "$durationMs", "p": [0.95], "method": "approximate"}}, "maxMs": {"$max": "$durationMs"}, "errors": {"$sum": {"$cond": [{"$eq": ["$status", "error"]}, 1, 0]}}}},
+          {"$sort": {"p95Ms": -1}},
+          {"$limit": 20}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "service_start",
+      "notes": "APM-style latency table."
+    },
+    {
+      "name": "audit_actor_search",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "logs_audit",
+        "filter": {"actor": "{{actor}}", "ts": {"$gte": "{{nowMinus30d}}"}},
+        "sort": {"ts": -1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "actor_ts",
+      "notes": "Audit investigation query."
+    },
+    {
+      "name": "audit_failures_by_action",
+      "weight": 2,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_audit",
+        "pipeline": [
+          {"$match": {"ts": {"$gte": "{{nowMinus7d}}"}, "outcome": "failure"}},
+          {"$group": {"_id": "$action", "failures": {"$sum": 1}, "actors": {"$addToSet": "$actor"}}},
+          {"$sort": {"failures": -1}},
+          {"$limit": 20}
+        ]
+      },
+      "expectedRows": "0-8",
+      "indexExpected": "action_outcome_ts",
+      "notes": "Security dashboard aggregate."
+    },
+    {
+      "name": "retention_expiry_sweep",
+      "weight": 1,
+      "phase": "maintenance",
+      "operation": {
+        "description": "Run retention/TTL sweeper against expired time-series buckets and TTL indexes (logs_spans, logs_audit) at fixed clock; verify whole-bucket drop and tenant-visible expiration.",
+        "job": "retention",
+        "targets": ["logs_events (expireAfterSeconds)", "logs_metrics", "logs_spans (TTL index)", "logs_audit (TTL index)"]
+      },
+      "expectedRows": "expired buckets removed; live buckets untouched",
+      "indexExpected": "n/a (metadata drop + index cleanup)",
+      "notes": "Measure sweep duration, disk reclaimed, lock/IO impact on concurrent ingest; assert no full collection rewrite."
+    },
+    {
+      "name": "list_services_and_loggers",
+      "weight": 1,
+      "phase": "metadata",
+      "operation": {
+        "description": "distinct services and loggers from time-series metadata/catalog; estimated time-range counts.",
+        "calls": [
+          {"distinct": "logs_events", "key": "service"},
+          {"distinct": "logs_events", "key": "logger", "filter": {"service": "{{service}}"}},
+          {"count": "logs_events", "filter": {"service": "{{service}}", "ts": {"$gte": "{{nowMinus1h}}"}}}
+        ]
+      },
+      "expectedRows": "services: deployment services; loggers: 0-80; count: exact",
+      "indexExpected": "distinct metadata fast path / index scan where available",
+      "notes": "UI filter autocomplete and count fast paths."
+    },
+    {
+      "name": "alert_window_error_count",
+      "weight": 1,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "logs_events",
+        "pipeline": [
+          {"$match": {"service": "{{service}}", "level": {"$in": ["error", "fatal"]}, "ts": {"$gte": "{{nowMinus5m}}"}}},
+          {"$group": {"_id": "$service", "errors": {"$sum": 1}}}
+        ]
+      },
+      "expectedRows": "0-1",
+      "indexExpected": "service_level_ts",
+      "notes": "Alert rule evaluation polling; compare with incremental continuous aggregate."
+    }
+  ],
+  "workloadMixes": {
+    "ingest_heavy": {"write": 0.70, "read": 0.08, "aggregate": 0.20, "metadata": 0.01, "maintenance": 0.01},
+    "query_heavy_dashboard": {"write": 0.15, "read": 0.40, "aggregate": 0.43, "metadata": 0.01, "maintenance": 0.01},
+    "balanced_observability": {"write": 0.45, "read": 0.25, "aggregate": 0.27, "metadata": 0.02, "maintenance": 0.01}
+  },
+  "durabilityVariants": [
+    {"name": "balanced_default", "collection_durability": "balanced"},
+    {"name": "strict_writes", "collection_durability": "strict"},
+    {"name": "fast_writes", "collection_durability": "fast"}
+  ],
+  "correctnessChecks": [
+    "Time-series bucket pruning never drops points inside the queried [from,to) range; aggregates equal brute-force reference on a fixed seed subset.",
+    "Compression codecs round-trip exact timestamps/values including NaN/Inf/-0 and counter resets.",
+    "Retention removes only points older than retention window; live points and other collections unaffected.",
+    "Trace lookup returns all spans of a trace sorted by startMs; parentSpanId edges form a valid tree for generated traces.",
+    "Error-count aggregates per minute/service match reference counts from raw events.",
+    "Text search results exclude docs outside service/time filter; BM25 tie ordering deterministic."
+  ],
+  "performance": {
+    "measure": [
+      "ingest throughput (docs/s and MiB/s) for events/metrics/spans at batch sizes 1/100/500/1000",
+      "query p50/p95/p99 at c=1, c=16, c=64 per operation",
+      "rows/buckets scanned and bytes decoded per aggregate query",
+      "process RSS and kernel page cache under sustained ingest + concurrent dashboards",
+      "on-disk bytes vs raw JSON size (per-collection compression ratios)",
+      "write amplification and fsync batching metrics",
+      "retention sweep duration, reclaimed bytes, ingest latency during sweep",
+      "recovery time after kill -9 during ingest",
+      "time-series bucket count, bucket size distribution, late-write handling"
+    ],
+    "reporting": "Follow docs/BENCHMARKS.md §4 (2 warmup passes, 5 measured runs, median + min/max, JSON to bench/results/<date>.json). Include durability tier, hardware, Go runtime settings, and dataset scale; compare against MongoDB 7.0/8.0 time-series collections with equivalent retention and index set where comparable.",
+    "notes": [
+      "Run each mix separately; report ingest and query latency in the same run to expose interference.",
+      "Time-series aggregate targets compare against both a row-decode baseline and MongoDB time-series where comparable; exact target numbers live in docs/BENCHMARKS.md.",
+      "Measure container 1 vCPU/1 GiB with MemoryBudgetBytes and query spill behavior; verify no OOM and stable RSS over 30 minutes.",
+      "No new numeric targets are defined in this file."
+    ]
+  }
+}

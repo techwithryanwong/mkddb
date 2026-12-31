@@ -37,12 +37,16 @@ and compatibility details, whose source of truth is [COMPATIBILITY.md](COMPATIBI
 │                streams · replica sets · cross-region                   │
 │ internal/shard: router · shard keys · chunks · balancer · resharding   │
 ├───────────────────────────────────────────────────────────────────────┤
-│ internal/timeseries · internal/edge · internal/backup                  │
-│ internal/security (TLS/encryption/RBAC/audit) · internal/observe       │
+│ internal/timeseries · internal/edge (embedded + offline sync + CRDT)   │
+│ internal/backup (backup/PITR) · internal/observe (metrics/admin/AI)    │
+│ internal/security (TLS/encryption/RBAC/audit)                          │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
 `internal/core` and `internal/codec` are shared leaf packages used everywhere.
+Storage exposes two layers: `StorageEngine` (low-level slot/tier I/O used by
+compaction/tiering/recovery) and `DocStore` (stable DocID operations over
+`LocatorTable` + `HistoryLog`, used by doc/query/index/sync).
 
 ## 2. Data model & identity (normative)
 
@@ -111,17 +115,21 @@ Locator { Tier: Hot | Warm | Cold, ClassBytes (hot width), Slot/BlockID }
 
 ### 3.4 On-disk layout (normative)
 ```
-<data_dir>/<db>/<collection>/
-  manifest.json            atomic tmp+fsync+rename; format_version, options,
+<data_dir>/
+  wal/                     node-level WAL: wal.NNNNNN segments + wal.index;
+                           records carry CollectionID so a transaction touching
+                           multiple collections commits atomically in one batch
+  <db>/<collection>/
+    manifest.json          atomic tmp+fsync+rename; format_version, options,
                            index specs, checkpoint_lsn, catalog_epoch,
                            history_start_version, file inventory
-  hot-<width>.dat          one file per active size class (64..32768)
-  used-<width>.bits        derived used-slot bitmap per class (rebuildable)
-  history.dat              MVCC pre-image/version records (history.NNNNNN.dat
+    hot-<width>.dat        one file per active size class (64..32768)
+    hot-<width>.crc        derived per-4KiB-page CRC32C sidecar (rebuildable)
+    used-<width>.bits      derived used-slot bitmap per class (rebuildable)
+    history.dat            MVCC pre-image/version records (history.NNNNNN.dat
                            segments when it grows)
-  locators.dat             DocID -> Locator table (persisted fixed-width array)
-  wal/                     WAL segments wal.NNNNNN + wal.index
-  index/<name>.{btree,hash,...}
+    locators.dat           DocID -> Locator table (persisted fixed-width array)
+    index/<name>.{btree,hash,...}
 ```
 All data/page/header records are checksummed with CRC32C. Derived files (used
 bitmaps, secondary indexes) are rebuildable from data + WAL/manifest.
@@ -152,9 +160,19 @@ bitmaps, secondary indexes) are rebuildable from data + WAL/manifest.
   budget); historical *durable* versions live in `history.dat`.
 - GC: `SnapshotRegistry.SafeGCTs()` = oldest active snapshot. Background GC/
   compaction removes history records and tombstones that no active or future
-  snapshot needs. **Snapshots have a lease (default 5 min, configurable); an
-  expired snapshot is aborted with `KindTimeout` so GC, vacuum, and compaction are
-  never starved.** Long transactions must renew their lease explicitly.
+  snapshot needs. **Snapshots have a lease (`Config.SnapshotLease`, default 5
+  min); an expired snapshot is aborted with `KindTimeout` so GC, vacuum, and
+  compaction are never starved.** Long transactions must renew their lease
+  explicitly.
+- **Retention coupling (D26, OFFLINE_SYNC.md §9.1):** `history.dat` records are
+  also kept until the oldest oplog/sync watermark that still needs pre-images
+  (`fullDocumentBeforeChange`, change streams, conflict recovery) has moved past
+  them. `Config.Sync` holds the retention matrix: `OplogRetentionSecs ≥
+  TombstoneRetentionSecs ≥ longest supported offline window`, and
+  `IdempotencyRetentionSecs` covers the same offline/retry window (all default 30
+  days); `ConflictSiblingRetentionSecs` covers losing conflict revisions. GC
+  prunes below the minimum of those watermarks; startup validation rejects
+  inconsistent retention settings.
 
 ## 5. Write path (single-doc autocommit, hot tier)
 ```
@@ -231,6 +249,58 @@ pooled buffers are never handed out aliased to callers.
   `operationTime`); reads accept `afterClusterTime`/`atClusterTime` so clients get
   read-your-writes and causal reads across replica sets.
 
+## 8.5 Offline sync & client model (normative summary; full spec in OFFLINE_SYNC.md)
+
+- **Local-first:** the app runs the embedded mkdoc engine locally (Go library or
+  WASM) and reads/writes it offline; a sync loop reconciles with the server.
+- **Change source:** the oplog/change log from §10 (same ordering as replication
+  and change streams). Pull reads the log by `(scopeHash, seq)`; push runs through
+  the normal transaction/index path and writes oplog entries in the same commit.
+- **Scopes:** collection + optional MQL filter + field projection, persisted in
+  `_sync_scopes`, compiled server-side and ANDed with RBAC/ABAC + document-level
+  policies; a client can never pull or push outside its scope. Caps enforce max
+  scopes/client (32), collections/scope (16), filter depth (20) and projection
+  fields (64); scope predicates are evaluated only for scopes referencing the
+  changed collection. Scope definition changes bump `scopeHash`; access changes
+  bump `authzEpoch`; both force revalidation/re-bootstrap; documents leaving a
+  predicate/ACL emit derived `scope_exit` events (deleted from the local scope
+  cache only).
+- **Client state:** durable outbox of pending ops (appended atomically with the
+  local apply; `(clientId, opId)` idempotency key) + persisted pull checkpoint/ack
+  watermark. Chained edits on one document carry `prevOpId` (server applies the
+  chain on top of the previous same-client op; `dependency_failed` if the parent
+  conflicts). Offline multi-document transactions use `txnGroupID` + `atomic`
+  (all-or-nothing, one oplog txn). Sync loop per scope: pull → rebase pending →
+  push → apply per-op results → advance checkpoint → live stream (SSE/WebSocket,
+  fallback long-poll).
+- **Bootstrap:** resumable paginated snapshot at a frozen checkpoint (`pageToken`),
+  then incremental pulls. Retention windows (oplog, tombstones, idempotency,
+  conflict siblings) are aligned in OFFLINE_SYNC.md §9.1 (default 30 days); older
+  checkpoints get `resyncRequired` (`tombstone_gap`) and re-bootstrap. Checkpoints
+  carry `clusterId`, `incarnation` (incremented on restore/PITR) and `authzEpoch`
+  so restores/policy changes force resync (`server_restored`, `authz_changed`).
+- **Sharded clusters:** scope pulls merge per-shard oplogs in the total order
+  `(ClusterTime.wallMs, ClusterTime.logical, ShardID, opIndex)` keyed by the
+  oplog `ClusterTime` (HLC, monotonic via Raft/config); the coordinator returns a
+  single strictly increasing scope stream plus a watermark token; cross-shard
+  transaction entries share `TxnID`/`ClusterTime` and arrive contiguously.
+- **Conflicts:** server-authoritative; per-collection/field policy — default
+  `reject` + client rebase; per-field LWW (server-clamped HLC + clientId
+  tiebreak); `merge_ops` deltas; CRDTs (LWW-register, PN-counter, OR-set,
+  LWW-map, RGA text); custom WASM resolver. Unique-constraint conflicts are
+  rejected explicitly (`duplicate_key`), never silently merged. Chains and atomic
+  groups resolve as a unit.
+- **Offline privacy & purge:** local cache/outbox encrypt at rest with an
+  OS-keystore/WebCrypto key; device revocation returns `device_revoked` and wipes
+  local data; admin purge writes a durable purge record, emits scope-exit/purge
+  events to offline clients, and is replayed after backup/PITR restore
+  (OFFLINE_SYNC.md §9.3, §10).
+- **Clients (D24):** online clients are the official MongoDB drivers/`mongosh`/
+  ODMs via the wire protocol. Offline clients: the embedded engine + thin sync
+  loop for native apps; optional CouchDB Replication Protocol compatibility
+  (`internal/protocol/couchdb.go`, M11b) so PouchDB/web clients can sync without
+  a new JS SDK.
+
 ## 9. Process/service modes
 1. **Embedded** (`internal/edge`): open a path in-process, no network.
 2. **Single node server** (`mkdocd`): protocol listeners + engine.
@@ -249,11 +319,16 @@ internally.
   without auth and TLS configured (documented in [SECURITY.md](SECURITY.md)).
 - Auth: SCRAM-SHA-256 credentials are available from M5 (minimal user store) so
   the Mongo wire is usable; full RBAC/ABAC, document-level policies, audit,
-  at-rest and searchable encryption land in M12.
+  at-rest and searchable encryption land in M12. Sync endpoints use per-device
+  revocable credentials; every scope is authorized server-side (OFFLINE_SYNC.md).
 - No default passwords or accept-any auth on non-loopback addresses. At-rest
   encryption is opt-in in M12 with KMS/key rotation; searchable encryption is
   documented with its leakage profile (equality/order leakage) and is not marketed
   as full confidentiality.
+- Inter-node Raft/shard transport uses mTLS with node identity certificates plus a
+  cluster join secret; removed nodes are rejected. Admin HTTP uses short-lived
+  hashed bearer tokens or `HttpOnly; Secure; SameSite=Strict` session cookies with
+  CSRF/CORS policy (SECURITY.md §1/§9; OPERATIONS.md).
 - AI features (NL query, semantic cache) are **off by default**, require explicit
   opt-in + configured provider, redact/sample schema context, exclude
   field-encrypted fields, and are audited.
@@ -269,6 +344,13 @@ internally.
 | Snapshot left open | snapshot lease expires → reader gets `KindTimeout`; GC/vacuum proceed |
 | Network partition | Raft quorum rules: minority rejects writes; stale reads bounded by read concern |
 | Shard coordinator crash | replicated `DecisionLog` resolves prepared txns via the new leader |
+| Sync push response lost after apply | client retries with same `(clientId, opId)`; idempotency store returns the original result (no double apply) |
+| Client offline past tombstone retention | checkpoint rejected with `resyncRequired` → fresh scoped bootstrap, no silent resurrection |
+| Client authorization changes | `authzEpoch` bump → `authz_changed` resync; scope-exit events remove documents; tokens revocable |
+| Server restored from backup/PITR | `incarnation` bump → `server_restored` resync for clients; purge records replayed after restore |
+| Sync op chain dependency fails | `dependency_failed` conflict; client rebases the whole chain/atomic group as a unit |
+| Admin purge / right-to-be-forgotten | purge record + scope-exit/delete events; offline clients past the purge window resync; backups drop purged data within retention |
+| Offline device lost/revoked | revoke credential → `device_revoked`; client wipes encrypted local cache + outbox |
 | Node/download loss | restore from backup + PITR to a target cluster time (M13); backups verify SHA-256 per file |
 | Upgrade | N/N-1 format compatibility; rolling upgrade requires all nodes to understand N-1 before enabling N features |
 

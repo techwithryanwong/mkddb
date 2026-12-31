@@ -22,7 +22,16 @@ cryptographic caveats. Implementation tasks are in `IMPLEMENTATION_PLAN.md`
   field-encrypted fields are excluded, prompts/responses are audited, and the
   provider/data-residency policy is part of config. Never auto-execute writes.
 - **Admin/CLI:** backup restore, config changes, and user management require admin
-  privileges and are audited.
+  privileges and are audited. Admin API tokens are short-lived, hashed at rest and
+  revocable; cookies are `HttpOnly; Secure; SameSite=Strict` when the web UI is
+  used.
+- **Cluster inter-node auth:** Raft/shard transport uses mutual TLS (node identity
+  certs) plus a cluster join secret; only nodes presenting a valid cluster
+  credential may join or exchange RPCs. Node certificates rotate; a removed node's
+  credential is rejected and its client tokens can be revoked separately.
+- **Offline clients:** local cache/outbox are encrypted at rest with an OS-
+  keystore/WebCrypto key; device credentials are per-install, short-lived and
+  revocable; revocation returns `device_revoked` and wipes local data (see §10).
 
 ## 2. Authentication
 
@@ -109,7 +118,35 @@ truncation. Retention/archival and `auditSearch` included.
   protocol/BSON decoders, and produces an SBOM for releases.
 - No cgo in the core build (`CGO_ENABLED=0`), shrinking the native attack surface.
 
-## 9. Out of scope (documented threat model)
+## 9. Offline clients, purge, and CouchDB-compatible auth
+
+- **Local cache encryption at rest:** the embedded local database and the
+  outbox are encrypted with a device key stored in the OS keystore/keychain
+  (mobile/desktop) or derived via WebCrypto (browser IndexedDB/OPFS). The key is
+  never synced. App logout or `device_revoked` wipes local cache + outbox; a push
+  notification can trigger the same on next contact. Optional client-side
+  field-level encryption keeps sensitive fields unreadable by the server.
+- **Scope security applies to sync:** every pull, push, stream and bootstrap
+  request enforces the same RBAC/ABAC + document-level policy as online queries;
+  scopes are ANDed with the security predicate. `authzEpoch` increments on policy
+  changes and forces `authz_changed` resync; documents leaving a scope/ACL emit
+  `scope_exit` events (OFFLINE_SYNC.md §5.1). Per-device sync sessions are
+  audited; limits on scopes/filters/batches prevent sync-based DoS.
+- **Purge / right-to-be-forgotten:** admin purge removes the document, MVCC
+  history and tombstone, writes a durable purge record retained at least as long
+  as backups/PITR, and propagates to offline clients as `scope_exit`/delete events
+  (offline past the purge window → resync). Backup/PITR restores replay purge
+  records so purged data cannot resurrect; backup rotation drops backups still
+  containing purged data within the configured backup retention. Legal hold is an
+  explicit operator policy recorded with the purge (OFFLINE_SYNC.md §9.3).
+- **CouchDB/PouchDB compatibility auth (M11b):** `GET /`, `GET/POST/DELETE
+  /_session` and HTTP Basic/cookie auth must enforce the same principals/RBAC and
+  scope policies as the native endpoints; cookies are `HttpOnly; Secure;
+  SameSite=Strict`, TLS is required for non-loopback, and CouchDB error JSON
+  (`{"error","reason"}`) is returned without leaking internal state. PouchDB
+  clients are covered by the same audit/rate-limit rules.
+
+## 10. Out of scope (documented threat model)
 
 - Physical attackers with access to the machine/hypervisor, malicious root
   administrators, CPU side channels, and traffic analysis are out of scope.

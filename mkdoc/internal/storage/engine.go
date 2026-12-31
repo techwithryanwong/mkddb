@@ -51,8 +51,10 @@ type EngineStats struct {
 	WALBytes    uint64
 }
 
-// StorageEngine is the core storage interface. All higher layers (doc, txn,
-// index, query) go through this.
+// StorageEngine is the low-level slot/tier I/O interface used by compaction,
+// tiering, recovery, and the DocStore layer. Higher layers (doc, txn, index,
+// query, sync) use DocStore (stable DocID), which resolves DocID -> Locator
+// through LocatorTable and reads/writes MVCC history.dat.
 //
 // TODO(M1): finalize signatures with writer transaction/visibility parameters
 // (snapshot ts, txn id); currently simplified for the skeleton.
@@ -79,6 +81,24 @@ type StorageEngine interface {
 	Flush() error
 
 	Stats() EngineStats
+}
+
+// DocStore is the stable-identity document interface (D14). DocID never changes
+// for the life of a document; relocation (size-class growth, warm promotion,
+// compaction) updates only the LocatorTable and is invisible here.
+// TODO(M1): DiskEngine implements DocStore over StorageEngine + LocatorTable +
+// HistoryLog; MemEngine may implement it for tests.
+type DocStore interface {
+	// GetDoc returns the document bytes visible at snapshot.
+	GetDoc(coll string, id core.DocID, snapshot SnapshotTS) ([]byte, bool, error)
+	// PutDoc inserts (id == nil -> allocate) or replaces a document; returns DocID.
+	PutDoc(coll string, id *core.DocID, bytes []byte) (core.DocID, error)
+	// DeleteDoc deletes a document, returning whether it existed at the latest version.
+	DeleteDoc(coll string, id core.DocID) (bool, error)
+	// DocLocator returns the current physical locator for id.
+	DocLocator(coll string, id core.DocID) (Locator, bool, error)
+	// MoveDoc updates the locator after a relocation/tier change.
+	MoveDoc(coll string, id core.DocID, loc Locator) error
 }
 
 // MemEngine is an in-memory StorageEngine used for embedded ephemeral mode and
@@ -207,7 +227,10 @@ func (m *MemEngine) Stats() EngineStats {
 
 // DiskEngine is the durable engine over hot/warm/cold tiers + WAL.
 // TODO(M1): fields: data dir, catalog, hot tier registry, WAL handle, checkpoint
-// state, dirty-page tracker.
+// state, dirty-page tracker. WAL is node-level (<data_dir>/wal, D27) with
+// CollectionID-tagged records so multi-collection transactions are atomic
+// (M1-25); all file I/O goes through the VFS abstraction (M1-28) and writes
+// respect SpaceGuard headroom (M1-26).
 type DiskEngine struct {
 	config core.Config
 }

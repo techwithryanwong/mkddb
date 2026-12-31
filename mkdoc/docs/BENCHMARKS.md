@@ -60,6 +60,28 @@ compare p50 across different concurrency levels.
 | Time-series ingest (batched 1 000 points/write) | ≥ 100 k points/s/core (stretch ≥ 250 k) |
 | Time-series range aggregate (1 M points, bucket span 1 h) | ≥ 2× MongoDB time-series equivalent where comparable |
 
+### 2.1 Offline sync targets (container + simulated clients)
+
+Server runs on the container matrix (1 vCPU / 1 GiB / Linux NVMe) with a local
+embedded client harness over loopback; scope = one collection, filter on an
+indexed tenant field, 1 KB avg docs. Durability tier stated per row (default
+`Balanced` for push). Reports include p50/p95/p99, bytes, server RSS and
+kernel page cache; 5 runs median.
+
+| Scenario | Target |
+|---|---|
+| Pull batch 1,000 changes (scope filter), single connection | p95 ≤ 300 ms; response/working memory ≤ 8 MiB |
+| Push batch 256 ops (1 KB, `Balanced`), single connection | p95 ≤ 400 ms (one group-commit fsync + apply + oplog write) |
+| Push batch 256 ops with a 30% conflict mix (reject + rebase hints) | p95 ≤ 600 ms; per-op results in request order |
+| Bootstrap 100k docs × 1 KB at a frozen checkpoint | server-side ≥ 2,000 docs/s; per-request memory ≤ 8 MiB; resume mid-page re-downloads ≤ 1 page |
+| Live stream delivery (commit → SSE event received, loopback) | p95 ≤ 100 ms; heartbeat every 20 s |
+| Per active sync connection server overhead (steady state) | ≤ 512 KiB above oplog read buffers |
+| Client outbox flush: 10k queued ops (1 KB, batches of 256) over loopback | ≤ 5 s end-to-end; local read-your-writes p95 ≤ 5 ms at 100k local docs |
+| Scope evaluation overhead: 20 scopes × 10k docs, change-log append path | ≤ 10% latency overhead vs no scopes; metrics per scope available |
+
+Sync benchmark runs must also report outbox depth, conflict count by policy,
+resync count and idempotency-store hit rate.
+
 **Memory math for vector targets (must be reported):**
 raw float32 = `4·dim` bytes/vector; int8 = `dim` bytes; binary = `dim/8` bytes; HNSW
 graph ≈ `(2·M·4 + ~16)` bytes/vector. 1 M × 768 fp32 = **3 GiB** raw, so that
@@ -125,6 +147,11 @@ or a larger RAM budget — never the 1 GiB container. The 1 GiB container target
 6. **Edge/sync** — offline edit merge convergence, sync throughput, conflict rate.
 7. **Crash/recovery** — kill -9 at random points, WAL replay time, corrupted page
    detection.
+8. **Application-shaped workloads** — `bench/workloads/{cms,reddit,logging_analytics}.json`
+   define realistic CMS, Reddit-like social, and logging/analytics query mixes
+   (queries, dataset generators, indexes, transaction ops, correctness checks).
+   Run them via the `bench/workloads` runner once the engine supports the required
+   features; no numeric targets are added here until measured.
 
 ## 6. Metrics captured
 Throughput (ops/s or docs/s), p50/p95/p99 latency, process RSS, kernel page cache,
@@ -138,6 +165,8 @@ bench/
   doc/        nested update, aggregation, cursor streaming, TTL churn
   search/     ANN recall/QPS sweep, hybrid RRF, BM25, geo
   ts/         time-series ingest/query/rollups
+  sync/       offline sync harness: pull/push batches, conflicts, bootstrap,
+              idempotency replay, sharded scope merge (§2.1 targets)
   cluster/    multi-process 3-node replica set / 3-shard orchestrator
   crash/      kill -9 / torn-tail recovery tests + timing
   results/    JSON per run + benchstat comparison + regression gate

@@ -15,6 +15,25 @@ with**, and what it explicitly does not support.
   deprecated/enterprise feature. Error **codes and labels** for the mapped cases
   are compatible; message bodies may differ.
 
+### 1.1 Client strategy (D24)
+
+- **Online clients (primary): MongoDB clients.** Official MongoDB drivers (Go,
+  Node.js, Python, Java, C#, …), `mongosh`, ODMs (Mongoose, Prisma, …), Compass
+  and MongoDB-compatible BI tooling connect via the wire protocol. mkdoc
+  implements the server side; there is **no general-purpose client library to
+  write or maintain**.
+- **Offline sync, native/embedded:** use the mkdoc embedded engine (Go library or
+  WASM) plus the small sync loop (durable outbox + pull/push + checkpoints) from
+  [OFFLINE_SYNC.md](OFFLINE_SYNC.md). Sync endpoints are plain HTTPS JSON/SSE
+  (`/sync/v1/*`), callable from any language.
+- **Offline sync, web/JS (optional, M11b):** implement the **CouchDB Replication
+  Protocol** subset so **PouchDB** (and other CouchDB-compatible clients) can sync
+  with mkdoc unchanged — reuse a proven offline-first client instead of writing a
+  new JS SDK.
+- **Other frontends (planned):** REST/HTTP for simple integrations, SQL wire
+  frontend, and a Redis/RESP compatibility shim for cache workloads. None replaces
+  the primary MongoDB client story.
+
 ## 2. Command support matrix
 
 | Command | Status | Milestone |
@@ -114,7 +133,45 @@ PCRE2 engine can be added behind a build tag (opt-in, with a backtracking budget
 | Go `mongo-driver` | pinned latest | CRUD, cursors, aggregation, sessions/transactions, change streams (M8) |
 | Node `mongodb` | pinned latest | CRUD, cursors, aggregation, sessions |
 | PyMongo | pinned latest | CRUD, cursors, aggregation, sessions |
+| PouchDB (optional, M11b) | pinned latest | bidirectional sync via CouchDB replication endpoint: `_changes`, `_revs_diff`, `_bulk_docs` (`new_edits=false`), `_local` checkpoints, 409 conflict handling |
 
 Each driver smoke test runs against the container build on every PR; failures
 block merge. New commands/options must update this matrix and the tests in the
 same change.
+
+## 8. Offline sync & optional CouchDB replication protocol
+
+The native offline sync protocol (scopes, checkpoints, durable outbox, idempotent
+push/pull, conflict policies) is specified in [OFFLINE_SYNC.md](OFFLINE_SYNC.md).
+It is a separate HTTP/SSE API (`/sync/v1/*`), not a MongoDB wire command.
+
+Optional M11b adds a CouchDB-compatible HTTP subset used by PouchDB replication:
+
+| CouchDB API | Purpose |
+|---|---|
+| `GET /` | server welcome/version (clients probe it before replication) |
+| `GET/POST/DELETE /_session` + HTTP Basic / cookie `AuthSession` | authentication for CouchDB clients (same principals/RBAC as native auth) |
+| `HEAD/GET/PUT /{db}` | database info / create (maps to a mkdoc collection or scope view) |
+| `GET /{db}/_changes` (`since`, `limit`, `feed=normal\|longpoll\|continuous`) | change feed backed by the oplog/scope sequence |
+| `POST /{db}/_revs_diff` | find revisions the target is missing |
+| `GET /{db}/{docid}?revs=true&open_revs=[...]` | fetch leaf revisions / conflict siblings |
+| `POST /{db}/_bulk_docs` (`new_edits=false`) | idempotent bulk push preserving `_rev` ancestry |
+| `POST /{db}/_bulk_get` (optional) | batch fetch used by some PouchDB versions; implemented if observed by integration tests |
+| `PUT /{db}/{docid}?new_edits=false` | single-document push (attachments optional) |
+| `POST /{db}/_ensure_full_commit` | durability barrier |
+| `GET/PUT /{db}/_local/{id}` | replication checkpoints per replication ID |
+
+Mapping notes: `_rev` = `<gen>-<hash>` where `gen` is the document version
+counter (monotonic lineage generation) and `hash` is the lower-hex first 32 chars
+of SHA-256 over canonical encoded document bytes + parent rev hash (deterministic,
+opaque to clients); ancestry is retained up to a configurable depth (default 1000)
+for `_revisions`/`_revs_diff`/`open_revs`. Conflicting leaf revisions are stored
+as bounded sibling records (CouchDB/PouchDB conflict semantics, retained for
+`ConflictSiblingRetentionSecs` and capped per document, default 10 — exceeding the
+cap returns a clear conflict error, never silent loss). `_id` maps to the primary
+index; `_deleted: true` tombstones follow the sync window; attachments use inline
+base64 first (PouchDB default), `multipart/related` later. Auth uses
+`_session` + Basic/cookie (`HttpOnly; Secure; SameSite=Strict`) with the same
+RBAC/scope enforcement; non-loopback requires TLS. HTTP errors use the CouchDB
+`error`/`reason` JSON shape with 401/403/404/409/412/500. This optional frontend
+is delivered after the native sync protocol (M11b, stretch).

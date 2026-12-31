@@ -1,0 +1,605 @@
+{
+  "workload": "cms",
+  "version": 1,
+  "description": "Content-management-system workload: multi-tenant page rendering, editorial editing/revisions, media metadata, comments, and aggregation dashboards. Exercises unique lookups, compound/multikey/text indexes, optimized-point updates, multi-document publish transactions, TTL/scheduled jobs, and 4-16 KiB content documents crossing the hot/warm boundary.",
+  "status": "specified; executed by the future bench/workloads runner (M1-24 harness extension)",
+  "deployments": {
+    "container": {
+      "hardware": "1 vCPU / 1 GiB / Linux NVMe",
+      "durability_default": "balanced",
+      "tenants": 200,
+      "sites_per_tenant_range": [1, 4],
+      "content_docs": 250000,
+      "revision_docs": 900000,
+      "asset_docs": 600000,
+      "comment_docs": 1800000,
+      "site_docs": 500
+    },
+    "host": {
+      "hardware": "8-16 cores / 32 GiB / NVMe",
+      "durability_default": "balanced",
+      "tenants": 2000,
+      "sites_per_tenant_range": [1, 6],
+      "content_docs": 2500000,
+      "revision_docs": 9000000,
+      "asset_docs": 6000000,
+      "comment_docs": 20000000,
+      "site_docs": 5000
+    }
+  },
+  "seed": {
+    "base_date": "2024-01-01T00:00:00Z",
+    "span_days": 730,
+    "tenant_id": "t-<0000..n>",
+    "site_id": "s-<0..n>",
+    "slug": "kebab-case of words-<8 hex>",
+    "object_id": "BSON ObjectId",
+    "distributions": {
+      "tenantId": "zipfian(1.1) over tenants",
+      "siteId": "uniform within tenant",
+      "tags": "zipfian(1.2) over 2000 tags, 0-8 tags per doc",
+      "categoryIds": "zipfian(1.2) over 300 categories, 1-3 per doc",
+      "contentType": {"article": 0.5, "page": 0.2, "blog_post": 0.2, "product": 0.1},
+      "status": {"published": 0.72, "draft": 0.15, "review": 0.05, "scheduled": 0.03, "archived": 0.05},
+      "bodyBytes": "lognormal median 6144, p95 16384, max 65536 (approximately 2% cross HotMaxBytes -> warm tier)",
+      "revisionCountPerContent": "0-12, mean 3.6; published content >= 1",
+      "commentsPerContent": "0-20, mean ~7 (zipfian over content by views)"
+    }
+  },
+  "collections": [
+    {
+      "name": "cms_content",
+      "docCount": {"container": 250000, "host": 2500000},
+      "avgDocBytes": 6144,
+      "storageOptions": {"hotMaxBytes": 16384, "docMaxBytes": 16777216, "allowWarmTier": true},
+      "fields": {
+        "_id": "ObjectId",
+        "tenantId": "string",
+        "siteId": "string",
+        "slug": "string",
+        "type": "article|page|blog_post|product",
+        "status": "draft|review|scheduled|published|archived",
+        "locale": "en-US|en-GB|de-DE|fr-FR|ja-JP",
+        "title": "string(40-140)",
+        "excerpt": "string(120-400)",
+        "body": "string(2-64 KiB rich text/HTML)",
+        "bodyBytes": "int",
+        "authorId": "string",
+        "editorId": "string",
+        "tags": ["string"],
+        "categoryIds": ["string"],
+        "createdAt": "Date",
+        "updatedAt": "Date",
+        "publishedAt": "Date|null",
+        "scheduledFor": "Date|null",
+        "version": "int starting at 1, ++ per save",
+        "stats": {"views": "int", "likes": "int"},
+        "seo": {"metaTitle": "string", "metaDescription": "string", "ogImageAssetId": "ObjectId|null"},
+        "customFields": "map<string,string|number|bool> (0-15 keys)"
+      },
+      "sample": {
+        "_id": "ObjectId('6650f0c2b1a2c3d4e5f60718')",
+        "tenantId": "t-0042",
+        "siteId": "s-2",
+        "slug": "how-to-configure-caching-9f3a1c2b",
+        "type": "article",
+        "status": "published",
+        "locale": "en-US",
+        "title": "How to configure caching",
+        "excerpt": "A practical guide to cache headers, keys, and invalidation.",
+        "body": "<article>...</article>",
+        "bodyBytes": 8192,
+        "authorId": "u-001234",
+        "editorId": "u-004321",
+        "tags": ["caching", "performance", "http"],
+        "categoryIds": ["engineering", "guides"],
+        "createdAt": "2025-03-14T09:12:00Z",
+        "updatedAt": "2025-06-02T16:44:00Z",
+        "publishedAt": "2025-03-15T08:00:00Z",
+        "scheduledFor": null,
+        "version": 7,
+        "stats": {"views": 15420, "likes": 220},
+        "seo": {"metaTitle": "Caching guide", "metaDescription": "Cache headers and invalidation.", "ogImageAssetId": "ObjectId('6650f0c2b1a2c3d4e5f60799')"},
+        "customFields": {"readingMinutes": 9, "featured": true}
+      }
+    },
+    {
+      "name": "cms_revisions",
+      "docCount": {"container": 900000, "host": 9000000},
+      "avgDocBytes": 3584,
+      "fields": {
+        "_id": "ObjectId",
+        "tenantId": "string",
+        "contentId": "ObjectId",
+        "version": "int",
+        "title": "string",
+        "body": "string (previous full body; ~70% of docs; edited diffs stored as changeSummary)",
+        "changeSummary": "string(0-160)",
+        "editorId": "string",
+        "createdAt": "Date"
+      }
+    },
+    {
+      "name": "cms_assets",
+      "docCount": {"container": 600000, "host": 6000000},
+      "avgDocBytes": 900,
+      "fields": {
+        "_id": "ObjectId",
+        "tenantId": "string",
+        "siteId": "string",
+        "contentId": "ObjectId|null",
+        "filename": "string",
+        "mime": "image/jpeg|image/png|image/webp|video/mp4|application/pdf",
+        "bytes": "int (up to 200 MiB metadata only; blob is external)",
+        "width": "int|null",
+        "height": "int|null",
+        "sha256": "hex string(64)",
+        "tags": ["string"],
+        "storageKey": "string",
+        "createdAt": "Date"
+      }
+    },
+    {
+      "name": "cms_comments",
+      "docCount": {"container": 1800000, "host": 20000000},
+      "avgDocBytes": 700,
+      "fields": {
+        "_id": "ObjectId",
+        "tenantId": "string",
+        "contentId": "ObjectId",
+        "parentId": "ObjectId|null",
+        "author": {"id": "string", "name": "string", "email": "string"},
+        "body": "string(10-2000)",
+        "status": "pending|approved|spam|rejected",
+        "spamScore": "double 0..1",
+        "createdAt": "Date",
+        "updatedAt": "Date"
+      }
+    },
+    {
+      "name": "cms_sites",
+      "docCount": {"container": 500, "host": 5000},
+      "avgDocBytes": 1200,
+      "fields": {
+        "_id": "ObjectId",
+        "tenantId": "string",
+        "siteId": "string",
+        "name": "string",
+        "domain": "string",
+        "locales": ["string"],
+        "theme": "object",
+        "createdAt": "Date"
+      }
+    }
+  ],
+  "indexes": [
+    {"collection": "cms_content", "name": "tenant_site_slug_unique", "key": {"tenantId": 1, "siteId": 1, "slug": 1}, "options": {"unique": true}},
+    {"collection": "cms_content", "name": "tenant_site_status_publishedAt", "key": {"tenantId": 1, "siteId": 1, "status": 1, "publishedAt": -1}, "options": {}},
+    {"collection": "cms_content", "name": "tenant_status_scheduledFor", "key": {"tenantId": 1, "status": 1, "scheduledFor": 1}, "options": {"partialFilterExpression": {"status": "scheduled"}}},
+    {"collection": "cms_content", "name": "tenant_author_updatedAt", "key": {"tenantId": 1, "authorId": 1, "updatedAt": -1}, "options": {}},
+    {"collection": "cms_content", "name": "tenant_tags_updatedAt", "key": {"tenantId": 1, "tags": 1, "updatedAt": -1}, "options": {}},
+    {"collection": "cms_content", "name": "tenant_categoryIds_publishedAt", "key": {"tenantId": 1, "categoryIds": 1, "publishedAt": -1}, "options": {}},
+    {"collection": "cms_content", "name": "content_text", "key": {"title": "text", "excerpt": "text", "body": "text"}, "options": {"weights": {"title": 10, "excerpt": 4, "body": 1}, "default_language": "english"}},
+    {"collection": "cms_revisions", "name": "content_version_unique", "key": {"contentId": 1, "version": -1}, "options": {"unique": true}},
+    {"collection": "cms_revisions", "name": "tenant_createdAt", "key": {"tenantId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_revisions", "name": "editor_createdAt", "key": {"editorId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_assets", "name": "tenant_sha256_unique", "key": {"tenantId": 1, "sha256": 1}, "options": {"unique": true}},
+    {"collection": "cms_assets", "name": "tenant_content_createdAt", "key": {"tenantId": 1, "contentId": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_assets", "name": "tenant_tags", "key": {"tenantId": 1, "tags": 1}, "options": {}},
+    {"collection": "cms_comments", "name": "content_status_createdAt", "key": {"contentId": 1, "status": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_comments", "name": "content_parent_createdAt", "key": {"contentId": 1, "parentId": 1, "createdAt": 1}, "options": {}},
+    {"collection": "cms_comments", "name": "tenant_author_email_createdAt", "key": {"tenantId": 1, "author.email": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_comments", "name": "tenant_status_createdAt", "key": {"tenantId": 1, "status": 1, "createdAt": -1}, "options": {}},
+    {"collection": "cms_sites", "name": "tenant_siteId_unique", "key": {"tenantId": 1, "siteId": 1}, "options": {"unique": true}},
+    {"collection": "cms_sites", "name": "domain_unique", "key": {"domain": 1}, "options": {"unique": true}}
+  ],
+  "parameterSources": {
+    "tenantId": {"kind": "zipf", "collection": "cms_sites", "field": "tenantId", "distribution": "zipfian(1.1)"},
+    "siteId": {"kind": "uniform-in-tenant", "collection": "cms_sites"},
+    "contentId": {"kind": "zipf-recent", "collection": "cms_content", "field": "_id", "distribution": "zipfian(0.9) over 80% recent published docs"},
+    "slug": {"kind": "lookup", "collection": "cms_content", "dependsOn": ["tenantId", "siteId"]},
+    "tag": {"kind": "zipf", "values": "tags of chosen content or global 2000 tags"},
+    "categoryId": {"kind": "zipf", "values": "global 300 categories"},
+    "authorId": {"kind": "uniform", "values": "u-000000..u-020000"},
+    "editorId": {"kind": "uniform", "values": "u-000000..u-020000"},
+    "revisionId": {"kind": "lookup", "collection": "cms_revisions"},
+    "assetHash": {"kind": "lookup", "collection": "cms_assets"},
+    "commentId": {"kind": "lookup", "collection": "cms_comments"},
+    "now": {"kind": "clock", "note": "fixed base clock per run; time queries offset from run start for reproducibility"},
+    "searchText": {"kind": "sample", "values": ["caching", "deployment guide", "security policy", "release notes", "pricing", "onboarding", "api reference", "incident report"]}
+  },
+  "operations": [
+    {
+      "name": "page_render_by_slug",
+      "weight": 22,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "siteId": "{{siteId}}", "slug": "{{slug}}", "status": "published"},
+        "projection": {"body": 1, "title": 1, "seo": 1, "updatedAt": 1, "version": 1},
+        "limit": 1
+      },
+      "expectedRows": "0-1 (must be 1 for sampled published rows)",
+      "indexExpected": "tenant_site_slug_unique",
+      "notes": "Hottest query; includes fetching body (median 6 KiB, ~2% warm-tier docs). Measures point read + doc decode."
+    },
+    {
+      "name": "page_render_metadata_only",
+      "weight": 10,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "siteId": "{{siteId}}", "slug": "{{slug}}", "status": "published"},
+        "projection": {"title": 1, "excerpt": 1, "updatedAt": 1, "seo": 1, "authorId": 1},
+        "limit": 1
+      },
+      "expectedRows": "0-1",
+      "indexExpected": "tenant_site_slug_unique",
+      "notes": "Navigation/listing card fetch; projection pruning should avoid reading body."
+    },
+    {
+      "name": "list_site_published_pages",
+      "weight": 10,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "siteId": "{{siteId}}", "status": "published", "publishedAt": {"$lt": "{{cursorPublishedAt}}"}},
+        "sort": {"publishedAt": -1},
+        "projection": {"title": 1, "slug": 1, "excerpt": 1, "publishedAt": 1, "tags": 1},
+        "limit": 20
+      },
+      "expectedRows": "20",
+      "indexExpected": "tenant_site_status_publishedAt",
+      "notes": "Cursor pagination via publishedAt < cursor. Run 3 consecutive pages per op in a cursor-streaming variant."
+    },
+    {
+      "name": "list_by_tag",
+      "weight": 5,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "tags": "{{tag}}", "status": "published"},
+        "sort": {"updatedAt": -1},
+        "projection": {"title": 1, "slug": 1, "excerpt": 1, "updatedAt": 1},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "tenant_tags_updatedAt",
+      "notes": "Multikey index + sort; filter is partially covered by index (tenantId, tags), updatedAt fetched."
+    },
+    {
+      "name": "search_content_text",
+      "weight": 4,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"$text": {"$search": "{{searchText}}"}, "tenantId": "{{tenantId}}", "status": "published"},
+        "projection": {"title": 1, "slug": 1, "excerpt": 1, "score": {"$meta": "textScore"}},
+        "sort": {"score": {"$meta": "textScore"}},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "content_text",
+      "notes": "BM25/FTS relevance; tenant filter applied postings/filtered search. Measures text query latency + rows examined."
+    },
+    {
+      "name": "author_dashboard",
+      "weight": 5,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "authorId": "{{authorId}}", "status": {"$in": ["draft", "review", "published"]}},
+        "sort": {"updatedAt": -1},
+        "projection": {"title": 1, "slug": 1, "status": 1, "updatedAt": 1, "version": 1},
+        "limit": 50
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "tenant_author_updatedAt",
+      "notes": "Compound prefix + sort; tests index order and projection pruning."
+    },
+    {
+      "name": "scheduled_publish_due",
+      "weight": 2,
+      "phase": "read",
+      "operation": {
+        "find": "cms_content",
+        "filter": {"tenantId": "{{tenantId}}", "status": "scheduled", "scheduledFor": {"$lte": "{{now}}"}},
+        "sort": {"scheduledFor": 1},
+        "projection": {"title": 1, "publishedAt": 1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "tenant_status_scheduledFor",
+      "notes": "Partial index with partialFilterExpression on status; scheduler poll query."
+    },
+    {
+      "name": "content_edit_save",
+      "weight": 9,
+      "phase": "write",
+      "transaction": "single-document atomic update with optimistic version guard",
+      "operation": {
+        "update": "cms_content",
+        "updates": [
+          {
+            "q": {"_id": "{{contentId}}", "version": "{{version}}"},
+            "u": {"$set": {"title": "{{newTitle}}", "body": "{{body}}", "updatedAt": "{{now}}", "editorId": "{{editorId}}"}, "$inc": {"version": 1, "stats.likes": 0}},
+            "upsert": false
+          }
+        ],
+        "ordered": true
+      },
+      "expectedRows": "matched 1 / modified 1 (retry on version mismatch with fresh version)",
+      "indexExpected": "primary _id plus secondary index maintenance for updatedAt/tags/text/body",
+      "notes": "Measures hot in-place update when body fits class, relocation when body grows, and dirty-path index maintenance. Track retries separately."
+    },
+    {
+      "name": "content_publish_with_revision",
+      "weight": 6,
+      "phase": "write",
+      "transaction": "multi-document transaction (update content + insert revision + oplog)",
+      "operation": {
+        "transaction": [
+          {
+            "update": "cms_content",
+            "updates": [
+              {"q": {"_id": "{{contentId}}", "status": {"$ne": "published"}}, "u": {"$set": {"status": "published", "publishedAt": "{{now}}", "updatedAt": "{{now}}"}, "$inc": {"version": 1}}}
+            ]
+          },
+          {
+            "insert": "cms_revisions",
+            "documents": [
+              {"_id": "{{revisionId}}", "tenantId": "{{tenantId}}", "contentId": "{{contentId}}", "version": "{{version}}", "title": "{{title}}", "body": "{{body}}", "changeSummary": "publish", "editorId": "{{editorId}}", "createdAt": "{{now}}"}
+            ]
+          }
+        ],
+        "readConcern": {"level": "snapshot"},
+        "writeConcern": {"w": 1, "j": true}
+      },
+      "expectedRows": "committed 1 transaction",
+      "indexExpected": "unique content_version + primary/secondary updates",
+      "notes": "Exercises txn + unique constraint + WAL group commit; abort path via forced conflict variant."
+    },
+    {
+      "name": "view_counter_increment",
+      "weight": 8,
+      "phase": "write",
+      "operation": {
+        "findAndModify": "cms_content",
+        "query": {"_id": "{{contentId}}"},
+        "update": {"$inc": {"stats.views": 1}},
+        "new": false
+      },
+      "expectedRows": "1 document updated",
+      "indexExpected": "primary _id",
+      "notes": "Single-doc read-modify-write hot counter; contention benchmark uses Zipfian top content. Also run without findAndModify (plain updateOne) to isolate overhead."
+    },
+    {
+      "name": "create_content_draft",
+      "weight": 3,
+      "phase": "write",
+      "operation": {
+        "insert": "cms_content",
+        "documents": [
+          {"_id": "{{newContentId}}", "tenantId": "{{tenantId}}", "siteId": "{{siteId}}", "slug": "{{newSlug}}", "type": "article", "status": "draft", "locale": "en-US", "title": "{{newTitle}}", "excerpt": "", "body": "{{body}}", "authorId": "{{authorId}}", "tags": ["{{tag}}"], "categoryIds": ["{{categoryId}}"], "createdAt": "{{now}}", "updatedAt": "{{now}}", "publishedAt": null, "scheduledFor": null, "version": 1, "stats": {"views": 0, "likes": 0}}
+        ],
+        "ordered": true
+      },
+      "expectedRows": "1 inserted",
+      "indexExpected": "unique tenant_site_slug_unique; insert into text + all secondary indexes",
+      "notes": "Unique-violation variant reuses an existing slug and expects duplicate key error (not counted as failure for the benchmark)."
+    },
+    {
+      "name": "archive_content",
+      "weight": 2,
+      "phase": "write",
+      "operation": {
+        "update": "cms_content",
+        "updates": [
+          {"q": {"_id": "{{contentId}}", "status": "published"}, "u": {"$set": {"status": "archived", "updatedAt": "{{now}}"}, "$inc": {"version": 1}}}
+        ]
+      },
+      "expectedRows": "modified 0-1",
+      "indexExpected": "primary _id; secondary status indexes updated",
+      "notes": "Status transition causing index entry changes across two partitions."
+    },
+    {
+      "name": "comments_list_for_page",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "cms_comments",
+        "filter": {"contentId": "{{contentId}}", "status": "approved", "parentId": null},
+        "sort": {"createdAt": -1},
+        "projection": {"author.name": 1, "body": 1, "createdAt": 1, "spamScore": 1},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "content_status_createdAt",
+      "notes": "Equality prefix + sort; second page with createdAt cursor."
+    },
+    {
+      "name": "comment_thread_replies",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "cms_comments",
+        "filter": {"contentId": "{{contentId}}", "parentId": {"$in": ["{{commentId}}"]}, "status": "approved"},
+        "sort": {"createdAt": 1},
+        "limit": 100
+      },
+      "expectedRows": "0-100",
+      "indexExpected": "content_parent_createdAt",
+      "notes": "Thread expansion; parentId $in with small list."
+    },
+    {
+      "name": "add_comment",
+      "weight": 4,
+      "phase": "write",
+      "operation": {
+        "insert": "cms_comments",
+        "documents": [
+          {"_id": "{{newCommentId}}", "tenantId": "{{tenantId}}", "contentId": "{{contentId}}", "parentId": null, "author": {"id": "{{authorId}}", "name": "Reader", "email": "reader@example.com"}, "body": "{{commentBody}}", "status": "pending", "spamScore": 0.12, "createdAt": "{{now}}", "updatedAt": "{{now}}"}
+        ]
+      },
+      "expectedRows": "1 inserted",
+      "indexExpected": "content_status_createdAt, content_parent_createdAt, tenant_author_email, tenant_status_createdAt",
+      "notes": "Write amplification check with 4 secondary indexes."
+    },
+    {
+      "name": "moderate_comment",
+      "weight": 2,
+      "phase": "write",
+      "operation": {
+        "update": "cms_comments",
+        "updates": [
+          {"q": {"_id": "{{commentId}}", "status": "pending"}, "u": {"$set": {"status": "approved", "updatedAt": "{{now}}"}}}
+        ]
+      },
+      "expectedRows": "modified 0-1",
+      "indexExpected": "primary _id + status-dependent indexes",
+      "notes": "Moderation queue updates; also query pending queue by tenant/status/createdAt as variant."
+    },
+    {
+      "name": "revision_history_list",
+      "weight": 6,
+      "phase": "read",
+      "operation": {
+        "find": "cms_revisions",
+        "filter": {"contentId": "{{contentId}}"},
+        "sort": {"version": -1},
+        "projection": {"version": 1, "title": 1, "changeSummary": 1, "editorId": 1, "createdAt": 1},
+        "limit": 20
+      },
+      "expectedRows": "0-20",
+      "indexExpected": "content_version_unique",
+      "notes": "Covering-ish projection excluding large body."
+    },
+    {
+      "name": "revision_get",
+      "weight": 3,
+      "phase": "read",
+      "operation": {
+        "find": "cms_revisions",
+        "filter": {"_id": "{{revisionId}}"},
+        "limit": 1
+      },
+      "expectedRows": "1",
+      "indexExpected": "primary _id",
+      "notes": "Fetch full old revision including body (possibly warm-tier sized)."
+    },
+    {
+      "name": "asset_lookup_by_hash",
+      "weight": 2,
+      "phase": "read",
+      "operation": {
+        "find": "cms_assets",
+        "filter": {"tenantId": "{{tenantId}}", "sha256": "{{assetHash}}"},
+        "limit": 1
+      },
+      "expectedRows": "0-1",
+      "indexExpected": "tenant_sha256_unique",
+      "notes": "Dedup/upload check."
+    },
+    {
+      "name": "assets_by_content",
+      "weight": 2,
+      "phase": "read",
+      "operation": {
+        "find": "cms_assets",
+        "filter": {"tenantId": "{{tenantId}}", "contentId": "{{contentId}}"},
+        "sort": {"createdAt": -1},
+        "limit": 10
+      },
+      "expectedRows": "0-10",
+      "indexExpected": "tenant_content_createdAt",
+      "notes": "Per-page media list."
+    },
+    {
+      "name": "aggregate_top_tags",
+      "weight": 2,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "cms_content",
+        "pipeline": [
+          {"$match": {"tenantId": "{{tenantId}}", "status": "published", "publishedAt": {"$gte": "{{windowStart}}", "$lt": "{{windowEnd}}"}}},
+          {"$unwind": "$tags"},
+          {"$group": {"_id": "$tags", "count": {"$sum": 1}}},
+          {"$sort": {"count": -1, "_id": 1}},
+          {"$limit": 20}
+        ],
+        "allowDiskUse": true
+      },
+      "expectedRows": "20",
+      "indexExpected": "tenant_site_status_publishedAt or tenant_categoryIds_publishedAt prefix; scans tenant+window",
+      "notes": "Dashboard aggregate; measures memory budget + spill behavior on large tenants."
+    },
+    {
+      "name": "aggregate_author_publish_counts",
+      "weight": 1,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "cms_content",
+        "pipeline": [
+          {"$match": {"tenantId": "{{tenantId}}", "status": "published", "publishedAt": {"$gte": "{{windowStart}}"}}},
+          {"$group": {"_id": "$authorId", "published": {"$sum": 1}, "views": {"$sum": "$stats.views"}}},
+          {"$sort": {"published": -1}},
+          {"$limit": 50}
+        ]
+      },
+      "expectedRows": "0-50",
+      "indexExpected": "tenant_status_publishedAt (via tenant_site status index if site provided)",
+      "notes": "Group + sum with spill check."
+    },
+    {
+      "name": "tenant_status_counts",
+      "weight": 1,
+      "phase": "aggregate",
+      "operation": {
+        "aggregate": "cms_content",
+        "pipeline": [
+          {"$match": {"tenantId": "{{tenantId}}"}},
+          {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+        ]
+      },
+      "expectedRows": "0-5",
+      "indexExpected": "index scan on tenant prefix (no collection scan)",
+      "notes": "Admin dashboard count-by-status; countDocuments/distinct variants included."
+    }
+  ],
+  "workloadMixes": {
+    "read_heavy": {"read": 0.85, "write": 0.13, "aggregate": 0.02},
+    "balanced": {"read": 0.65, "write": 0.30, "aggregate": 0.05},
+    "editorial_write": {"read": 0.45, "write": 0.45, "aggregate": 0.10}
+  },
+  "durabilityVariants": [
+    {"name": "balanced_default", "collection_durability": "balanced"},
+    {"name": "strict_writes", "collection_durability": "strict"},
+    {"name": "fast_writes", "collection_durability": "fast"}
+  ],
+  "correctnessChecks": [
+    "Every query returning rows must match the HTTP-fixture/result count produced by a reference scan for a fixed sample of parameters.",
+    "Unique slug and revision-version constraints must reject duplicate fixtures with code 11000.",
+    "Page render by slug must respect tenant isolation (same slug under another tenant/site must not return cross-tenant doc).",
+    "Transaction publish either commits content + revision together or leaves neither changed (verify no orphan revision).",
+    "All update operators used ($set/$inc/$push/$setOnInsert) must pass differential checks against a reference evaluator."
+  ],
+  "performance": {
+    "measure": [
+      "ops/s per operation and per mix",
+      "p50/p95/p99 latency per operation at c=1 and c=16/64",
+      "process RSS and kernel page cache; hotspot memory growth over 30 min",
+      "on-disk bytes and write amplification (hot/warm split, index bytes)",
+      "rows/keys examined and index used (explain) per query",
+      "transaction commit latency and retry/abort counts",
+      "recovery time after kill -9 at 1M ops",
+      "cold-start time to first page render"
+    ],
+    "reporting": "Follow docs/BENCHMARKS.md §4: 2 warmup passes + 5 measured runs, median + min/max, JSON to bench/results/<date>.json. Record durability tier on every row. Compare against MongoDB 7.0/8.0 with identical schema/index set and dataset size on the same container/host.",
+    "notes": [
+      "Run each mix in both warm-cache and cold-cache modes on the host matrix; container matrix reports warm plus cold-start.",
+      "Body > 16 KiB rows must show warm-tier reads separately from hot-tier reads.",
+      "Text search results depend on tokenizer/stemming parity; compare rank list + result count, and report separately from latency-only gates.",
+      "No new numeric targets are defined here; targets live only in docs/BENCHMARKS.md."
+    ]
+  }
+}

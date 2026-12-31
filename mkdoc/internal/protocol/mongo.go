@@ -15,6 +15,11 @@ package protocol
 // maxWireVersion`, topology info (standalone vs replica set setName/me/primary/
 // secondaries/hosts), `saslSupportedMechs`.
 //
+// Modern driver requirements (audit G15; M5-02/M5-07/M5-10/M5-14):
+// awaitable `hello` with `topologyVersion` + `maxAwaitTimeMS` (reply with
+// moreToCome after timeout/wakeup), exhaust cursors, speculative
+// `speculativeAuthenticate` in `hello`, and `getParameter` keys drivers query.
+//
 // Commands to wire (M5): find, insert, update, delete, findAndModify, getMore,
 // killCursors, count, distinct, aggregate, createIndexes, dropIndexes,
 // listIndexes, listCollections, listDatabases, drop, create, collMod,

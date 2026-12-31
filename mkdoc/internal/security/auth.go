@@ -9,8 +9,11 @@ package security
 // M12. Secure defaults (see docs/SECURITY.md): bind 127.0.0.1 by default;
 // non-loopback listeners refuse to start without auth + TLS configured.
 //
-// TODO(M5): minimal user store + SCRAM credentials persisted (authz.json or
-// system users collection), password never logged.
+// TODO(M5): minimal user store + SCRAM credentials persisted in the canonical
+// admin.system.users system collection (file fallback for embedded; no later
+// store migration — M5-15), password never logged. First-admin bootstrap:
+// loopback may create the first admin, non-loopback refuses to start until an
+// admin exists and auth+TLS are configured (M5-15; audit G6).
 // TODO(M12):
 //   - users collection: {_id, mechanisms: {SCRAM-SHA-256: {salt, iterations,
 //     storedKey, serverKey}}, roles: [...], customData}

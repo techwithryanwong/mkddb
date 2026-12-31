@@ -10,24 +10,26 @@
 
 ## 0. The thesis
 
-Every incumbent NoSQL engine is a compromise baked in 2009–2015:
+The NoSQL ecosystem offers excellent, mature systems, each with a clear strength we
+respect and learn from:
 
-- **MongoDB** = B-tree-per-collection + WiredTiger page cache + journal. Great DX,
-  but record moves on growth, cache double-buffering, no native vector/graph/time-series,
-  separate `mongos` hop, heavy RSS.
-- **Couchbase** = memory-first + async persistence. Fast reads, weak durability defaults,
-  GSI as a separate service.
-- **DynamoDB** = managed only, key design tax, expensive, no ad-hoc queries.
-- **Cassandra/Scylla** = LSM writes, tombstone hell, no real transactions, query
-  language is CQL (limited).
-- **Redis** = single-threaded (mostly), in-memory only unless AOF, no document query.
-- **ArangoDB** = multi-model but RocksDB underneath, no fixed-width, heavy.
+- **MongoDB** — developer-friendly document model, rich query language and a huge
+  driver/ODM ecosystem on a mature WiredTiger storage engine.
+- **Couchbase** — memory-first performance, built-in cache/KV and mobile-sync heritage.
+- **DynamoDB** — predictable managed scale with simple key-based access patterns.
+- **Cassandra/ScyllaDB** — proven write throughput and linear scale-out with tunable
+  consistency.
+- **Redis** — fast in-memory data structures, simple operations and a great fit for
+  caching/sessions.
+- **ArangoDB** — multi-model documents, graphs and a unified query language.
 
-**The gap nobody fills:** a single engine that is simultaneously (1) OLTP-fast on
-small documents, (2) analytically capable without a separate warehouse, (3) natively
-vector + full-text + geo + time-series, (4) edge/embeddable with sync, (5) durable by
-default with tunable latency, (6) multi-model (doc + KV + graph + TS), and (7) cheap
-to operate (small RSS, small on-disk). That is the target.
+**Our opportunity:** bring the best of these ideas into one Go-native engine that is
+simultaneously (1) OLTP-fast on small documents, (2) analytically capable without a
+separate warehouse, (3) natively vector + full-text + geo + time-series, (4)
+edge/embeddable with offline sync, (5) durable by default with tunable latency, (6)
+multi-model (doc + KV + graph + TS), and (7) economical to operate (small RSS, compact
+on-disk footprint). That is the target — see `mkdoc/docs/WHY_US.md` for the positive
+case and `mkdoc/docs/ARCHITECTURE.md` for the normative design.
 
 ---
 
@@ -50,8 +52,8 @@ to operate (small RSS, small on-disk). That is the target.
      tiering by access recency + size (heat score).
    - A document's tier is chosen at write time by size and updated by a background
      "re-tier" job. Reads transparently fetch from the right tier.
-   - Nobody does this in one engine today (Mongo has only WT; Snowflake has only
-     columnar; RocksDB has only LSM).
+   - Keeping all three tiers in one engine is a distinctive design choice: one
+     process serves hot OLTP, compressed warm data and cold archives together.
 
 2. **Write-ahead log with tiered fsync.**
    - Append-only, CRC32C-framed, group commit (leader batches waiters, single fsync).
@@ -86,7 +88,8 @@ to operate (small RSS, small on-disk). That is the target.
 
 ### A.2 Indexing (the make-or-break)
 
-Nobody combines all of these in one engine. Integrate them all:
+Combining this full set of index types in one engine is a distinctive strength. We
+integrate them all:
 
 1. **Primary index** on `_id` (B-tree, ordered; ObjectIDs cluster by time) →
    stable `DocID` → `Locator` table. Secondary indexes and MVCC reference DocID,
@@ -170,12 +173,22 @@ Online index builds, resumable, with progress and commit quorum in clusters.
 - No separate time-series collection type hacks — any collection can be
   time-series by declaring a time field.
 
-### A.8 Edge / embedded / sync
+### A.8 Edge / embedded / sync (offline-first; full spec in mkdoc/docs/OFFLINE_SYNC.md)
 
-- Embeddable library (like SQLite) with the same engine, single file.
-- Bidirectional sync with conflict resolution (Realm/Couchbase Mobile style) for
-  offline-first apps.
-- WASM build for browser/edge.
+- Embeddable library (like SQLite) with the same engine, single file; local
+  queries/indexes work offline.
+- Best-practice sync: scoped sync (collection + filter + fields, authorized
+  server-side), opaque resumable checkpoints over the oplog/change log, resumable
+  paginated bootstrap then incremental pull + SSE/WebSocket live stream, durable
+  client outbox (`opId` idempotency, `(clientId, opId)` dedup), pull → rebase →
+  push loop, per-doc FIFO ordering, backoff+jitter, bounded queue/cache,
+  tombstones retained past the offline window with `resyncRequired`.
+- Explicit conflict policies: default reject + rebase (OCC `baseVersion`),
+  per-field LWW with server-clamped HLC, merge_ops deltas, CRDT types
+  (LWW-register, PN-counter, OR-set, LWW-map, RGA text), custom WASM resolver;
+  unique constraints rejected explicitly.
+- WASM build for browser/edge; optional CouchDB Replication Protocol subset so
+  PouchDB/CouchDB-compatible clients can sync without a new SDK.
 
 ### A.9 Security
 
@@ -196,10 +209,10 @@ Online index builds, resumable, with progress and commit quorum in clusters.
 
 ---
 
-## Part B — What competitors are NOT doing (the novel integrations)
+## Part B — What we can uniquely integrate (opportunities)
 
-This is the actual answer to "what can I integrate that they're not doing." Each is
-a concrete integration opportunity.
+This is our answer to "what can we integrate that others don't combine yet?" Each is
+a concrete integration opportunity where mkdoc can offer something distinctive.
 
 ### B.1 Vector search as a core index, not a bolt-on
 MongoDB Atlas Vector Search, Couchbase, and Pinecone are separate services/engines.
@@ -223,9 +236,14 @@ with `_from/_to` + traversal operator; time-series as collections with time
 bucketing. One storage engine, one transaction, one query language.
 
 ### B.4 Edge/offline-first with CRDT sync
-Realm/Couchbase Mobile exist but separate from server. **Integrate:** the same
-engine embeds (SQLite-style) and syncs bidirectionally with conflict resolution
-(CRDTs + custom resolvers) as a built-in replication mode, not a separate product.
+**Integrate:** the same engine embeds (SQLite-style) and syncs bidirectionally as
+a built-in replication mode, not a separate product. Spec: `docs/OFFLINE_SYNC.md`
+(best practices from CouchDB/PouchDB replication checkpoints, Firestore offline
+queue/cache, Electric scoped shapes, Automerge/Yjs CRDTs): scoped sync,
+checkpoints, durable outbox, idempotent push/pull, explicit conflict policies
+(reject+rebase, per-field LWW, merge ops, CRDTs), tombstone retention/resync, and
+an optional CouchDB replication compatibility endpoint so PouchDB clients can be
+reused for web/React Native offline apps.
 
 ### B.5 AI-native database features
 - **Auto-indexing:** observe query log, suggest/create indexes automatically
@@ -337,7 +355,7 @@ goroutines/channels + netpoller for concurrency, and fast team iteration. Hot
 kernels get algorithmic wins first; Go assembly/build-tagged SIMD only if
 profiling proves it is worth it. The concrete Go skeleton (18 internal packages + 2 commands,
 zero external deps, compiles and tests clean) and the full plan live in `mkdoc/`:
-`docs/ARCHITECTURE.md` (normative), `docs/IMPLEMENTATION_PLAN.md` (M0–M13),
+`docs/ARCHITECTURE.md` (normative), `docs/IMPLEMENTATION_PLAN.md` (M0–M13 + optional M11b),
 `docs/BENCHMARKS.md` (single source of targets), `docs/COMPATIBILITY.md`,
 `docs/SECURITY.md`, `docs/DECISIONS.md`.
 
@@ -365,7 +383,9 @@ M7: Transactions & consistency — multi-doc ACID, 2PC with Raft-replicated deci
 M8: Replication — dedicated Raft log + multi-raft, replica sets, oplog, change streams, cross-region.
 M9: Sharding — router, shard keys, chunks/migration/balancer, online resharding, zones.
 M10: Tiered storage (warm block store, cold object) + time-series + continuous aggregates. (No LSM in v1.)
-M11: Edge/embedded, CRDT sync (unique-conflict rule), offline queue, WASM UDFs (wazero).
+M11: Edge/embedded, scoped offline sync (checkpoints, durable outbox, idempotent push/pull,
+     CRDTs/conflict policies — spec in mkdoc/docs/OFFLINE_SYNC.md), WASM UDFs (wazero).
+M11b (optional): CouchDB/PouchDB replication compatibility frontend (reuse PouchDB client).
 M12: Security (TLS, encryption, RBAC/ABAC, audit), observability (metrics/OTel/slow log/pprof),
      admin API + UI, opt-in AI features.
 M13: Backup, PITR, restore verification, format versions/rolling upgrades, operations/runbooks.
@@ -418,8 +438,10 @@ The Go skeleton is in `mkdoc/` (18 packages under `internal/`, 2 binaries in `cm
 - `internal/repl`, `shard`, `timeseries`, `backup` — distributed, sharding, time-series, backup/PITR
 - `internal/edge`, `security`, `observe` — edge/sync/WASM, security, observability/AI
 
-Normative docs: `mkdoc/docs/ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md` (M0–M13),
-`BENCHMARKS.md`, `COMPATIBILITY.md`, `SECURITY.md`, `DECISIONS.md`.
+Normative docs: `mkdoc/docs/ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md` (M0–M13 + optional M11b),
+`BENCHMARKS.md`, `COMPATIBILITY.md`, `SECURITY.md`, `OFFLINE_SYNC.md`, `WHY_US.md`,
+`OPERATIONS.md`, `REST_API.md`, `SQL_FRONTEND.md`, `DECISIONS.md`. Clients: MongoDB drivers primary; offline = embedded engine +
+`/sync/v1` or optional PouchDB via CouchDB replication compatibility (D24).
 
 Each package has stub types/interfaces and `TODO(Mx):` comments for the work to be
 done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.

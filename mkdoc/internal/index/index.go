@@ -38,6 +38,12 @@ type IndexStats struct {
 // and keyed by stable DocID (never raw slot). All operations are expected to
 // take a snapshot/version context in the real implementation (omitted from the
 // skeleton).
+//
+// MVCC contract (task M3-09, audit G2): entries carry DocRef.Version; snapshot
+// scans must filter by snapshot visibility and resolve old versions; index GC
+// respects SnapshotRegistry.SafeGCTs(); unique indexes use UniqueReserver to
+// reserve keys for uncommitted transactions (see visibility.go). Crash
+// consistency/rebuild rules live in recovery.go (task M3-10, audit G3).
 type Index interface {
 	Spec() *IndexSpec
 	// Insert inserts key -> doc. Unique violations return core.KindDuplicateKey.

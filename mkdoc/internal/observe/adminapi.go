@@ -1,6 +1,6 @@
 package observe
 
-// Admin HTTP API (consumed by the admin UI).
+// Admin HTTP API (consumed by the admin UI). Full contract: docs/OPERATIONS.md §5.
 //
 // Endpoints (planned):
 //   - GET  /api/v1/collections, GET /api/v1/collections/{c}/documents

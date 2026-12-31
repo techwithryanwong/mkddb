@@ -1,6 +1,6 @@
 package protocol
 
-// HTTP/REST + gRPC gateway.
+// HTTP/REST + gRPC gateway. Full planned REST spec: docs/REST_API.md.
 //
 // REST (M12):
 //   - POST /v1/db/{db}/collections/{coll}/documents (query/filters/sort/limit)

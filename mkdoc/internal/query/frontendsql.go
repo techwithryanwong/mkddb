@@ -1,6 +1,7 @@
 package query
 
 // SQL-for-documents frontend (DuckDB-style): lower SQL to the same IR.
+// Spec: docs/SQL_FRONTEND.md (grammar subset, JSON path syntax, lowering).
 //
 // Example syntax:
 //

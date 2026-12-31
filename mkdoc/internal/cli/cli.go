@@ -16,3 +16,5 @@
 // dispatcher); REPL with history; output formatting (table/JSON/extended JSON);
 // uses the embedded engine API (internal/edge or internal/doc + storage).
 package cli
+
+// CLI command reference, config/flags and limits catalog: docs/OPERATIONS.md.

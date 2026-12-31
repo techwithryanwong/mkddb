@@ -11,8 +11,12 @@ bench/
   doc/        nested update, aggregation pipelines, cursor streaming, TTL churn
   search/     ANN recall@10 + QPS sweep (HNSW/IVF-PQ, int8/fp32), hybrid RRF, BM25, geo
   ts/         time-series ingest + range aggregate + downsampled rollups
+  sync/       offline sync: push/pull batches, conflicts/rebase, bootstrap,
+              idempotency replay, local cache/outbox, sharded scope merge
   cluster/    multi-process 3-node replica set / 3-shard orchestrator
   crash/      kill -9 / torn-tail recovery tests + timing
+  workloads/  application-shaped workload specs: cms.json, reddit.json,
+              logging_analytics.json (+ README format/runner contract)
   results/    JSON results per run; benchstat compare gates PRs (>5% throughput or
               >10% p99 regression, p<0.05 across 5 runs)
 ```
