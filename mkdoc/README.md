@@ -81,9 +81,10 @@ go test ./...         # 5 basic tests for now
 ```
 
 `mkdoc` is a **nested Go module**: run Go commands from `mkdoc/`. The repository
-root's `go test ./...` does not include it. CI (`.github/workflows/mkdoc.yml`)
-runs `gofmt -l`, `go vet ./...`, `go build ./...`, and `go test ./... -race` in
-`mkdoc/`.
+root's `go test ./...` does not include it. CI must run (working directory
+`mkdoc/`): `gofmt -l ./cmd ./internal`, `go vet ./...`, `go build ./...`,
+`go test ./... -race -count=1`. (Add the GitHub Actions workflow once the push
+token has `workflow` scope.)
 
 ## Dependencies policy
 

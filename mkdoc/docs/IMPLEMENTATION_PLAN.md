@@ -47,8 +47,10 @@ aids, not promises.
 - [x] Stub types/interfaces + TODO specs for every subsystem.
 - [x] Docs: ARCHITECTURE, DECISIONS, IMPLEMENTATION_PLAN, BENCHMARKS,
       COMPATIBILITY, SECURITY, README.
-- [x] CI workflow `.github/workflows/mkdoc.yml`: `gofmt -l`, `go vet ./...`,
-      `go build ./...`, `go test ./... -race` (run inside `mkdoc/`).
+- [x] CI commands defined (run in `mkdoc/`): `gofmt -l ./cmd ./internal`,
+      `go vet ./...`, `go build ./...`, `go test ./... -race -count=1`.
+- [ ] CI workflow file (`.github/workflows/mkdoc.yml`): blocked by push token
+      missing `workflow` scope; add when token is regenerated with that scope.
 
 Acceptance: all Go commands pass; every milestone maps to existing packages/files.
 
