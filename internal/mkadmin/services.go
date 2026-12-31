@@ -61,23 +61,35 @@ type IndexInfo struct {
 	Type   string `json:"type"`
 }
 
+// ForeignKeyInfo describes one foreign-key constraint on a table.
+type ForeignKeyInfo struct {
+	Name       string   `json:"name"`
+	Columns    []string `json:"columns"`
+	RefTable   string   `json:"ref_table"`
+	RefColumns []string `json:"ref_columns"`
+	OnDelete   string   `json:"on_delete,omitempty"`
+	OnUpdate   string   `json:"on_update,omitempty"`
+}
+
 // TableStructure is the full schema view of a table.
 type TableStructure struct {
-	Name              string       `json:"name"`
-	Columns           []ColumnInfo `json:"columns"`
-	Indexes           []IndexInfo  `json:"indexes"`
-	PrimaryKey        []string     `json:"primary_key"`
-	CreateSQL         string       `json:"create_sql,omitempty"`
-	BackfillRow       *bool        `json:"backfill_row"`
-	BackfillEffective bool         `json:"backfill_effective"`
-	BackfillGlobal    bool         `json:"backfill_global"`
-	HasSlotStats      bool         `json:"has_slot_stats,omitempty"`
-	Slots             uint64       `json:"slots,omitempty"`
-	LiveRows          int64        `json:"live_rows,omitempty"`
-	DeletedSlots      int64        `json:"deleted_slots,omitempty"`
-	EmptySlots        int64        `json:"empty_slots,omitempty"`
-	FreeSlots         uint64       `json:"free_slots,omitempty"`
-	DataBytes         int64        `json:"data_bytes,omitempty"`
+	Name              string           `json:"name"`
+	Columns           []ColumnInfo     `json:"columns"`
+	Indexes           []IndexInfo      `json:"indexes"`
+	ForeignKeys       []ForeignKeyInfo `json:"foreign_keys"`
+	PrimaryKey        []string         `json:"primary_key"`
+	CreateSQL         string           `json:"create_sql,omitempty"`
+	Comment           string           `json:"comment,omitempty"`
+	BackfillRow       *bool            `json:"backfill_row"`
+	BackfillEffective bool             `json:"backfill_effective"`
+	BackfillGlobal    bool             `json:"backfill_global"`
+	HasSlotStats      bool             `json:"has_slot_stats,omitempty"`
+	Slots             uint64           `json:"slots,omitempty"`
+	LiveRows          int64            `json:"live_rows,omitempty"`
+	DeletedSlots      int64            `json:"deleted_slots,omitempty"`
+	EmptySlots        int64            `json:"empty_slots,omitempty"`
+	FreeSlots         uint64           `json:"free_slots,omitempty"`
+	DataBytes         int64            `json:"data_bytes,omitempty"`
 }
 
 // UserInfo describes a MySQL account.
@@ -168,7 +180,7 @@ func GetTableStructure(ctx context.Context, eng Engine, table string) (*TableStr
 		return nil, &SQLAdminError{Code: 1146, State: "42S02", Message: fmt.Sprintf("table %q does not exist", table)}
 	}
 	canonical := info.Name
-	st := &TableStructure{Name: canonical, Columns: []ColumnInfo{}, Indexes: []IndexInfo{}, PrimaryKey: []string{}}
+	st := &TableStructure{Name: canonical, Columns: []ColumnInfo{}, Indexes: []IndexInfo{}, ForeignKeys: []ForeignKeyInfo{}, PrimaryKey: []string{}}
 	lit := QuoteStringLiteral(canonical)
 	schemaFilter := ""
 	if info.Schema != "" {
@@ -235,6 +247,32 @@ func GetTableStructure(ctx context.Context, eng Engine, table string) (*TableStr
 			}
 		}
 	}
+	fkRes, fkErr := eng.Query(ctx,
+		`SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, ORDINAL_POSITION `+
+			`FROM information_schema.key_column_usage WHERE TABLE_NAME = `+lit+schemaFilter+
+			` AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`,
+		nil, QueryOptions{MaxRows: 10000, Timeout: 30e9})
+	if fkErr == nil {
+		byName := map[string]int{}
+		for _, row := range fkRes.Rows {
+			if len(row) < 4 {
+				continue
+			}
+			name := cellString(row[0])
+			idx, ok := byName[name]
+			if !ok {
+				st.ForeignKeys = append(st.ForeignKeys, ForeignKeyInfo{
+					Name:     name,
+					RefTable: cellString(row[2]),
+				})
+				idx = len(st.ForeignKeys) - 1
+				byName[name] = idx
+			}
+			fk := &st.ForeignKeys[idx]
+			fk.Columns = append(fk.Columns, cellString(row[1]))
+			fk.RefColumns = append(fk.RefColumns, cellString(row[3]))
+		}
+	}
 	ct, err := eng.Query(ctx, "SHOW CREATE TABLE "+QuoteIdent(canonical), nil, QueryOptions{MaxRows: 1, Timeout: 30e9})
 	if err == nil && len(ct.Rows) == 1 && len(ct.Rows[0]) >= 2 {
 		st.CreateSQL = cellString(ct.Rows[0][1])
@@ -242,6 +280,21 @@ func GetTableStructure(ctx context.Context, eng Engine, table string) (*TableStr
 		cv, verr := eng.Query(ctx, "SHOW CREATE VIEW "+QuoteIdent(canonical), nil, QueryOptions{MaxRows: 1, Timeout: 30e9})
 		if verr == nil && len(cv.Rows) == 1 && len(cv.Rows[0]) >= 2 {
 			st.CreateSQL = cellString(cv.Rows[0][1])
+		}
+	}
+	if st.CreateSQL != "" {
+		if i := strings.LastIndex(st.CreateSQL, " COMMENT='"); i >= 0 {
+			rest := st.CreateSQL[i+len(" COMMENT='"):]
+			if j := strings.IndexByte(rest, '\''); j >= 0 {
+				st.Comment = rest[:j]
+			}
+		}
+	}
+	if len(st.ForeignKeys) > 0 && st.CreateSQL != "" {
+		for i := range st.ForeignKeys {
+			fk := &st.ForeignKeys[i]
+			fk.OnDelete = parseForeignKeyRule(st.CreateSQL, fk.Name, "DELETE")
+			fk.OnUpdate = parseForeignKeyRule(st.CreateSQL, fk.Name, "UPDATE")
 		}
 	}
 	if le, ok := eng.(*LocalEngine); ok {
@@ -332,6 +385,45 @@ func SetGlobalSetting(ctx context.Context, eng Engine, name string, on bool, per
 	}
 	_, err := eng.Exec(ctx, "SET "+scope+" "+name+" = "+val, nil)
 	return err
+}
+
+func parseForeignKeyRule(createSQL, constraint, action string) string {
+	// Restrict the search to the CONSTRAINT `<name>` ... block of SHOW CREATE TABLE.
+	needle := "`" + constraint + "`"
+	up := strings.ToUpper(createSQL)
+	idx := strings.Index(up, strings.ToUpper(needle))
+	if idx < 0 {
+		return ""
+	}
+	rest := createSQL[idx+len(needle):]
+	upper := strings.ToUpper(rest)
+	// Stop at the next constraint line (best effort) or closing parenthesis.
+	if end := strings.Index(upper, "\n  CONSTRAINT "); end >= 0 {
+		rest = rest[:end]
+		upper = upper[:end]
+	}
+	if end := strings.Index(upper, ",\n  "); end >= 0 {
+		// Keep scanning only if another clause precedes the comma; FK clauses end here.
+		if strings.Contains(upper[:end], "FOREIGN KEY") {
+			rest = rest[:end]
+			upper = upper[:end]
+		}
+	}
+	marker := "ON " + strings.ToUpper(action) + " "
+	p := strings.Index(upper, marker)
+	if p < 0 {
+		return ""
+	}
+	val := strings.TrimSpace(rest[p+len(marker):])
+	parts := strings.Fields(val)
+	if len(parts) == 0 {
+		return ""
+	}
+	rule := strings.ToUpper(parts[0])
+	if (rule == "SET" || rule == "NO") && len(parts) > 1 {
+		rule += " " + strings.ToUpper(parts[1])
+	}
+	return rule
 }
 
 func parseBackfillRowDDL(createSQL string) *bool {

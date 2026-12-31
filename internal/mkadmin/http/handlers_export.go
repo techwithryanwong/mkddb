@@ -1,11 +1,15 @@
 package adminhttp
 
 import (
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -183,10 +187,13 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if format == "" {
 		format = "csv"
 	}
+	if format == "markdown" {
+		format = "md"
+	}
 	switch format {
-	case "csv", "tsv", "json", "sql":
+	case "csv", "tsv", "json", "ndjson", "xml", "html", "md", "xlsx", "sql":
 	default:
-		writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "unsupported export format (use csv, tsv, json, or sql)"})
+		writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "unsupported export format (use csv, tsv, json, ndjson, xml, html, md, xlsx, or sql)"})
 		return
 	}
 	eng := s.cfg.Engine
@@ -209,12 +216,33 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "tsv":
 		ctype = "text/tab-separated-values; charset=utf-8"
-	case "json":
+	case "json", "ndjson":
 		ctype = "application/json; charset=utf-8"
+	case "xml":
+		ctype = "application/xml; charset=utf-8"
+	case "html":
+		ctype = "text/html; charset=utf-8"
+	case "md":
+		ctype = "text/markdown; charset=utf-8"
+	case "xlsx":
+		ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	}
+	gzipOut := strings.EqualFold(strings.TrimSpace(q.Get("compress")), "gzip") && format != "xlsx"
+	filename := sanitizeFilename(canonical) + "." + ext
+	if gzipOut {
+		filename += ".gz"
+	}
+	if gzipOut {
+		ctype = "application/gzip"
 	}
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(canonical)+`.`+ext+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	if gzipOut {
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		w = &gzipResponseWriter{ResponseWriter: w, w: gz}
+	}
 	sqlText := "SELECT * FROM " + mkadmin.QuoteIdent(canonical)
 	switch format {
 	case "csv", "tsv":
@@ -241,10 +269,13 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			cw.Flush()
 			err = cw.Error()
 		}
-	case "json":
+	case "json", "ndjson":
 		var jsonCols []string
 		rowsWritten := 0
-		_, _ = w.Write([]byte("[\n"))
+		ndjson := format == "ndjson"
+		if !ndjson {
+			_, _ = w.Write([]byte("[\n"))
+		}
 		err = eng.Stream(ctx, sqlText, nil, mkadmin.StreamHandler{
 			OnColumns: func(cols []string) error {
 				jsonCols = append([]string(nil), cols...)
@@ -252,7 +283,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			},
 			OnRow: func(row []any) error {
 				var buf bytes.Buffer
-				if rowsWritten > 0 {
+				if !ndjson && rowsWritten > 0 {
 					buf.WriteString(",\n")
 				}
 				buf.WriteByte('{')
@@ -274,19 +305,242 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 					buf.Write(vb)
 				}
 				buf.WriteByte('}')
+				if ndjson {
+					buf.WriteByte('\n')
+				}
 				rowsWritten++
 				_, werr := w.Write(buf.Bytes())
 				return werr
 			},
 		})
-		if rowsWritten > 0 {
-			_, _ = w.Write([]byte("\n"))
+		if !ndjson {
+			if rowsWritten > 0 {
+				_, _ = w.Write([]byte("\n"))
+			}
+			_, _ = w.Write([]byte("]\n"))
 		}
-		_, _ = w.Write([]byte("]\n"))
-		if err != nil {
-			return
+	case "xml":
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + "\n<table name=\"" + html.EscapeString(canonical) + "\">\n"))
+		var xmlCols []string
+		writeEsc := func(v any) string {
+			var b bytes.Buffer
+			_ = xml.EscapeText(&b, []byte(exportCellString(v)))
+			return b.String()
+		}
+		err = eng.Stream(ctx, sqlText, nil, mkadmin.StreamHandler{
+			OnColumns: func(cols []string) error { xmlCols = append([]string(nil), cols...); return nil },
+			OnRow: func(row []any) error {
+				var b strings.Builder
+				b.WriteString("  <row>")
+				for i, v := range row {
+					name := "column"
+					if i < len(xmlCols) {
+						name = xmlCols[i]
+					}
+					b.WriteString("<" + xmlName(name) + ">")
+					b.WriteString(writeEsc(v))
+					b.WriteString("</" + xmlName(name) + ">")
+				}
+				b.WriteString("</row>\n")
+				_, werr := w.Write([]byte(b.String()))
+				return werr
+			},
+		})
+		_, _ = w.Write([]byte("</table>\n"))
+	case "html":
+		var htmlCols []string
+		htmlRows := 0
+		err = eng.Stream(ctx, sqlText, nil, mkadmin.StreamHandler{
+			OnColumns: func(cols []string) error {
+				htmlCols = append([]string(nil), cols...)
+				var b strings.Builder
+				b.WriteString("<!doctype html><meta charset=\"utf-8\"><title>" + html.EscapeString(canonical) + "</title><table border=\"1\"><thead><tr>")
+				for _, c := range cols {
+					b.WriteString("<th>" + html.EscapeString(c) + "</th>")
+				}
+				b.WriteString("</tr></thead><tbody>\n")
+				_, werr := w.Write([]byte(b.String()))
+				return werr
+			},
+			OnRow: func(row []any) error {
+				htmlRows++
+				var b strings.Builder
+				b.WriteString("<tr>")
+				for _, v := range row {
+					b.WriteString("<td>" + html.EscapeString(exportCellString(v)) + "</td>")
+				}
+				b.WriteString("</tr>\n")
+				_, werr := w.Write([]byte(b.String()))
+				return werr
+			},
+		})
+		_, _ = w.Write([]byte("</tbody></table>\n"))
+		_ = htmlCols
+		_ = htmlRows
+	case "md":
+		var mdCols []string
+		mdEsc := func(s string) string {
+			s = strings.ReplaceAll(s, "|", "\\|")
+			s = strings.ReplaceAll(s, "\n", "<br>")
+			return s
+		}
+		err = eng.Stream(ctx, sqlText, nil, mkadmin.StreamHandler{
+			OnColumns: func(cols []string) error {
+				mdCols = append([]string(nil), cols...)
+				var b strings.Builder
+				if len(cols) == 0 {
+					return nil
+				}
+				b.WriteString("| " + mdEsc(cols[0]))
+				for _, c := range cols[1:] {
+					b.WriteString(" | " + mdEsc(c))
+				}
+				b.WriteString(" |\n|")
+				for range cols {
+					b.WriteString(" --- |")
+				}
+				b.WriteString("\n")
+				_, werr := w.Write([]byte(b.String()))
+				return werr
+			},
+			OnRow: func(row []any) error {
+				if len(mdCols) == 0 {
+					return nil
+				}
+				var b strings.Builder
+				b.WriteString("|")
+				for i := range mdCols {
+					var cell any
+					if i < len(row) {
+						cell = row[i]
+					}
+					b.WriteString(" " + mdEsc(exportCellString(cell)) + " |")
+				}
+				b.WriteString("\n")
+				_, werr := w.Write([]byte(b.String()))
+				return werr
+			},
+		})
+	case "xlsx":
+		var cols []string
+		var rows [][]any
+		err = eng.Stream(ctx, sqlText, nil, mkadmin.StreamHandler{
+			OnColumns: func(c []string) error { cols = append([]string(nil), c...); return nil },
+			OnRow: func(row []any) error {
+				rows = append(rows, append([]any(nil), row...))
+				return nil
+			},
+		})
+		if err == nil {
+			err = writeXLSX(w, canonical, cols, rows)
 		}
 	}
+	if err != nil {
+		return
+	}
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	w io.Writer
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) { return g.w.Write(p) }
+
+func xmlName(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && ((r >= '0' && r <= '9') || r == '-' || r == '.'))
+		if ok {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "column"
+	}
+	return b.String()
+}
+
+func xlsxColumnName(n int) string {
+	name := ""
+	for n >= 0 {
+		name = string(rune('A'+n%26)) + name
+		n = n/26 - 1
+	}
+	return name
+}
+
+func writeXLSX(w io.Writer, sheetName string, cols []string, rows [][]any) error {
+	zw := zip.NewWriter(w)
+	add := func(name, content string) error {
+		f, err := zw.Create(name)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write([]byte(content))
+		return err
+	}
+	ct := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
+	rels := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`
+	wb := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="` + html.EscapeString(xlsxSheetName(sheetName)) + `" sheetId="1" r:id="rId1"/></sheets></workbook>`
+	wbrels := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`
+	if err := add("[Content_Types].xml", ct); err != nil {
+		return err
+	}
+	if err := add("_rels/.rels", rels); err != nil {
+		return err
+	}
+	if err := add("xl/workbook.xml", wb); err != nil {
+		return err
+	}
+	if err := add("xl/_rels/workbook.xml.rels", wbrels); err != nil {
+		return err
+	}
+	var sb strings.Builder
+	sb.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>\n")
+	writeRow := func(rIdx int, values []any) {
+		sb.WriteString(`<row r="` + fmt.Sprint(rIdx) + `">`)
+		for cIdx, v := range values {
+			ref := xlsxColumnName(cIdx) + fmt.Sprint(rIdx)
+			text := exportCellString(v)
+			if v == nil {
+				text = ""
+			}
+			sb.WriteString(`<c r="` + ref + `" t="inlineStr"><is><t xml:space="preserve">` + html.EscapeString(text) + `</t></is></c>`)
+		}
+		sb.WriteString("</row>\n")
+	}
+	header := make([]any, len(cols))
+	for i, c := range cols {
+		header[i] = c
+	}
+	writeRow(1, header)
+	for i, row := range rows {
+		writeRow(i+2, row)
+	}
+	sb.WriteString("</sheetData></worksheet>\n")
+	if err := add("xl/worksheets/sheet1.xml", sb.String()); err != nil {
+		return err
+	}
+	return zw.Close()
+}
+
+func xlsxSheetName(s string) string {
+	replace := strings.NewReplacer(":", "_", "\\", "_", "/", "_", "?", "_", "*", "_", "[", "_", "]", "_")
+	s = replace.Replace(s)
+	if len(s) > 31 {
+		s = s[:31]
+	}
+	if s == "" {
+		s = "Sheet1"
+	}
+	return s
 }
 
 func (s *Server) exportSQL(w http.ResponseWriter, r *http.Request, ctx context.Context, q map[string][]string) {
@@ -353,16 +607,29 @@ func (s *Server) exportSQL(w http.ResponseWriter, r *http.Request, ctx context.C
 	if len(targets) == 1 {
 		name = targets[0]
 	}
-	w.Header().Set("Content-Type", "application/sql; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(name)+`.sql"`)
+	gzipOut := strings.EqualFold(get("compress"), "gzip")
+	filename := sanitizeFilename(name) + ".sql"
+	ctype := "application/sql; charset=utf-8"
+	if gzipOut {
+		filename += ".gz"
+		ctype = "application/gzip"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	var out io.Writer = w
+	if gzipOut {
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		out = gz
+	}
 	for _, t := range targets {
 		create := strings.TrimSpace(creates[t])
-		fmt.Fprintf(w, "DROP TABLE IF EXISTS %s;\n%s", mkadmin.QuoteIdent(t), create)
+		fmt.Fprintf(out, "DROP TABLE IF EXISTS %s;\n%s", mkadmin.QuoteIdent(t), create)
 		if !strings.HasSuffix(create, ";") {
-			fmt.Fprint(w, ";")
+			fmt.Fprint(out, ";")
 		}
-		fmt.Fprint(w, "\n\n")
+		fmt.Fprint(out, "\n\n")
 		var cols []string
 		var batch [][]any
 		prefix := ""
@@ -387,7 +654,7 @@ func (s *Server) exportSQL(w http.ResponseWriter, r *http.Request, ctx context.C
 			}
 			b.WriteString(";\n")
 			batch = batch[:0]
-			_, werr := w.Write([]byte(b.String()))
+			_, werr := out.Write([]byte(b.String()))
 			return werr
 		}
 		err := eng.Stream(ctx, "SELECT * FROM "+mkadmin.QuoteIdent(t), nil, mkadmin.StreamHandler{
@@ -414,7 +681,7 @@ func (s *Server) exportSQL(w http.ResponseWriter, r *http.Request, ctx context.C
 		if err := flush(); err != nil {
 			return
 		}
-		fmt.Fprint(w, "\n")
+		fmt.Fprint(out, "\n")
 		_ = cols
 	}
 }

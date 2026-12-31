@@ -138,7 +138,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/query", s.handleQuery)
 
 	s.mux.HandleFunc("POST /api/v1/import/csv", s.handleImportCSV)
+	s.mux.HandleFunc("POST /api/v1/import/sql", s.handleImportSQL)
 	s.mux.HandleFunc("GET /api/v1/export", s.handleExport)
+	s.mux.HandleFunc("GET /api/v1/objects", s.handleObjects)
+	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+	s.mux.HandleFunc("GET /api/v1/databases", s.handleDatabases)
+	s.mux.HandleFunc("POST /api/v1/databases", s.handleDatabases)
+	s.mux.HandleFunc("GET /api/v1/variables", s.handleVariables)
+	s.mux.HandleFunc("POST /api/v1/variables", s.handleVariables)
 
 	s.mux.HandleFunc("GET /api/v1/backups", s.handleListBackups)
 	s.mux.HandleFunc("POST /api/v1/backup", s.handleBackup)

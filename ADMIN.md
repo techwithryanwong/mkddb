@@ -177,12 +177,24 @@ WantedBy=multi-user.target
 - **Global settings**: **Settings** page toggles the global `backfill_row` and
   `truncaterow_on_compact` server variables (admin role required; optional persist writes
   `mysqld-auto.json` via `SET PERSIST`, otherwise `SET GLOBAL`).
-- **SQL console**: multi-statement editor (Ctrl/⌘+Enter), result tables, row caps/timeouts,
-  MySQL error codes, sample queries.
+- **SQL console**: schema sidebar with click-to-insert tables/columns, autocomplete
+  (Ctrl/⌘+Space), SQL formatting, multi-statement editor (Ctrl/⌘+Enter), max rows/timeouts,
+  Run in transaction (rollback on error), Explain button, result tables with auto charts,
+  persistent query history and saved snippets, MySQL error codes, sample queries.
+- **Objects**: manage Views, Triggers, Stored Routines and Events (list, Load SQL, Drop,
+  template-based create/edit SQL).
+- **Structure extras**: Foreign Keys add/drop with ON DELETE/ON UPDATE actions, table comment.
+- **Global search**: substring search across every column of every table, grouped by table.
+- **Databases**: list schemas, create/drop databases (wire servers), current/system flags.
+- **Server variables editor**: filter SHOW VARIABLES, apply SET GLOBAL / SET PERSIST (admin).
+- **Replication setup UI**: configure CHANGE REPLICATION SOURCE + START/STOP/RESET REPLICA.
+- **SQL dump import**: upload .sql with statement preview and transactional execution
+  (local and wire; restores SQL dump exports).
 - **Import**: CSV upload with dry-run preview/header validation; all-or-nothing import
   (local engine uses the native atomic importer; wire mode batches parameterized INSERTs in a
   transaction).
-- **Export**: CSV, TSV, JSON, and SQL dump (schema + batched INSERTs) streamed to the browser.
+- **Export**: CSV, TSV, JSON, NDJSON, XML, HTML, Markdown, Excel (.xlsx), and SQL dump
+  (schema + batched INSERTs), with optional gzip for text formats.
 - **Backup** (local mode): create/list checkpointed backups under the backup root, restore into
   a new data directory, and compact (checkpoint WAL, clear `.hist`, optional binlog reset).
   On wire connections, use SQL dump export as a logical backup.
@@ -268,16 +280,21 @@ All endpoints are under `/api/v1`. Public: `GET /health`, `GET /me`, `POST /logi
 | GET | `/me` | Session state, CSRF token, engine, capabilities |
 | GET | `/overview` | Version, counts, disk, metrics, capabilities |
 | GET | `/tables` | List tables/views |
-| GET | `/tables/{name}/structure` | Columns, indexes, primary key, DDL |
-| POST | `/tables/{name}/alter` | Structured ALTER (fixed-width only): `add_column`, `modify_column`, `drop_column`, `rename_column`, `add_index`, `drop_index`, `rename_table`, `truncate`, `truncaterow`, `set_backfill_row` (`value`: on/off/inherit) |
+| GET | `/tables/{name}/structure` | Columns, indexes, foreign keys, primary key, DDL, comment |
+| POST | `/tables/{name}/alter` | Structured ALTER (fixed-width only): `add_column`, `modify_column`, `drop_column`, `rename_column`, `add_index`, `drop_index`, `add_foreign_key`, `drop_foreign_key`, `set_table_comment`, `rename_table`, `truncate`, `truncaterow`, `set_backfill_row` (`value`: on/off/inherit) |
 | POST | `/tables/{name}/truncaterow` | Compact live rows/IDs into contiguous slots, remap FK references, shrink `.fdb` (returns `TableCompactReport` in local mode) |
 | GET | `/tables/{name}/rows` | Paged rows (`limit`, `offset`, `order`, `dir`, `where`, `count=1`) |
 | POST | `/tables/{name}/rows` | Insert row `{values}` |
 | PATCH | `/tables/{name}/row` | Update by PK `{where, values}` |
 | DELETE | `/tables/{name}/row` | Delete by PK `{where}` |
-| POST | `/query` | Run SQL (split into statements; returns `{results, error?}`) |
+| POST | `/query` | Run SQL (split into statements; `{sql, max_rows?, timeout_ms?, transaction?}`; returns `{results, error?}`) |
 | POST | `/import/csv` | Multipart CSV import (`table`, `file`, optional `dry_run=1`) |
-| GET | `/export` | `format=csv\|tsv\|json\|sql`, `table` (or all tables for `sql`) |
+| POST | `/import/sql` | SQL dump/script import (multipart `file` or JSON `{sql,dry_run}`); transactional with rollback |
+| GET | `/export` | `format=csv\|tsv\|json\|ndjson\|xml\|html\|md\|xlsx\|sql`, `table` (or all tables for `sql`), optional `compress=gzip` |
+| GET | `/objects` | List views/triggers/routines/events with SHOW CREATE SQL |
+| GET | `/search?q=` | Global substring search across all tables |
+| GET/POST | `/databases` | List schemas; `{action:"create"\|"drop", name}` |
+| GET/POST | `/variables` | List SHOW VARIABLES; `{name,value,persist?,scope?}` set GLOBAL/PERSIST |
 | GET | `/backups` | List local backups (local engine) |
 | POST | `/backup` | Create backup `{path?}` (local engine) |
 | POST | `/restore` | Restore backup `{from, to}` into a new dir (local engine) |

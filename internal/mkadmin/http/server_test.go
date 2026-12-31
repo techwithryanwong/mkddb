@@ -372,7 +372,7 @@ func TestLocalWorkflowHTTP(t *testing.T) {
 	if status != 200 || !strings.Contains(string(data), "CREATE TABLE `users`") || !strings.Contains(string(data), "INSERT INTO `users`") {
 		t.Fatalf("sql export: status=%d body=%s", status, data)
 	}
-	if status, _, _ = c.request("GET", "/api/v1/export?format=xml&table=users", "", nil, false); status != 400 {
+	if status, _, _ = c.request("GET", "/api/v1/export?format=bogus&table=users", "", nil, false); status != 400 {
 		t.Fatalf("bad export format status = %d", status)
 	}
 

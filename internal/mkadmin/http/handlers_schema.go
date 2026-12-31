@@ -270,15 +270,20 @@ func (s *Server) handleAlterTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Action  string           `json:"action"`
-		Column  *alterColumnSpec `json:"column,omitempty"`
-		Name    string           `json:"name,omitempty"`
-		OldName string           `json:"old_name,omitempty"`
-		NewName string           `json:"new_name,omitempty"`
-		Columns []string         `json:"columns,omitempty"`
-		Unique  bool             `json:"unique,omitempty"`
-		After   string           `json:"after,omitempty"`
-		Value   string           `json:"value,omitempty"`
+		Action     string           `json:"action"`
+		Column     *alterColumnSpec `json:"column,omitempty"`
+		Name       string           `json:"name,omitempty"`
+		OldName    string           `json:"old_name,omitempty"`
+		NewName    string           `json:"new_name,omitempty"`
+		Columns    []string         `json:"columns,omitempty"`
+		RefTable   string           `json:"ref_table,omitempty"`
+		RefColumns []string         `json:"ref_columns,omitempty"`
+		OnDelete   string           `json:"on_delete,omitempty"`
+		OnUpdate   string           `json:"on_update,omitempty"`
+		Comment    string           `json:"comment,omitempty"`
+		Unique     bool             `json:"unique,omitempty"`
+		After      string           `json:"after,omitempty"`
+		Value      string           `json:"value,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeServerError(w, err)
@@ -410,6 +415,132 @@ func (s *Server) handleAlterTable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sqlText = "ALTER TABLE " + table + " DROP INDEX " + mkadmin.QuoteIdent(idx.Name)
+	case "add_foreign_key":
+		if len(body.Columns) == 0 {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "at least one foreign-key column is required"})
+			return
+		}
+		var cols []string
+		for _, name := range body.Columns {
+			col, ok := findColumnInfo(st, name)
+			if !ok {
+				writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: fmt.Sprintf("column %q does not exist", name)})
+				return
+			}
+			cols = append(cols, mkadmin.QuoteIdent(col.Name))
+		}
+		refTableName := strings.TrimSpace(body.RefTable)
+		if refTableName == "" {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "referenced table is required"})
+			return
+		}
+		tables, err := mkadmin.ListTables(ctx, s.cfg.Engine)
+		if err != nil {
+			writeServerError(w, err)
+			return
+		}
+		refInfo, ok := mkadmin.FindTableInfo(tables, refTableName)
+		if !ok {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: fmt.Sprintf("referenced table %q does not exist", refTableName)})
+			return
+		}
+		refSt, err := mkadmin.GetTableStructure(ctx, s.cfg.Engine, refInfo.Name)
+		if err != nil {
+			writeServerError(w, err)
+			return
+		}
+		refColsIn := body.RefColumns
+		if len(refColsIn) == 0 {
+			refColsIn = refSt.PrimaryKey
+		}
+		if len(refColsIn) == 0 {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "referenced table has no primary key; specify referenced columns"})
+			return
+		}
+		if len(refColsIn) != len(cols) {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "foreign-key columns and referenced columns counts must match"})
+			return
+		}
+		var refCols []string
+		for _, name := range refColsIn {
+			col, ok := findColumnInfo(refSt, name)
+			if !ok {
+				writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: fmt.Sprintf("referenced column %q does not exist", name)})
+				return
+			}
+			refCols = append(refCols, mkadmin.QuoteIdent(col.Name))
+		}
+		fkName := strings.TrimSpace(body.Name)
+		if fkName == "" {
+			fkName = "fk_" + canonical + "_" + strings.Join(body.Columns, "_")
+			if len(fkName) > 60 {
+				fkName = fkName[:60]
+			}
+		}
+		if len(fkName) > 64 || strings.ContainsAny(fkName, "`\x00") {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "invalid constraint name"})
+			return
+		}
+		for _, existing := range st.ForeignKeys {
+			if strings.EqualFold(existing.Name, fkName) {
+				writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: fmt.Sprintf("foreign key %q already exists", fkName)})
+				return
+			}
+		}
+		normRule := func(r string) (string, error) {
+			r = strings.ToUpper(strings.Join(strings.Fields(r), " "))
+			switch r {
+			case "", "RESTRICT", "NO ACTION":
+				return r, nil
+			case "CASCADE", "SET NULL", "SET DEFAULT":
+				return r, nil
+			}
+			return "", &mkadmin.SQLAdminError{Message: fmt.Sprintf("invalid foreign-key action %q", r)}
+		}
+		onDelete, err := normRule(body.OnDelete)
+		if err != nil {
+			writeServerError(w, err)
+			return
+		}
+		onUpdate, err := normRule(body.OnUpdate)
+		if err != nil {
+			writeServerError(w, err)
+			return
+		}
+		sqlText = "ALTER TABLE " + table + " ADD CONSTRAINT " + mkadmin.QuoteIdent(fkName) +
+			" FOREIGN KEY (" + strings.Join(cols, ", ") + ") REFERENCES " + mkadmin.QuoteIdent(refInfo.Name) +
+			" (" + strings.Join(refCols, ", ") + ")"
+		if onDelete != "" {
+			sqlText += " ON DELETE " + onDelete
+		}
+		if onUpdate != "" {
+			sqlText += " ON UPDATE " + onUpdate
+		}
+	case "drop_foreign_key":
+		name := strings.TrimSpace(body.Name)
+		if name == "" {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "foreign-key name is required"})
+			return
+		}
+		found := ""
+		for _, fk := range st.ForeignKeys {
+			if strings.EqualFold(fk.Name, name) {
+				found = fk.Name
+				break
+			}
+		}
+		if found == "" {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: fmt.Sprintf("foreign key %q does not exist", name)})
+			return
+		}
+		sqlText = "ALTER TABLE " + table + " DROP FOREIGN KEY " + mkadmin.QuoteIdent(found)
+	case "set_table_comment":
+		comment := body.Comment
+		if len(comment) > 1024 || strings.ContainsRune(comment, 0) {
+			writeError(w, http.StatusBadRequest, &mkadmin.SQLAdminError{Message: "invalid table comment"})
+			return
+		}
+		sqlText = "ALTER TABLE " + table + " COMMENT=" + mkadmin.QuoteStringLiteral(comment)
 	case "rename_table":
 		newName := strings.TrimSpace(body.NewName)
 		if newName == "" || len(newName) > 64 || strings.ContainsAny(newName, "`\x00") {

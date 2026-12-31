@@ -154,7 +154,8 @@ function showApp() {
 }
 
 const VIEW_TITLES = {
-  overview: 'Overview', tables: 'Tables', sql: 'SQL Console', import: 'Import',
+  overview: 'Overview', tables: 'Tables', objects: 'Objects', search: 'Search', databases: 'Databases',
+  sql: 'SQL Console', import: 'Import',
   export: 'Export', backup: 'Backup', status: 'Status', settings: 'Settings', users: 'Users', table: 'Table',
   audit: 'Audit Log', accounts: 'Admin Accounts',
 };
@@ -177,6 +178,9 @@ async function renderView(view, root) {
     case 'overview': return renderOverview(root);
     case 'tables': return renderTables(root);
     case 'table': return renderTableView(root);
+    case 'objects': return renderObjects(root);
+    case 'search': return renderSearch(root);
+    case 'databases': return renderDatabases(root);
     case 'sql': return renderSQL(root);
     case 'import': return renderImport(root);
     case 'export': return renderExport(root);
@@ -765,6 +769,72 @@ function renderStructureTab(root, st) {
       } }, 'Add index')),
     idxCols));
 
+  // Foreign keys
+  const fkRows = (st.foreign_keys || []).map(fk => [
+    fk.name,
+    (fk.columns || []).join(', '),
+    fk.ref_table + ' (' + (fk.ref_columns || []).join(', ') + ')',
+    fk.on_delete || 'RESTRICT/NO ACTION',
+    fk.on_update || 'RESTRICT/NO ACTION',
+  ]);
+  const fkActions = (row) => [
+    el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+      if (!confirm('Drop foreign key ' + row[0] + '?')) return;
+      alterTable(st.name, { action: 'drop_foreign_key', name: row[0] });
+    } }, 'Drop'),
+  ];
+  const fkName = el('input', { type: 'text', placeholder: 'constraint name (optional)', style: 'min-width:180px' });
+  const fkRefTable = el('select');
+  fkRefTable.append(el('option', { value: '' }, 'referenced table…'));
+  const fkRefCols = el('input', { type: 'text', placeholder: 'ref columns (default: PK), comma-separated', style: 'min-width:220px' });
+  const fkColBox = el('div', { class: 'row', style: 'gap:12px' });
+  st.columns.forEach(c => {
+    const cb = el('input', { type: 'checkbox' });
+    cb.dataset.column = c.name;
+    fkColBox.append(el('label', { class: 'check' }, cb, c.name));
+  });
+  const mkRuleSel = el('select');
+  ['', 'RESTRICT', 'NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT'].forEach(r => mkRuleSel.append(el('option', { value: r }, r || 'default')));
+  const fkOnUpdate = el('select');
+  ['', 'RESTRICT', 'NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT'].forEach(r => fkOnUpdate.append(el('option', { value: r }, r || 'default')));
+  const fkColsHint = el('span', { class: 'muted small' }, 'Select local FK column(s), referenced table, and optional referenced column(s) (e.g. id).');
+  root.append(card('Foreign keys',
+    dataTable(['Name', 'Columns', 'References', 'On delete', 'On update'], fkRows, { emptyText: 'No foreign keys', actions: fkActions, actionsHeader: '' }),
+    el('div', { class: 'form-grid' },
+      el('label', { class: 'field' }, 'Constraint name', fkName),
+      el('label', { class: 'field' }, 'Referenced table', fkRefTable),
+      el('label', { class: 'field' }, 'Referenced columns', fkRefCols),
+      el('label', { class: 'field' }, 'ON DELETE', mkRuleSel),
+      el('label', { class: 'field' }, 'ON UPDATE', fkOnUpdate)),
+    fkColBox,
+    el('div', { class: 'toolbar' }, fkColsHint, el('span', { style: 'flex:1' }),
+      el('button', { class: 'btn', type: 'button', disabled: readOnly, onclick: () => {
+        const cols = Array.from(fkColBox.querySelectorAll('input[type=checkbox]')).filter(cb => cb.checked).map(cb => cb.dataset.column);
+        if (cols.length === 0) { showToast('Select at least one local column', true); return; }
+        if (!fkRefTable.value) { showToast('Select a referenced table', true); return; }
+        const body = {
+          action: 'add_foreign_key', columns: cols, ref_table: fkRefTable.value,
+          on_delete: mkRuleSel.value, on_update: fkOnUpdate.value,
+        };
+        if (fkName.value.trim()) body.name = fkName.value.trim();
+        if (fkRefCols.value.trim()) body.ref_columns = fkRefCols.value.split(',').map(x => x.trim()).filter(Boolean);
+        alterTable(st.name, body);
+      } }, 'Add foreign key'))));
+  api('/api/v1/tables').then(r => {
+    (r.tables || []).filter(t => t.type !== 'VIEW').forEach(t => {
+      if (t.name.toLowerCase() !== st.name.toLowerCase()) fkRefTable.append(el('option', { value: t.name }, t.name));
+    });
+  }).catch(() => {});
+
+  // Table comment
+  const commentInput = el('input', { type: 'text', placeholder: 'table comment', value: st.comment || '', style: 'min-width:280px;flex:1' });
+  root.append(card('Table options',
+    el('div', { class: 'toolbar' },
+      commentInput,
+      el('button', { class: 'btn', type: 'button', disabled: readOnly, onclick: () => {
+        alterTable(st.name, { action: 'set_table_comment', comment: commentInput.value });
+      } }, 'Save comment'))));
+
   const bfSel = el('select');
   bfSel.append(el('option', { value: 'inherit' }, 'Inherit global (' + (st.backfill_global ? 'ON' : 'OFF') + ')'));
   bfSel.append(el('option', { value: 'on' }, 'On'));
@@ -1016,7 +1086,306 @@ function renderBrowseTab(root, st) {
   loadRows().catch(e => { clear(rowsHost); rowsHost.append(errorBox(e)); });
 }
 
+/* ---------- Objects (views / triggers / routines / events) ---------- */
+
+async function renderObjects(root) {
+  const readOnly = !canWrite();
+  let data = await api('/api/v1/objects');
+  let active = 'views';
+  const tabs = el('div', { class: 'tabs' });
+  const tabDefs = [['views', 'Views'], ['triggers', 'Triggers'], ['routines', 'Stored Routines'], ['events', 'Events']];
+  const listHost = el('div', { class: 'col' });
+  const errHost = el('div');
+  const typeSel = el('select');
+  const templates = {
+    view: "CREATE VIEW v_name AS\nSELECT id, name\nFROM users\nWHERE 1 = 1",
+    trigger: "CREATE TRIGGER trg_name BEFORE INSERT ON users\nFOR EACH ROW\nSET NEW.name = NEW.name",
+    procedure: "CREATE PROCEDURE proc_name()\nBEGIN\n  SELECT 1;\nEND",
+    function: "CREATE FUNCTION fn_name(x INT) RETURNS INT DETERMINISTIC\nRETURN x + 1",
+    event: "CREATE EVENT ev_name\nON SCHEDULE EVERY 1 DAY\nDO SELECT 1",
+  };
+  [['view', 'VIEW'], ['trigger', 'TRIGGER'], ['procedure', 'PROCEDURE'], ['function', 'FUNCTION'], ['event', 'EVENT']].forEach(([v, l]) => typeSel.append(el('option', { value: v }, l)));
+  const sqlTa = el('textarea', { rows: '8', spellcheck: 'false' });
+  sqlTa.value = templates.view;
+  typeSel.addEventListener('change', () => { sqlTa.value = templates[typeSel.value] || ''; });
+  const execBtn = el('button', { class: 'btn primary', type: 'button', disabled: readOnly }, 'Execute SQL');
+  async function runObjectSQL(sql) {
+    clear(errHost);
+    if (!sql.trim()) { errHost.append(errorBox({ message: 'SQL is required' })); return; }
+    try {
+      const r = await api('/api/v1/query', { method: 'POST', body: { sql } });
+      if (r.error) { errHost.append(errorBox({ message: r.error.message, code: r.error.code, state: r.error.state })); return; }
+      showToast('Object SQL executed');
+      data = await api('/api/v1/objects');
+      renderList();
+    } catch (e) { errHost.append(errorBox(e)); }
+  }
+  function renderList() {
+    clear(listHost);
+    tabDefs.forEach(([k, label]) => tabs.querySelector('button[data-tab="' + k + '"]').classList.toggle('active', k === active));
+    const items = data[active] || [];
+    const errs = data.errors || {};
+    if (errs[active]) listHost.append(el('div', { class: 'info-box' }, 'Could not list ' + active + ': ' + errs[active]));
+    if (items.length === 0) {
+      listHost.append(card(tabDefs.find(t => t[0] === active)[1], el('div', { class: 'muted' }, 'None found.')));
+      return;
+    }
+    let cols, rows, actions;
+    if (active === 'views') {
+      cols = ['Name', 'Definer', 'Security'];
+      rows = items.map(v => [v.name, v.definer || '', v.security || '']);
+      actions = (row) => [
+        el('button', { class: 'btn sm', type: 'button', onclick: () => {
+          const v = items.find(x => x.name === row[0]);
+          sqlTa.value = v.create_sql || ('CREATE VIEW ' + row[0] + ' AS SELECT ...');
+          typeSel.value = 'view';
+        } }, 'Load SQL'),
+        el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+          if (!confirm('Drop view ' + row[0] + '?')) return;
+          runObjectSQL('DROP VIEW ' + sqlIdent(row[0]));
+        } }, 'Drop'),
+      ];
+    } else if (active === 'triggers') {
+      cols = ['Name', 'Timing', 'Event', 'Table', 'Statement'];
+      rows = items.map(v => [v.name, v.timing || '', v.event || '', v.table || '', v.statement || '']);
+      actions = (row) => [
+        el('button', { class: 'btn sm', type: 'button', onclick: () => {
+          const v = items.find(x => x.name === row[0]);
+          sqlTa.value = v.create_sql || '';
+          typeSel.value = 'trigger';
+        } }, 'Load SQL'),
+        el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+          if (!confirm('Drop trigger ' + row[0] + '?')) return;
+          runObjectSQL('DROP TRIGGER ' + sqlIdent(row[0]));
+        } }, 'Drop'),
+      ];
+    } else if (active === 'routines') {
+      cols = ['Name', 'Type', 'Data type', 'Definer'];
+      rows = items.map(v => [v.name, v.type || '', v.data_type || '', v.definer || '']);
+      actions = (row) => [
+        el('button', { class: 'btn sm', type: 'button', onclick: () => {
+          const v = items.find(x => x.name === row[0]);
+          sqlTa.value = v.create_sql || '';
+          typeSel.value = (v.type || '').toLowerCase() === 'function' ? 'function' : 'procedure';
+        } }, 'Load SQL'),
+        el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+          const v = items.find(x => x.name === row[0]);
+          if (!confirm('Drop ' + v.type + ' ' + v.name + '?')) return;
+          runObjectSQL('DROP ' + (v.type || 'PROCEDURE') + ' ' + sqlIdent(v.name));
+        } }, 'Drop'),
+      ];
+    } else {
+      cols = ['Name', 'Type', 'Interval', 'Status', 'Definer'];
+      rows = items.map(v => [v.name, v.type || '', ((v.interval_value || '') + ' ' + (v.interval_field || '')).trim(), v.status || '', v.definer || '']);
+      actions = (row) => [
+        el('button', { class: 'btn sm', type: 'button', onclick: () => {
+          const v = items.find(x => x.name === row[0]);
+          sqlTa.value = v.create_sql || '';
+          typeSel.value = 'event';
+        } }, 'Load SQL'),
+        el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+          if (!confirm('Drop event ' + row[0] + '?')) return;
+          runObjectSQL('DROP EVENT ' + sqlIdent(row[0]));
+        } }, 'Drop'),
+      ];
+    }
+    listHost.append(card(tabDefs.find(t => t[0] === active)[1], dataTable(cols, rows, { emptyText: 'None found', actions, actionsHeader: '' })));
+  }
+  tabDefs.forEach(([k, label]) => {
+    tabs.append(el('button', { class: 'tab', type: 'button', dataset: { tab: k }, onclick: () => { active = k; renderList(); } }, label));
+  });
+  execBtn.addEventListener('click', () => {
+    if (!confirm('Execute this object SQL? It may create or modify database objects.')) return;
+    runObjectSQL(sqlTa.value);
+  });
+  root.append(tabs, listHost, card('Create / edit object SQL',
+    el('div', { class: 'form-grid' }, el('label', { class: 'field' }, 'Template type', typeSel)),
+    sqlTa,
+    el('div', { class: 'toolbar' }, execBtn,
+      el('span', { class: 'muted small' }, 'Templates are starting points. Use Load SQL from an existing object to edit/drop it; CREATE OR REPLACE VIEW is supported for views where the engine allows it.')),
+    errHost));
+  renderList();
+}
+
+/* ---------- Global search ---------- */
+
+async function renderSearch(root) {
+  const input = el('input', { type: 'text', placeholder: 'Search text across all tables…', style: 'min-width:280px;flex:1' });
+  const btn = el('button', { class: 'btn primary', type: 'button' }, 'Search');
+  const out = el('div', { class: 'col' });
+  async function doSearch() {
+    const q = input.value.trim();
+    if (!q) return;
+    clear(out);
+    out.append(el('div', { class: 'info-box' }, 'Searching…'));
+    try {
+      const r = await api('/api/v1/search?q=' + encodeURIComponent(q));
+      clear(out);
+      if (!r.matches || r.matches.length === 0) {
+        out.append(card('Search results', el('div', { class: 'muted' }, 'No matches for "' + q + '".')));
+        return;
+      }
+      out.append(el('div', { class: 'info-box' }, 'Found ' + r.total + ' matching row(s) in ' + r.matches.length + ' table(s).'));
+      r.matches.forEach(m => {
+        out.append(card('Table: ' + m.table,
+          el('div', { class: 'toolbar' }, el('button', { class: 'btn sm', type: 'button', onclick: () => openTable(m.table) }, 'Open table')),
+          dataTable(m.columns || [], m.rows || [], { emptyText: 'No rows' })));
+      });
+    } catch (e) { clear(out); out.append(errorBox(e)); }
+  }
+  btn.addEventListener('click', doSearch);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  root.append(card('Global search', el('div', { class: 'toolbar' }, input, btn),
+    el('div', { class: 'muted small' }, 'Searches every table column (text/number coercion) for the substring. Results are grouped by table.')));
+  root.append(out);
+}
+
+/* ---------- Databases ---------- */
+
+async function renderDatabases(root) {
+  const readOnly = !canWrite();
+  const out = el('div', { class: 'col' });
+  const nameInput = el('input', { type: 'text', placeholder: 'database name' });
+  async function load() {
+    clear(out);
+    try {
+      const r = await api('/api/v1/databases');
+      const rows = (r.databases || []).map(d => [d.name, d.system ? 'system' : '', d.current ? 'current' : '']);
+      const actions = (row) => [el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: async () => {
+        if (!confirm('Drop database ' + row[0] + '?')) return;
+        try { await api('/api/v1/databases', { method: 'POST', body: { action: 'drop', name: row[0] } }); showToast('Database dropped'); load(); }
+        catch (e) { showToast(formatErr(e), true); }
+      } }, 'Drop')];
+      out.append(card('Databases',
+        el('div', { class: 'info-box' }, 'Connected database: ' + (r.current || '(none)') + '. On mkddb (single data directory) CREATE DATABASE is accepted as a no-op; wire MySQL/MariaDB servers support multiple databases.'),
+        dataTable(['Name', 'System', 'Current'], rows, { emptyText: 'No databases', actions, actionsHeader: '' })));
+    } catch (e) { out.append(errorBox(e)); }
+  }
+  root.append(card('Create database',
+    el('div', { class: 'toolbar' }, nameInput,
+      el('button', { class: 'btn primary', type: 'button', disabled: readOnly, onclick: async () => {
+        const name = nameInput.value.trim();
+        if (!name) { showToast('Enter a database name', true); return; }
+        try {
+          const r = await api('/api/v1/databases', { method: 'POST', body: { action: 'create', name } });
+          showToast(r.message || 'Database created'); nameInput.value = ''; load();
+        } catch (e) { showToast(formatErr(e), true); }
+      } }, 'Create database'))));
+  root.append(out);
+  await load();
+}
+
 /* ---------- SQL console ---------- */
+
+const SQL_KEYWORDS = ['SELECT','FROM','WHERE','AND','OR','NOT','NULL','IS','IN','LIKE','ORDER','BY','GROUP','HAVING','LIMIT','OFFSET','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','TABLE','VIEW','INDEX','ALTER','DROP','TRUNCATE','JOIN','LEFT','RIGHT','INNER','OUTER','ON','AS','DISTINCT','COUNT','SUM','AVG','MIN','MAX','COALESCE','CASE','WHEN','THEN','ELSE','END','EXISTS','UNION','ALL','DESCRIBE','SHOW','EXPLAIN','BEGIN','COMMIT','ROLLBACK','PRIMARY','KEY','UNIQUE','FOREIGN','REFERENCES','CONSTRAINT','DEFAULT','AUTO_INCREMENT','NOT NULL','IF EXISTS','IF NOT EXISTS'];
+
+function sqlHistory() {
+  try { const v = JSON.parse(localStorage.getItem('mkadmin_sql_history') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+function saveSqlHistory(sql) {
+  let h = sqlHistory().filter(x => x !== sql);
+  h.unshift(sql);
+  if (h.length > 50) h = h.slice(0, 50);
+  try { localStorage.setItem('mkadmin_sql_history', JSON.stringify(h)); } catch (e) { }
+  return h;
+}
+function sqlSnippets() {
+  try { const v = JSON.parse(localStorage.getItem('mkadmin_sql_snippets') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+function saveSqlSnippets(list) {
+  try { localStorage.setItem('mkadmin_sql_snippets', JSON.stringify(list)); } catch (e) { }
+}
+
+function formatSQL(sql) {
+  let out = '';
+  let i = 0, n = sql.length;
+  let buf = '';
+  const flushWord = () => {
+    if (!buf) return;
+    const up = buf.toUpperCase();
+    if (SQL_KEYWORDS.includes(up)) {
+      const prev = out.trimEnd();
+      const newlineBefore = ['SELECT','FROM','WHERE','GROUP','ORDER','HAVING','LIMIT','OFFSET','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','ALTER','DROP','TRUNCATE','JOIN','LEFT','RIGHT','INNER','OUTER','UNION'].includes(up);
+      if (newlineBefore && prev && !/[\(,.]$/.test(prev) && !/\b(SELECT|FROM|WHERE|AND|OR|JOIN|ON|SET|VALUES|INTO)$/i.test(prev)) out = out.replace(/[ \t]+$/, '') + '\n';
+      out += up;
+    } else out += buf;
+    buf = '';
+  };
+  while (i < n) {
+    const c = sql[i];
+    if (c === "'" || c === '"' || c === '`') {
+      flushWord();
+      const q = c;
+      out += c; i++;
+      while (i < n) {
+        out += sql[i];
+        if (sql[i] === '\\' && i + 1 < n) { out += sql[i + 1]; i += 2; continue; }
+        if (sql[i] === q) { if (sql[i + 1] === q) { out += sql[i + 1]; i += 2; continue; } i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === '-' && sql[i + 1] === '-' ) {
+      flushWord();
+      while (i < n && sql[i] !== '\n') { out += sql[i]; i++; }
+      continue;
+    }
+    if (/[A-Za-z0-9_]/.test(c)) { buf += c; i++; continue; }
+    flushWord();
+    if (c === ',' ) { out += ','; i++; if (sql[i] !== ' ' && sql[i] !== '\n') out += ' '; continue; }
+    if (c === ';') { out = out.replace(/[ \t]+$/, '') + ';\n'; i++; while (i < n && /[ \t]/.test(sql[i])) i++; continue; }
+    out += c; i++;
+  }
+  flushWord();
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function renderResultChart(columns, rows) {
+  if (!columns || !rows || rows.length < 2) return null;
+  if (rows.length > 40) rows = rows.slice(0, 40);
+  let numIdx = -1;
+  for (let c = 1; c < columns.length; c++) {
+    if (rows.every(r => r[c] !== null && r[c] !== '' && !isNaN(Number(r[c])))) { numIdx = c; break; }
+  }
+  if (numIdx < 0) {
+    for (let c = 0; c < columns.length; c++) {
+      if (rows.every(r => r[c] !== null && r[c] !== '' && !isNaN(Number(r[c])))) { numIdx = c; break; }
+    }
+  }
+  if (numIdx < 0) return null;
+  const labelIdx = numIdx === 0 && columns.length > 1 ? 1 : 0;
+  const vals = rows.map(r => Number(r[numIdx]));
+  const max = Math.max(...vals.map(v => Math.abs(v))) || 1;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const width = 640, rowH = 22, pad = 8;
+  const height = rows.length * rowH + pad * 2;
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  svg.setAttribute('class', 'chart-svg');
+  const maxBar = 360;
+  rows.forEach((r, i) => {
+    const y = pad + i * rowH;
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('x', 0); label.setAttribute('y', y + 15);
+    label.setAttribute('class', 'chart-label');
+    let lt = String(r[labelIdx] ?? '');
+    if (lt.length > 18) lt = lt.slice(0, 17) + '…';
+    label.textContent = lt;
+    svg.append(label);
+    const v = vals[i];
+    const w = Math.max(1, Math.abs(v) / max * maxBar);
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('x', 140); rect.setAttribute('y', y + 3);
+    rect.setAttribute('width', w); rect.setAttribute('height', rowH - 7);
+    rect.setAttribute('class', v < 0 ? 'chart-bar neg' : 'chart-bar');
+    svg.append(rect);
+    const val = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    val.setAttribute('x', 146 + w); val.setAttribute('y', y + 15);
+    val.setAttribute('class', 'chart-value');
+    val.textContent = String(r[numIdx]);
+    svg.append(val);
+  });
+  return el('div', { class: 'chart-wrap' }, el('div', { class: 'muted small' }, 'Chart: ' + columns[labelIdx] + ' vs ' + columns[numIdx]), svg);
+}
 
 function renderQueryResult(res, idx) {
   const title = 'Result ' + idx + ' — ' + (res.read ? 'query' : 'OK') + ' (' + (res.duration_ms !== undefined ? res.duration_ms.toFixed(2) : '?') + ' ms)';
@@ -1036,50 +1405,256 @@ function renderQueryResult(res, idx) {
   const kids = [];
   if (notes.length) kids.push(el('div', { class: 'info-box small' }, notes.join(' · ')));
   kids.push(dataTable(cols, shown, { emptyText: '0 rows' }));
+  const chart = renderResultChart(cols, rows);
+  if (chart) kids.push(chart);
   return card(title, ...kids);
 }
 
 async function renderSQL(root) {
-  const ta = el('textarea', { rows: '10', spellcheck: 'false', placeholder: 'SELECT * FROM ...;' });
+  const wrap = el('div', { class: 'sql-layout' });
+  const schemaPane = el('aside', { class: 'card schema-pane' });
+  const mainCol = el('div', { class: 'col', style: 'min-width:0' });
+  wrap.append(schemaPane, mainCol);
+  root.append(wrap);
+
+  const ta = el('textarea', { rows: '12', spellcheck: 'false', placeholder: 'SELECT * FROM ...;  — Ctrl/⌘+Space for autocomplete' });
   ta.value = state.lastQuery || '';
   const maxRows = el('input', { type: 'number', min: '1', max: '100000', value: '500', style: 'width:90px' });
+  const timeoutMs = el('input', { type: 'number', min: '100', max: '300000', value: '30000', style: 'width:100px' });
+  const txnChk = el('input', { type: 'checkbox' });
   const out = el('div', { class: 'col' });
   const runBtn = el('button', { class: 'btn primary', type: 'button' }, 'Run');
-  async function run() {
-    const sql = ta.value.trim();
-    if (!sql) return;
-    state.lastQuery = sql;
-    clear(out);
-    runBtn.disabled = true;
-    out.append(el('div', { class: 'info-box' }, 'Running…'));
+  const explainBtn = el('button', { class: 'btn', type: 'button' }, 'Explain');
+  const formatBtn = el('button', { class: 'btn', type: 'button' }, 'Format');
+  const saveSnippetBtn = el('button', { class: 'btn', type: 'button' }, 'Save snippet');
+  const acPopup = el('div', { class: 'ac-popup hidden' });
+  const editorWrap = el('div', { class: 'sql-editor-wrap' });
+  editorWrap.append(ta, acPopup);
+
+  let schema = { tables: [], columns: {}, loaded: {} };
+
+  function insertAtCursor(text) {
+    const start = ta.selectionStart || 0, end = ta.selectionEnd || 0;
+    ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+    const pos = start + text.length;
+    ta.focus();
+    ta.setSelectionRange(pos, pos);
+  }
+
+  async function loadSchema() {
+    clear(schemaPane);
+    schemaPane.append(el('div', { class: 'row' }, el('strong', {}, 'Schema'), el('span', { style: 'flex:1' }),
+      el('button', { class: 'btn sm', type: 'button', onclick: () => loadSchema() }, '↻')));
     try {
-      const r = await api('/api/v1/query', { method: 'POST', body: { sql, max_rows: parseInt(maxRows.value, 10) || 500 } });
+      const r = await api('/api/v1/tables');
+      schema.tables = r.tables || [];
+      schema.columns = {};
+      schema.loaded = {};
+      const list = el('div', { class: 'schema-tree' });
+      if (schema.tables.length === 0) list.append(el('div', { class: 'muted small' }, 'No tables'));
+      schema.tables.forEach(t => {
+        const row = el('div', { class: 'schema-table' });
+        const expBtn = el('button', { class: 'schema-expand', type: 'button', title: 'Show columns' }, '▸');
+        const nameBtn = el('button', { class: 'schema-name', type: 'button', title: 'Insert into editor' }, t.name);
+        const typeBadge = t.type === 'VIEW' ? el('span', { class: 'badge' }, 'view') : null;
+        nameBtn.addEventListener('click', () => insertAtCursor(t.name));
+        const colsBox = el('div', { class: 'schema-cols hidden' });
+        expBtn.addEventListener('click', async () => {
+          if (colsBox.classList.contains('hidden')) {
+            if (!schema.loaded[t.name]) {
+              try {
+                const st = await api('/api/v1/tables/' + encodeURIComponent(t.name) + '/structure');
+                schema.columns[t.name] = (st.columns || []).map(c => c.name);
+                schema.loaded[t.name] = true;
+              } catch (e) { schema.columns[t.name] = []; }
+            }
+            clear(colsBox);
+            (schema.columns[t.name] || []).forEach(cn => {
+              colsBox.append(el('button', { class: 'schema-col', type: 'button', onclick: () => insertAtCursor(cn) }, cn));
+            });
+            colsBox.classList.remove('hidden');
+            expBtn.textContent = '▾';
+          } else {
+            colsBox.classList.add('hidden');
+            expBtn.textContent = '▸';
+          }
+        });
+        row.append(expBtn, nameBtn, typeBadge || el('span'));
+        row.append(colsBox);
+        list.append(row);
+        // Load columns in background for autocomplete.
+        api('/api/v1/tables/' + encodeURIComponent(t.name) + '/structure').then(st => {
+          schema.columns[t.name] = (st.columns || []).map(c => c.name);
+          schema.loaded[t.name] = true;
+        }).catch(() => {});
+      });
+      schemaPane.append(list);
+    } catch (e) { schemaPane.append(errorBox(e)); }
+  }
+
+  function showAutocomplete() {
+    const pos = ta.selectionStart || 0;
+    const before = ta.value.slice(0, pos);
+    const m = before.match(/[A-Za-z0-9_$.]+$/);
+    const prefix = m ? m[0] : '';
+    const low = prefix.toLowerCase();
+    let words = SQL_KEYWORDS.slice();
+    schema.tables.forEach(t => words.push(t.name));
+    Object.values(schema.columns).forEach(cols => cols.forEach(c => words.push(c)));
+    words = Array.from(new Set(words));
+    if (prefix) words = words.filter(w => w.toLowerCase().startsWith(low));
+    words = words.slice(0, 12);
+    clear(acPopup);
+    if (words.length === 0) { acPopup.classList.add('hidden'); return; }
+    words.forEach(w => {
+      acPopup.append(el('button', { class: 'ac-item', type: 'button', onclick: (ev) => {
+        ev.preventDefault();
+        ta.value = ta.value.slice(0, pos - prefix.length) + w + ta.value.slice(pos);
+        const np = pos - prefix.length + w.length;
+        ta.focus(); ta.setSelectionRange(np, np);
+        acPopup.classList.add('hidden');
+      } }, w));
+    });
+    acPopup.classList.remove('hidden');
+  }
+
+  function currentPrefix() {
+    const pos = ta.selectionStart || 0;
+    const m = ta.value.slice(0, pos).match(/[A-Za-z0-9_$.]+$/);
+    return { pos, prefix: m ? m[0] : '' };
+  }
+  function acceptAutocomplete() {
+    const items = Array.from(acPopup.querySelectorAll('.ac-item'));
+    if (items.length === 0) return false;
+    const { pos, prefix } = currentPrefix();
+    const first = items[0];
+    const w = first.textContent;
+    ta.value = ta.value.slice(0, pos - prefix.length) + w + ta.value.slice(pos);
+    const np = pos - prefix.length + w.length;
+    ta.focus(); ta.setSelectionRange(np, np);
+    acPopup.classList.add('hidden');
+    return true;
+  }
+
+  async function run(explainMode) {
+    let sql = ta.value.trim();
+    if (!sql) return;
+    const original = sql;
+    if (explainMode) {
+      const m = sql.match(/^\s*([\s\S]*?)(?:;|$)/);
+      sql = 'EXPLAIN ' + (m ? m[1].trim() : sql);
+    }
+    state.lastQuery = original;
+    const hist = saveSqlHistory(original);
+    renderHistory();
+    clear(out);
+    runBtn.disabled = true; explainBtn.disabled = true;
+    out.append(el('div', { class: 'info-box' }, explainMode ? 'Explaining…' : 'Running…'));
+    try {
+      const body = {
+        sql,
+        max_rows: parseInt(maxRows.value, 10) || 500,
+        timeout_ms: parseInt(timeoutMs.value, 10) || 30000,
+        transaction: txnChk.checked && !explainMode,
+      };
+      const r = await api('/api/v1/query', { method: 'POST', body });
       clear(out);
+      if (r.transaction) out.append(el('div', { class: 'info-box small' }, 'Ran inside a transaction.'));
       (r.results || []).forEach((res, i) => out.append(renderQueryResult(res, i + 1)));
       if (r.error) out.append(errorBox({ message: r.error.message, code: r.error.code, state: r.error.state }));
     } catch (e) {
       clear(out);
       out.append(errorBox(e));
     } finally {
-      runBtn.disabled = false;
+      runBtn.disabled = false; explainBtn.disabled = false;
     }
   }
-  runBtn.addEventListener('click', run);
-  ta.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); }
+  runBtn.addEventListener('click', () => run(false));
+  explainBtn.addEventListener('click', () => run(true));
+  formatBtn.addEventListener('click', () => { ta.value = formatSQL(ta.value); });
+  saveSnippetBtn.addEventListener('click', () => {
+    const sql = ta.value.trim();
+    if (!sql) { showToast('Nothing to save', true); return; }
+    const nameInput = el('input', { type: 'text', placeholder: 'Snippet name' });
+    const m = modal('Save snippet', el('div', { class: 'col' },
+      el('label', { class: 'field' }, 'Name', nameInput),
+      el('div', { class: 'modal-actions' },
+        el('button', { class: 'btn', type: 'button', onclick: closeModal }, 'Cancel'),
+        el('button', { class: 'btn primary', type: 'button', onclick: () => {
+          const name = nameInput.value.trim() || ('Snippet ' + (sqlSnippets().length + 1));
+          const list = sqlSnippets().filter(s => s.name !== name);
+          list.unshift({ name, sql });
+          saveSqlSnippets(list.slice(0, 100));
+          closeModal(); renderSnippets(); showToast('Snippet saved');
+        } }, 'Save'))));
+    m.box.classList.add('wide');
   });
-  const samples = ['SHOW TABLES', 'SHOW DATABASES', 'SELECT VERSION()', 'SHOW STATUS', 'SHOW VARIABLES'];
+  ta.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(false); return; }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === ' ') { ev.preventDefault(); showAutocomplete(); return; }
+    if (!acPopup.classList.contains('hidden')) {
+      if (ev.key === 'Tab' || ev.key === 'Enter') { if (acceptAutocomplete()) ev.preventDefault(); return; }
+      if (ev.key === 'Escape') { acPopup.classList.add('hidden'); return; }
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); const f = acPopup.querySelector('.ac-item'); if (f) f.focus(); return; }
+    }
+  });
+  ta.addEventListener('input', () => acPopup.classList.add('hidden'));
+  acPopup.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { acPopup.classList.add('hidden'); ta.focus(); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); if (ev.target.classList.contains('ac-item')) ev.target.click(); }
+  });
+
+  const samples = ['SHOW TABLES', 'SHOW DATABASES', 'SELECT VERSION()', 'SHOW STATUS', 'SHOW VARIABLES', 'EXPLAIN SELECT * FROM users WHERE id = 1'];
   const sampleSel = el('select');
   samples.forEach((s, i) => sampleSel.append(el('option', { value: s }, i === 0 ? 'Sample SQL…' : s)));
   sampleSel.addEventListener('change', () => { if (sampleSel.value) { ta.value = sampleSel.value; sampleSel.selectedIndex = 0; } });
-  root.append(card('SQL editor',
-    ta,
+
+  const historyCard = card('Query history');
+  const snippetsCard = card('Saved snippets');
+  function renderHistory() {
+    const h = sqlHistory();
+    clear(historyCard);
+    historyCard.append(el('div', { class: 'row' }, el('h3', { style: 'margin:0' }, 'Query history'), el('span', { style: 'flex:1' }),
+      el('button', { class: 'btn sm', type: 'button', onclick: () => { localStorage.removeItem('mkadmin_sql_history'); renderHistory(); } }, 'Clear')));
+    if (h.length === 0) { historyCard.append(el('div', { class: 'muted small' }, 'No queries yet')); return; }
+    const list = el('div', { class: 'history-list' });
+    h.forEach(q => {
+      list.append(el('button', { class: 'history-item', type: 'button', title: q, onclick: () => { ta.value = q; ta.focus(); } }, q.length > 140 ? q.slice(0, 140) + '…' : q));
+    });
+    historyCard.append(list);
+  }
+  function renderSnippets() {
+    const list = sqlSnippets();
+    clear(snippetsCard);
+    snippetsCard.append(el('h3', {}, 'Saved snippets'));
+    if (list.length === 0) { snippetsCard.append(el('div', { class: 'muted small' }, 'No saved snippets')); return; }
+    const box = el('div', { class: 'history-list' });
+    list.forEach((sn, idx) => {
+      box.append(el('div', { class: 'snippet-row' },
+        el('button', { class: 'history-item', type: 'button', title: sn.sql, onclick: () => { ta.value = sn.sql; ta.focus(); } }, sn.name),
+        el('button', { class: 'btn sm danger', type: 'button', onclick: () => {
+          const all = sqlSnippets(); all.splice(idx, 1); saveSqlSnippets(all); renderSnippets();
+        } }, '×')));
+    });
+    snippetsCard.append(box);
+  }
+
+  mainCol.append(card('SQL editor',
+    editorWrap,
     el('div', { class: 'toolbar' },
-      runBtn,
+      runBtn, explainBtn, formatBtn,
+      el('label', { class: 'check' }, txnChk, 'Run in transaction'),
       sampleSel,
       el('label', { class: 'check' }, 'Max rows', maxRows),
-      el('span', { class: 'muted small' }, 'Ctrl/⌘+Enter to run · statements separated by semicolons'))));
-  root.append(out);
+      el('label', { class: 'check' }, 'Timeout ms', timeoutMs),
+      el('span', { style: 'flex:1' }),
+      saveSnippetBtn),
+    el('div', { class: 'muted small' }, 'Ctrl/⌘+Enter to run · Ctrl/⌘+Space or Tab for autocomplete · statements separated by semicolons')));
+  mainCol.append(el('div', { class: 'sql-lower' }, historyCard, snippetsCard));
+  mainCol.append(out);
+  renderHistory();
+  renderSnippets();
+  await loadSchema();
 }
 
 /* ---------- Import ---------- */
@@ -1087,28 +1662,57 @@ async function renderSQL(root) {
 async function renderImport(root) {
   const readOnly = !canWrite();
   const tables = (await api('/api/v1/tables')).tables || [];
+  const modeSel = el('select');
+  [['csv', 'CSV data (into one table)'], ['sql', 'SQL dump / script']].forEach(([v, l]) => modeSel.append(el('option', { value: v }, l)));
   const tableSel = el('select');
   tables.filter(t => t.type !== 'VIEW').forEach(t => tableSel.append(el('option', { value: t.name }, t.name)));
-  const fileInput = el('input', { type: 'file', accept: '.csv,text/csv' });
+  const fileInput = el('input', { type: 'file', accept: '.csv,text/csv,.sql,text/plain,application/sql' });
   const previewBtn = el('button', { class: 'btn', type: 'button' }, 'Preview');
-  const importBtn = el('button', { class: 'btn primary', type: 'button', disabled: readOnly }, 'Import CSV');
+  const importBtn = el('button', { class: 'btn primary', type: 'button', disabled: readOnly }, 'Import');
   const out = el('div', { class: 'col' });
+  const csvHint = 'First CSV row must be a header of column names matching the table. The import runs in one transaction and rolls back on any bad row.';
+  const sqlHint = 'Upload a .sql dump or script (CREATE/INSERT/ALTER/etc.). Statements are previewed before import and executed in an all-or-nothing transaction unless the script already contains BEGIN/COMMIT. SQL imports work in both local and wire modes and can restore a SQL dump exported here.';
+  const hintBox = el('div', { class: 'info-box' }, csvHint);
+  const tableField = el('label', { class: 'field' }, 'Target table', tableSel);
+  modeSel.addEventListener('change', () => {
+    const sqlMode = modeSel.value === 'sql';
+    tableField.classList.toggle('hidden', sqlMode);
+    hintBox.textContent = sqlMode ? sqlHint : csvHint;
+  });
   async function submit(dry) {
-    if (!tableSel.value) { out.append(errorBox({ message: 'Create and select a table first' })); return; }
-    if (!fileInput.files || !fileInput.files.length) { out.append(errorBox({ message: 'Choose a CSV file' })); return; }
+    const sqlMode = modeSel.value === 'sql';
+    if (!fileInput.files || !fileInput.files.length) {
+      clear(out); out.append(errorBox({ message: 'Choose a file' })); return;
+    }
+    if (!sqlMode && !tableSel.value) {
+      clear(out); out.append(errorBox({ message: 'Create and select a table first' })); return;
+    }
     clear(out);
     const fd = new FormData();
-    fd.append('table', tableSel.value);
+    if (!sqlMode) fd.append('table', tableSel.value);
     fd.append('file', fileInput.files[0]);
     if (dry) fd.append('dry_run', '1');
     try {
       out.append(el('div', { class: 'info-box' }, dry ? 'Reading preview…' : 'Importing…'));
-      const r = await api('/api/v1/import/csv', { method: 'POST', body: fd });
+      const url = sqlMode ? '/api/v1/import/sql' : '/api/v1/import/csv';
+      const r = await api(url, { method: 'POST', body: fd });
       clear(out);
-      if (dry) {
+      if (dry && sqlMode) {
+        out.append(card('SQL preview',
+          el('div', { class: 'row' },
+            el('span', { class: 'badge accent' }, r.statement_count + ' statements'),
+            el('span', { class: 'badge' }, r.read_statements + ' read'),
+            el('span', { class: 'badge' }, r.write_statements + ' write')),
+          el('pre', { class: 'code' }, (r.preview || []).join(';\n\n'))));
+      } else if (dry) {
         out.append(card('CSV preview',
           el('div', { class: 'row' }, el('span', { class: 'badge accent' }, 'table ' + r.table), el('span', { class: 'badge' }, r.columns.length + ' columns')),
           dataTable(r.columns || [], r.preview || [], { emptyText: 'No data rows in preview' })));
+      } else if (sqlMode) {
+        out.append(card('SQL import complete',
+          el('div', { class: 'ok-text' }, 'Executed ' + r.statements_executed + ' statement(s); rows affected: ' + (r.rows_affected || 0) + ' (' + Number(r.duration_ms || 0).toFixed(2) + ' ms)')));
+        showToast('Imported ' + r.statements_executed + ' statement(s)');
+        state.tables = null;
       } else {
         out.append(card('Import complete', el('div', { class: 'ok-text' }, 'Imported ' + r.rows_affected + ' row(s) into ' + r.table)));
         showToast('Imported ' + r.rows_affected + ' row(s)');
@@ -1118,14 +1722,17 @@ async function renderImport(root) {
   }
   previewBtn.addEventListener('click', () => submit(true));
   importBtn.addEventListener('click', () => {
-    if (!confirm('Import this CSV into ' + tableSel.value + '? The import is all-or-nothing.')) return;
+    const sqlMode = modeSel.value === 'sql';
+    const target = sqlMode ? 'the current database' : tableSel.value;
+    if (!confirm('Import this ' + (sqlMode ? 'SQL script' : 'CSV') + ' into ' + target + '?')) return;
     submit(false);
   });
-  root.append(card('CSV import',
-    el('div', { class: 'info-box' }, 'First CSV row must be a header of column names matching the table. The import runs in one transaction and rolls back on any bad row.'),
+  root.append(card('Import',
+    hintBox,
     el('div', { class: 'form-grid' },
-      el('label', { class: 'field' }, 'Target table', tableSel),
-      el('label', { class: 'field' }, 'CSV file', fileInput)),
+      el('label', { class: 'field' }, 'Import type', modeSel),
+      tableField,
+      el('label', { class: 'field' }, 'File', fileInput)),
     el('div', { class: 'toolbar' }, previewBtn, importBtn)));
   root.append(out);
 }
@@ -1135,10 +1742,14 @@ async function renderImport(root) {
 async function renderExport(root) {
   const tables = (await api('/api/v1/tables')).tables || [];
   const formatSel = el('select');
-  for (const [v, label] of [['csv', 'CSV'], ['tsv', 'TSV'], ['json', 'JSON'], ['sql', 'SQL dump']]) {
-    formatSel.append(el('option', { value: v }, label));
-  }
+  for (const [v, label] of [
+    ['csv', 'CSV'], ['tsv', 'TSV'], ['json', 'JSON'], ['ndjson', 'NDJSON (JSON Lines)'],
+    ['xml', 'XML'], ['html', 'HTML table'], ['md', 'Markdown table'], ['xlsx', 'Excel (.xlsx)'],
+    ['sql', 'SQL dump'],
+  ]) formatSel.append(el('option', { value: v }, label));
   const tableSel = el('select');
+  const gzipChk = el('input', { type: 'checkbox' });
+  const gzipLabel = el('label', { class: 'check' }, gzipChk, 'Gzip compress (.gz)');
   function fillTables() {
     clear(tableSel);
     if (formatSel.value === 'sql') {
@@ -1146,6 +1757,7 @@ async function renderExport(root) {
     }
     tables.forEach(t => tableSel.append(el('option', { value: t.name }, t.name)));
     if (formatSel.value !== 'sql' && tables.length) tableSel.value = tables[0].name;
+    gzipLabel.classList.toggle('hidden', formatSel.value === 'xlsx');
   }
   fillTables();
   formatSel.addEventListener('change', fillTables);
@@ -1156,6 +1768,7 @@ async function renderExport(root) {
     const params = new URLSearchParams();
     params.set('format', fmt);
     if (tableSel.value) params.set('table', tableSel.value);
+    if (gzipChk.checked && fmt !== 'xlsx') params.set('compress', 'gzip');
     const url = '/api/v1/export?' + params.toString();
     const a = el('a', { href: url, download: '' });
     document.body.append(a);
@@ -1163,11 +1776,11 @@ async function renderExport(root) {
     a.remove();
   });
   root.append(card('Export',
-    el('div', { class: 'info-box' }, 'CSV/TSV/JSON exports a single table. SQL dump exports schema + batched INSERT statements for one table or the entire database.'),
+    el('div', { class: 'info-box' }, 'Single-table exports support CSV, TSV, JSON, NDJSON, XML, HTML, Markdown, Excel (.xlsx), and SQL dump. SQL dump exports schema + batched INSERT statements for one table or the entire database. Optional gzip compression is available for text formats.'),
     el('div', { class: 'form-grid' },
       el('label', { class: 'field' }, 'Format', formatSel),
       el('label', { class: 'field' }, 'Table', tableSel)),
-    el('div', { class: 'toolbar' }, dl)));
+    el('div', { class: 'toolbar' }, dl, gzipLabel)));
 }
 
 /* ---------- Backup ---------- */
@@ -1412,6 +2025,57 @@ async function renderStatus(root) {
     replKids.push(replicationSection('Replica status (SHOW REPLICA STATUS / SHOW SLAVE STATUS)', repl.replica_status));
   }
   root.append(card('Replication & binlog', ...replKids));
+
+  // Replication setup helper (state-changing SQL).
+  const canConfigure = canWrite();
+  const srcHost = el('input', { type: 'text', placeholder: 'source host, e.g. 127.0.0.1' });
+  const srcPort = el('input', { type: 'text', placeholder: '3306', value: '3306' });
+  const srcUser = el('input', { type: 'text', placeholder: 'replication user' });
+  const srcPass = el('input', { type: 'password', placeholder: 'replication password' });
+  const srcAuto = el('input', { type: 'checkbox' }); srcAuto.checked = true;
+  const replOut = el('div');
+  const replSql = () => {
+    const parts = [
+      "SOURCE_HOST='" + String(srcHost.value).replace(/'/g, "\\'") + "'",
+      'SOURCE_PORT=' + (parseInt(srcPort.value, 10) || 3306),
+      "SOURCE_USER='" + String(srcUser.value).replace(/'/g, "\\'") + "'",
+      "SOURCE_PASSWORD='" + String(srcPass.value).replace(/'/g, "\\'") + "'",
+    ];
+    if (srcAuto.checked) parts.push('SOURCE_AUTO_POSITION=1');
+    return 'CHANGE REPLICATION SOURCE TO ' + parts.join(', ') + '; START REPLICA;';
+  };
+  async function runRepl(sql) {
+    clear(replOut);
+    try {
+      const r = await api('/api/v1/query', { method: 'POST', body: { sql } });
+      if (r.error) { replOut.append(errorBox({ message: r.error.message, code: r.error.code, state: r.error.state })); return; }
+      replOut.append(el('div', { class: 'ok-text' }, 'Replication command executed'));
+      showToast('Replication command executed');
+    } catch (e) { replOut.append(errorBox(e)); }
+  }
+  root.append(card('Replication setup',
+    el('div', { class: 'info-box' }, 'Configure a replica source and start replication using MySQL-compatible syntax. Use only on a server where replication is desired.'),
+    el('div', { class: 'form-grid' },
+      el('label', { class: 'field' }, 'Source host', srcHost),
+      el('label', { class: 'field' }, 'Source port', srcPort),
+      el('label', { class: 'field' }, 'Source user', srcUser),
+      el('label', { class: 'field' }, 'Source password', srcPass)),
+    el('div', { class: 'toolbar' },
+      el('label', { class: 'check' }, srcAuto, 'SOURCE_AUTO_POSITION'),
+      el('button', { class: 'btn primary', type: 'button', disabled: !canConfigure, onclick: () => {
+        if (!srcHost.value.trim() || !srcUser.value.trim()) { showToast('Source host and user are required', true); return; }
+        if (!confirm('Run CHANGE REPLICATION SOURCE and START REPLICA?')) return;
+        runRepl(replSql());
+      } }, 'Configure & start replica'),
+      el('button', { class: 'btn', type: 'button', disabled: !canConfigure, onclick: () => {
+        if (!confirm('STOP REPLICA?')) return;
+        runRepl('STOP REPLICA');
+      } }, 'Stop replica'),
+      el('button', { class: 'btn', type: 'button', disabled: !canConfigure, onclick: () => {
+        if (!confirm('RESET REPLICA ALL?')) return;
+        runRepl('RESET REPLICA ALL');
+      } }, 'Reset replica')),
+    replOut));
 }
 
 /* ---------- Settings ---------- */
@@ -1455,6 +2119,54 @@ async function renderSettings(root) {
       el('label', { class: 'check' }, persist, 'Persist across restarts (SET PERSIST)'),
       el('button', { class: 'btn primary', type: 'button', disabled: readOnly, onclick: save }, 'Save settings')),
     el('div', { class: 'info-box' }, 'Equivalent SQL: SET GLOBAL backfill_row = 1; SET GLOBAL truncaterow_on_compact = 1; use SET PERSIST to save in mysqld-auto.json. Per-table overrides live in Structure → Table settings (BACKFILL_ROW).')));
+
+  // Server variables editor (SHOW VARIABLES / SET GLOBAL/PERSIST).
+  const varCard = card('Server variables');
+  const filterInput = el('input', { type: 'text', placeholder: 'Filter variables…', style: 'min-width:240px' });
+  const varHost = el('div', { class: 'col' });
+  const varErr = el('div');
+  let variables = [];
+  function renderVars() {
+    clear(varHost);
+    const f = filterInput.value.trim().toLowerCase();
+    const rows = variables.filter(v => !f || v.name.toLowerCase().includes(f)).slice(0, 200);
+    const dataRows = rows.map(v => {
+      const inp = el('input', { type: 'text', value: v.value, style: 'min-width:180px' });
+      return [v.name, inp, el('div', { class: 'row' },
+        el('button', { class: 'btn sm', type: 'button', disabled: readOnly, onclick: () => setVar(v.name, inp.value, false) }, 'SET GLOBAL'),
+        el('button', { class: 'btn sm', type: 'button', disabled: readOnly, onclick: () => setVar(v.name, inp.value, true) }, 'SET PERSIST'))];
+    });
+    if (dataRows.length === 0) { varHost.append(el('div', { class: 'muted small' }, 'No matching variables')); return; }
+    // dataTable renders raw values; build a custom table for editable inputs.
+    const tbl = el('table', { class: 'grid' });
+    const thead = el('thead', {}, el('tr', {}, el('th', {}, 'Variable'), el('th', {}, 'Value'), el('th', {}, 'Apply')));
+    const tbody = el('tbody');
+    dataRows.forEach(([name, inp, acts]) => {
+      tbody.append(el('tr', {}, el('td', { class: 'mono' }, name), el('td', {}, inp), el('td', {}, acts)));
+    });
+    tbl.append(thead, tbody);
+    varHost.append(el('div', { class: 'grid-wrap' }, tbl));
+  }
+  async function setVar(name, value, persist) {
+    clear(varErr);
+    try {
+      const r = await api('/api/v1/variables', { method: 'POST', body: { name, value, persist } });
+      const old = variables.find(v => v.name === name);
+      if (old) old.value = value;
+      showToast('Applied: ' + (r.sql || name));
+    } catch (e) { varErr.append(errorBox(e)); }
+  }
+  try {
+    const vr = await api('/api/v1/variables');
+    variables = vr.variables || [];
+  } catch (e) { varErr.append(errorBox(e)); }
+  filterInput.addEventListener('input', renderVars);
+  varCard.append(
+    admin ? null : el('div', { class: 'info-box' }, 'Changing server variables requires the admin role.'),
+    el('div', { class: 'toolbar' }, filterInput, el('span', { class: 'muted small' }, 'Showing up to 200 matching variables; edit value then SET GLOBAL or SET PERSIST.')),
+    varErr, varHost);
+  root.append(varCard);
+  renderVars();
 }
 
 /* ---------- Users ---------- */
@@ -1470,42 +2182,110 @@ async function renderUsers(root) {
       grantsHost.append(card('Grants for ' + u.user + '@' + u.host, el('pre', { class: 'code' }, (r.grants || []).join('\n') || '(none)')));
     } catch (e) { grantsHost.append(errorBox(e)); }
   }
-  root.append(card('Accounts',
-    dataTable(['User', 'Host', 'Plugin', 'Locked'], users.map(u => [u.user, u.host, u.plugin || '', u.locked || '']), {
-      emptyText: 'No accounts',
-      actions: (row) => [el('button', { class: 'btn sm', type: 'button', onclick: () => showGrants({ user: row[0], host: row[1] }) }, 'Grants')],
-      actionsHeader: '',
-    })));
-
   const readOnly = !canWrite();
-  const cuUser = el('input', { type: 'text', placeholder: 'username' });
-  const cuHost = el('input', { type: 'text', value: 'localhost' });
-  const cuPass = el('input', { type: 'password', placeholder: 'password' });
-  const cuOut = el('div');
+  const usersHost = el('div');
+  function renderUsersTable() {
+    clear(usersHost);
+    usersHost.append(card('Accounts',
+      dataTable(['User', 'Host', 'Plugin', 'Locked'], users.map(u => [u.user, u.host, u.plugin || '', u.locked || '']), {
+        emptyText: 'No accounts',
+        actions: (row) => {
+          const u = { user: row[0], host: row[1] };
+          return [
+            el('button', { class: 'btn sm', type: 'button', onclick: () => showGrants(u) }, 'Grants'),
+            el('button', { class: 'btn sm', type: 'button', disabled: readOnly, onclick: () => editUser(u) }, 'Alter'),
+            el('button', { class: 'btn sm danger', type: 'button', disabled: readOnly, onclick: () => {
+              if (!confirm('Drop user ' + u.user + '@' + u.host + '?')) return;
+              runSQL('DROP USER ' + sqlStr(u.user) + '@' + sqlStr(u.host), usersHost);
+            } }, 'Drop'),
+          ];
+        },
+        actionsHeader: '',
+      })));
+  }
+  const errHost = el('div');
   async function runSQL(sql, out) {
+    clear(errHost);
     clear(out);
     try {
       const r = await api('/api/v1/query', { method: 'POST', body: { sql } });
       if (r.error) { out.append(errorBox({ message: r.error.message, code: r.error.code, state: r.error.state })); return; }
       const res = (r.results || [])[0];
       out.append(el('div', { class: 'ok-text' }, res ? ('rows affected: ' + (res.rows_affected || 0)) : 'OK'));
+      showToast('User SQL executed');
+      // Refresh account list.
+      try {
+        const fresh = await api('/api/v1/users');
+        users.length = 0;
+        (fresh.users || []).forEach(u => users.push(u));
+        renderUsersTable();
+      } catch (e) { }
     } catch (e) { out.append(errorBox(e)); }
   }
+  function editUser(u) {
+    const pw = el('input', { type: 'password', placeholder: 'new password (leave blank to keep)' });
+    const lock = el('select');
+    lock.append(el('option', { value: '' }, 'keep lock state'));
+    lock.append(el('option', { value: 'LOCK' }, 'LOCK account'));
+    lock.append(el('option', { value: 'UNLOCK' }, 'UNLOCK account'));
+    const out = el('div');
+    const m = modal('Alter user — ' + u.user + '@' + u.host,
+      el('div', { class: 'col' },
+        el('div', { class: 'form-grid' },
+          el('label', { class: 'field' }, 'Password', pw),
+          el('label', { class: 'field' }, 'Account lock', lock)),
+        errHost, out,
+        el('div', { class: 'modal-actions' },
+          el('button', { class: 'btn', type: 'button', onclick: closeModal }, 'Cancel'),
+          el('button', { class: 'btn primary', type: 'button', onclick: async () => {
+            const stmts = [];
+            const target = sqlStr(u.user) + '@' + sqlStr(u.host);
+            if (pw.value) stmts.push('ALTER USER ' + target + ' IDENTIFIED BY ' + sqlStr(pw.value));
+            if (lock.value) stmts.push('ALTER USER ' + target + ' ACCOUNT ' + lock.value);
+            if (stmts.length === 0) { showToast('Nothing to change', true); return; }
+            try {
+              const r = await api('/api/v1/query', { method: 'POST', body: { sql: stmts.join('; ') } });
+              if (r.error) { clear(out); out.append(errorBox({ message: r.error.message, code: r.error.code, state: r.error.state })); return; }
+              closeModal(); showToast('User altered');
+              const fresh = await api('/api/v1/users');
+              users.length = 0; (fresh.users || []).forEach(x => users.push(x));
+              renderUsersTable();
+            } catch (e) { clear(out); out.append(errorBox(e)); }
+          } }, 'Save'))));
+    m.box.classList.add('wide');
+  }
+  renderUsersTable();
+  root.append(usersHost, grantsHost);
+
+  const cuUser = el('input', { type: 'text', placeholder: 'username' });
+  const cuHost = el('input', { type: 'text', value: 'localhost' });
+  const cuPass = el('input', { type: 'password', placeholder: 'password' });
+  const cuPlugin = el('input', { type: 'text', placeholder: 'auth plugin (optional)' });
+  const cuOut = el('div');
   root.append(card('Create user',
     el('div', { class: 'form-grid' },
       el('label', { class: 'field' }, 'User', cuUser),
       el('label', { class: 'field' }, 'Host', cuHost),
-      el('label', { class: 'field' }, 'Password', cuPass)),
+      el('label', { class: 'field' }, 'Password', cuPass),
+      el('label', { class: 'field' }, 'Auth plugin (optional)', cuPlugin)),
     el('div', { class: 'toolbar' },
       el('button', { class: 'btn primary', type: 'button', disabled: readOnly, onclick: () => {
         const u = cuUser.value.trim(), h = cuHost.value.trim() || 'localhost', p = cuPass.value;
         if (!u) { showToast('Enter a username', true); return; }
-        runSQL('CREATE USER ' + sqlStr(u) + '@' + sqlStr(h) + ' IDENTIFIED BY ' + sqlStr(p), cuOut);
+        let sql = 'CREATE USER ' + sqlStr(u) + '@' + sqlStr(h) + ' IDENTIFIED BY ' + sqlStr(p);
+        if (cuPlugin.value.trim()) sql = 'CREATE USER ' + sqlStr(u) + '@' + sqlStr(h) + ' IDENTIFIED WITH ' + cuPlugin.value.trim() + ' BY ' + sqlStr(p);
+        runSQL(sql, cuOut);
       } }, 'Create user')),
     cuOut));
 
-  const gPriv = el('select');
-  ['ALL PRIVILEGES', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP'].forEach(p => gPriv.append(el('option', { value: p }, p)));
+  const privileges = ['ALL PRIVILEGES', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX', 'REFERENCES', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER', 'EXECUTE', 'EVENT', 'CREATE ROUTINE', 'ALTER ROUTINE', 'GRANT OPTION'];
+  function privSelect() {
+    const sel = el('select');
+    privileges.forEach(p => sel.append(el('option', { value: p }, p)));
+    return sel;
+  }
+  const gPriv = privSelect();
+  const gCols = el('input', { type: 'text', placeholder: 'column list (optional), e.g. name, email' });
   const gScope = el('input', { type: 'text', value: '*.*' });
   const gUser = el('input', { type: 'text', placeholder: 'username' });
   const gHost = el('input', { type: 'text', value: 'localhost' });
@@ -1513,19 +2293,45 @@ async function renderUsers(root) {
   root.append(card('Grant privileges',
     el('div', { class: 'form-grid' },
       el('label', { class: 'field' }, 'Privileges', gPriv),
-      el('label', { class: 'field' }, 'Scope', gScope),
+      el('label', { class: 'field' }, 'Scope (db.table or *.*)', gScope),
+      el('label', { class: 'field' }, 'Columns (optional)', gCols),
       el('label', { class: 'field' }, 'User', gUser),
       el('label', { class: 'field' }, 'Host', gHost)),
     el('div', { class: 'toolbar' },
       el('button', { class: 'btn primary', type: 'button', disabled: readOnly, onclick: () => {
         const u = gUser.value.trim(), h = gHost.value.trim() || 'localhost';
         if (!u) { showToast('Enter a username', true); return; }
-        if (!confirm('Run GRANT ' + gPriv.value + ' ON ' + gScope.value + ' TO ' + u + '@' + h + '?')) return;
-        runSQL('GRANT ' + gPriv.value + ' ON ' + gScope.value + ' TO ' + sqlStr(u) + '@' + sqlStr(h), gOut);
+        let cols = '';
+        if (gCols.value.trim()) {
+          const names = gCols.value.split(',').map(x => x.trim()).filter(Boolean).map(x => sqlIdent(x));
+          if (names.length) cols = ' (' + names.join(', ') + ')';
+        }
+        const sql = 'GRANT ' + gPriv.value + cols + ' ON ' + gScope.value.trim() + ' TO ' + sqlStr(u) + '@' + sqlStr(h);
+        if (!confirm('Run ' + sql + '?')) return;
+        runSQL(sql, gOut);
       } }, 'Grant')),
     gOut));
 
-  root.append(grantsHost);
+  const rPriv = privSelect();
+  const rScope = el('input', { type: 'text', value: '*.*' });
+  const rUser = el('input', { type: 'text', placeholder: 'username' });
+  const rHost = el('input', { type: 'text', value: 'localhost' });
+  const rOut = el('div');
+  root.append(card('Revoke privileges',
+    el('div', { class: 'form-grid' },
+      el('label', { class: 'field' }, 'Privileges', rPriv),
+      el('label', { class: 'field' }, 'Scope (db.table or *.*)', rScope),
+      el('label', { class: 'field' }, 'User', rUser),
+      el('label', { class: 'field' }, 'Host', rHost)),
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'btn danger', type: 'button', disabled: readOnly, onclick: () => {
+        const u = rUser.value.trim(), h = rHost.value.trim() || 'localhost';
+        if (!u) { showToast('Enter a username', true); return; }
+        const sql = 'REVOKE ' + rPriv.value + ' ON ' + rScope.value.trim() + ' FROM ' + sqlStr(u) + '@' + sqlStr(h);
+        if (!confirm('Run ' + sql + '?')) return;
+        runSQL(sql, rOut);
+      } }, 'Revoke')),
+    rOut));
 }
 
 /* ---------- Audit log ---------- */

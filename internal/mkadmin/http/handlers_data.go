@@ -391,9 +391,10 @@ func (s *Server) handleDeleteRow(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SQL       string `json:"sql"`
-		MaxRows   int    `json:"max_rows"`
-		TimeoutMS int    `json:"timeout_ms"`
+		SQL         string `json:"sql"`
+		MaxRows     int    `json:"max_rows"`
+		TimeoutMS   int    `json:"timeout_ms"`
+		Transaction bool   `json:"transaction"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeServerError(w, err)
@@ -437,19 +438,35 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	results := []*mkadmin.QueryResult{}
 	var runErr error
-	if br, ok := s.cfg.Engine.(mkadmin.BatchRunner); ok {
-		results, runErr = br.RunBatch(ctx, stmts, opts)
-	} else {
-		for _, stmt := range stmts {
+	runBatch := func(batch []string) ([]*mkadmin.QueryResult, error) {
+		if br, ok := s.cfg.Engine.(mkadmin.BatchRunner); ok {
+			return br.RunBatch(ctx, batch, opts)
+		}
+		var out []*mkadmin.QueryResult
+		for _, stmt := range batch {
 			res, err := s.cfg.Engine.Run(ctx, stmt, nil, opts)
 			if err != nil {
-				runErr = err
-				break
+				return out, err
 			}
-			results = append(results, res)
+			out = append(out, res)
 		}
+		return out, nil
+	}
+	if body.Transaction {
+		results, runErr = runBatch(append(append([]string{"BEGIN"}, stmts...), "COMMIT"))
+		if runErr != nil {
+			_, _ = runBatch([]string{"ROLLBACK"})
+			results = nil
+		} else if len(results) >= 2 {
+			results = results[1 : len(results)-1]
+		}
+	} else {
+		results, runErr = runBatch(stmts)
 	}
 	resp := map[string]any{"results": results}
+	if body.Transaction {
+		resp["transaction"] = true
+	}
 	if runErr != nil {
 		resp["error"] = errorPayload(runErr)
 	}
