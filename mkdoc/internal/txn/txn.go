@@ -430,6 +430,13 @@ func (m *TxnManager) Commit(tx *Transaction, wc ...interface{}) error {
 	// same order. Readers that begin during apply can only see the prior version.
 	m.seqMu.Lock()
 	defer m.seqMu.Unlock()
+	// Isolation-level conflict validation: first-committer-wins prevents lost
+	// updates under snapshot isolation, and read-set validation prevents write
+	// skew under serializable snapshot isolation.
+	if err := m.validateCommitConflicts(tx); err != nil {
+		m.Abort(tx)
+		return err
+	}
 	// OCC validation
 	if m.occ != nil {
 		// wire current version lookup if missing

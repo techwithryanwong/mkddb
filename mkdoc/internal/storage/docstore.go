@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
@@ -39,6 +40,14 @@ import (
 
 // GetDoc returns the version of id visible at snapshot.
 func (d *DiskEngine) GetDoc(coll string, id core.DocID, snapshot SnapshotTS) (DocRecord, bool, error) {
+	start := time.Now()
+	if d.metrics != nil {
+		defer func() {
+			labels := []core.Label{{Key: "collection", Value: coll}}
+			d.metrics.CounterAdd("mkdoc_storage_gets_total", labels, 1)
+			d.metrics.HistogramRecord("mkdoc_storage_get_seconds", labels, time.Since(start).Seconds())
+		}()
+	}
 	cp, err := d.getCollection(coll)
 	if err != nil {
 		return DocRecord{}, false, err
@@ -138,6 +147,14 @@ func docHistory(cp *diskCollection, id core.DocID, snapshot SnapshotTS) (DocReco
 // PutDoc inserts (id == nil -> allocate next DocID) or replaces a document at
 // the explicit commit version.
 func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version uint64) (core.DocID, error) {
+	start := time.Now()
+	if d.metrics != nil {
+		defer func() {
+			labels := []core.Label{{Key: "collection", Value: coll}}
+			d.metrics.CounterAdd("mkdoc_storage_puts_total", labels, 1)
+			d.metrics.HistogramRecord("mkdoc_storage_put_seconds", labels, time.Since(start).Seconds())
+		}()
+	}
 	cp, err := d.getCollection(coll)
 	if err != nil {
 		return 0, err
@@ -363,6 +380,14 @@ func (d *DiskEngine) relocatePutLocked(cp *diskCollection, docID core.DocID, dat
 // DeleteDoc writes a tombstone at version, returning whether a live document
 // existed at the latest version.
 func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool, error) {
+	start := time.Now()
+	if d.metrics != nil {
+		defer func() {
+			labels := []core.Label{{Key: "collection", Value: coll}}
+			d.metrics.CounterAdd("mkdoc_storage_deletes_total", labels, 1)
+			d.metrics.HistogramRecord("mkdoc_storage_delete_seconds", labels, time.Since(start).Seconds())
+		}()
+	}
 	cp, err := d.getCollection(coll)
 	if err != nil {
 		return false, err
@@ -613,7 +638,7 @@ func (cp *diskCollection) openWarmLocked() error {
 	if cp.warm != nil {
 		return nil
 	}
-	tier, err := OpenWarmTier(filepath.Join(cp.dir, "warm"), WarmOptions{VFS: cp.engine.vfs, Cache: cp.engine.warmCache})
+	tier, err := OpenWarmTier(filepath.Join(cp.dir, "warm"), WarmOptions{VFS: cp.engine.vfs, Cache: cp.engine.warmCache, Encryption: cp.engine.encryption})
 	if err == nil {
 		cp.warm = tier
 	}

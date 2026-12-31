@@ -75,7 +75,7 @@ const rollupViewPipeline = `[{"$match":{"meta":"m1"}},{"$group":{"_id":{"minute"
 
 func buildRollupContinuousAggregate(t *testing.T, base int64, docs []core.Document) (*timeseries.ContinuousAggregate, map[string][]storage.DocRecord) {
 	t.Helper()
-	ca, err := timeseries.NewContinuousAggregate(timeseries.ContinuousAggregate{
+	ca, err := timeseries.NewContinuousAggregate(&timeseries.ContinuousAggregate{
 		Name:       "minute_stats",
 		Source:     "raw",
 		Target:     "view",

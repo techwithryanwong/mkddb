@@ -10,6 +10,7 @@ Numeric targets: [BENCHMARKS.md](BENCHMARKS.md) (single source of truth).
 Compatibility: [COMPATIBILITY.md](COMPATIBILITY.md). Security: [SECURITY.md](SECURITY.md).
 Offline sync: [OFFLINE_SYNC.md](OFFLINE_SYNC.md) (normative for M11/M11b).
 Decisions: [DECISIONS.md](DECISIONS.md). Operations: [OPERATIONS.md](OPERATIONS.md).
+Migration: [MIGRATION.md](MIGRATION.md). Doc index: [README.md](README.md).
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done. Priority: **P0** critical path,
 **P1** required for v1 scope, **P2** stretch/optional, **P3** defer past v1.
@@ -1005,7 +1006,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     modes; context cancellation; concurrent readers.
   - **Evidence:** Disk and in-memory CRUD, snapshot cursors, cancellation, and reopen tested.
 
-- [ ] **M2-13 · CLI v1 (`mkdoc`)** · `cli`
+- [x] **M2-13 · CLI v1 (`mkdoc`)** · `cli`
   - **Depends on:** M2-12, M2-10, M2-08
   - **Owns:** `internal/cli/cli.go`, `repl.go`, `cmd/mkdoc/main.go`, `cli_test.go`
   - **Do:** Implement subcommand dispatcher (std flag or small router):
@@ -1020,6 +1021,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** CLI tests via `exec.Command` against temp data dir: init,
     import/export round-trip byte-identical (JSON/CSV/BSON), mongo BSON fixture
     import fidelity, stats/doctor exit codes, REPL command script.
+  - **Evidence:** CLI subcommands, REPL/MQL execution, JSON/CSV/BSON import/export with Mongo fixture fidelity, stats/doctor/explain/index/bench wired; exec.Command tests cover round-trips, exit codes and scripts.
 
 ---
 
@@ -1099,7 +1101,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     table; drop/create persistence across reopen; race with concurrent reads.
   - **Evidence:** Manager persists specs, preflights unique keys, applies sparse/partial/hidden/TTL rules, merges pending ordered keys in the background, and commits `RecIndexOp` deltas through the embedded WAL hook. Tests cover preflight, replay, reopen, and concurrent lookups.
 
-- [ ] **M3-06 · Online resumable index builds** · `index-manager`
+- [x] **M3-06 · Online resumable index builds** · `index-manager`
   - **Depends on:** M3-05
   - **Owns:** `internal/index/build.go`, `build_test.go`
   - **Do:** Implement `IndexBuilder` per comment: capture snapshot ts T, chunked
@@ -1111,6 +1113,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** write workload during build ends with index == full-scan
     reference; crash/restart mid-build never exposes incomplete index; cancel
     cleans up; progress callbacks.
+  - **Evidence:** IndexBuilder snapshot scan + change catch-up under quiesce, resumable checkpoints, cancel cleanup, atomic SingleNodeCoordinator registration and quorum hook; tests cover concurrent writers == full scan, restart resume/discard, sparse/partial/multikey.
 
 - [ ] **M3-07 · TTL sweeper & spec validation** · `index-manager`
   - **Depends on:** M3-05
@@ -1183,7 +1186,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     persisted/reload; invalidation on writes/DDL; selectivity sanity on known
     distributions.
 
-- [ ] **M4-04 · Optimizer, cost model, index selection** · `query-planner`
+- [x] **M4-04 · Optimizer, cost model, index selection** · `query-planner`
   - **Depends on:** M4-01, M4-03, M3-05, M2-04
   - **Owns:** `internal/query/optimizer.go`, `cost.go` (new), `optimizer_test.go`, `internal/index/planner.go`
   - **Do:** Rule passes: predicate pushdown (into index bounds/join build/
@@ -1200,6 +1203,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** selectivity/plan-choice tests on crafted stats; predicate
     pushdown correctness (results unchanged); trace contains alternatives;
     covering/sort index selection; unit cost monotonicity.
+  - **Evidence:** Optimizer passes (pushdown, projection pruning, TopK, const folding, index intersection/union/hints, join strategy/reorder/runtime filter/adaptive), cost model, trace alternatives, planner summaries; tests cover crafted stats choices, semantics, monotonicity.
 
 - [x] **M4-05 · Executor core operators** · `query-exec`
   - **Depends on:** M4-01, M2-10, M1-20, M3-09, M4-10
@@ -1219,7 +1223,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     budget exceeded spills or `KindOverloaded`.
   - **Evidence:** Core pull operators, bounded morsels, spill sorting, and policy-aware scans tested.
 
-- [ ] **M4-06 · Aggregation operators & expression evaluation** · `query-agg`
+- [x] **M4-06 · Aggregation operators & expression evaluation** · `query-agg`
   - **Depends on:** M4-01, M4-05, M4-10
   - **Owns:** `internal/query/aggregate.go`, `expr_eval.go` (new), `aggregate_test.go`
   - **Do:** Expression evaluator for full MQL expression language (arithmetic,
@@ -1236,6 +1240,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** differential vs reference slice-based evaluator over randomized
     pipelines (100+ fixtures); spill group; `$lookup` correctness; `$out/$merge`
     transactional via hook; edge cases (null/missing, empty arrays).
+  - **Evidence:** Expression evaluator + pipeline engine with $group accumulators/spill, $lookup, $facet, $bucket(Auto), $unionWith, $out/$merge hooks, pipeline update; 130 randomized fixtures differential + operator tests.
 
 - [ ] **M4-07 · Explain, caches, query facade** · `query-explain`
   - **Depends on:** M4-04, M4-05, M4-06
@@ -1454,7 +1459,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** concurrent requests routed/cancelled; actor panic doesn't kill
     process; graceful drain; race test.
 
-- [ ] **M5-13 · Server bootstrap, config, data-dir lock, GOMEMLIMIT, signals** · `server-bootstrap`
+- [x] **M5-13 · Server bootstrap, config, data-dir lock, GOMEMLIMIT, signals** · `server-bootstrap`
   - **Depends on:** M1-03, M1-20, M1-21, M2-08, M5-09, M5-12, M5-11, M5-15
   - **Owns:** `internal/server/bootstrap.go`, `flags.go` (new), `cmd/mkdocd/main.go`, `bootstrap_test.go`, `flags_test.go`
   - **Do:** Implement flags/env/config file parsing to `core.Config` (flags in
@@ -1474,6 +1479,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     port; second process lock conflict error; non-loopback without auth/TLS
     rejected; GOMEMLIMIT computation table; crash-restart recovers committed
     data; flags/env precedence; `--help` output.
+  - **Evidence:** ParseArgs/Validate flags > env > JSON config > defaults with Usage/--help (`internal/server/flags.go`, `cmd/mkdocd/main.go`), non-blocking flock data-dir lock with build-tagged non-unix error, catalog + DiskEngine WAL-replay hook + node WAL reopen across catalog DDL, background workers (checkpoint, snapshot GC, vacuum, TTL, tiering), mode dispatch (standalone/replset; shard/router clear unsupported), cgroup v2/v1 + budget GOMEMLIMIT table, secure defaults via security bootstrap/TLS cert reload/audit warning, listeners with waiting-for-connections log, SIGHUP reload + SIGINT/SIGTERM graceful drain/checkpoint/unlock, mkdocd --help; tests TestBootstrapGOMEMLIMITComputationTable, TestBootstrapStartShutdownWireAndRestartRecovery, TestBootstrapDataDirLockConflict, TestBootstrapNonLoopbackSecureDefaultsAndUnimplementedModes, TestBootstrapTLSListenerAndReload, TestBootstrapWALRecoveryReplaysCommittedRecord, TestFlagsHelpOutput, TestFlagsEnvConfigPrecedence, TestFlagsSecurityDefaultsAndTLS, TestFlagsAdminTokenCookieAndAI, TestFlagsInvalidInputs.
 
 - [ ] **M5-14 · Protocol fuzz + conformance/driver smoke harness** · `conformance`
   - **Depends on:** M5-10, M5-13, M5-01
@@ -1510,7 +1516,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** ranking sanity fixtures; phrase/prefix/negation tests;
     incremental update/merge equals rebuild; property/fuzz tokenizer.
 
-- [ ] **M6-02 · Vector index HNSW** · `index-vector`
+- [x] **M6-02 · Vector index HNSW** · `index-vector`
   - **Depends on:** M3-05
   - **Owns:** `internal/index/vector.go`, `hnsw.go` (new), `vector_test.go`
   - **Do:** HNSW graph (M, efConstruction, efSearch), cosine/dot/L2,
@@ -1520,6 +1526,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** recall@10 ≥0.95 on synthetic clustered 100k×128 in-memory
     benchmark (skip if `-short`); filter correctness; delete/rebuild;
     persisted reopen; distance metric tests.
+  - **Evidence:** HNSW vector index (L2/cosine/dot), SQ8 int8, tombstones/rebuild, snapshot+WAL persistence, corruption detection, memory estimate; recall/filter/metrics/100k benchmark.
 
 - [ ] **M6-03 · IVF-PQ + quantizers** · `index-vector`
   - **Depends on:** M6-02
@@ -1530,7 +1537,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** recall/QPS sanity on synthetic set; quantization round-trip
     error bounds; train/save/load; race.
 
-- [ ] **M6-04 · Geo index (2dsphere + 2d)** · `index-geo`
+- [x] **M6-04 · Geo index (2dsphere + 2d)** · `index-geo`
   - **Depends on:** M3-05
   - **Owns:** `internal/index/geo.go`, `geo_test.go`
   - **Do:** GeoJSON parse/validate (Point/LineString/Polygon/Multi*/
@@ -1542,6 +1549,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** geometry validation errors; distance accuracy within tolerance
     fixtures; antimeridian/polygon winding; brute-force differential over
     random points.
+  - **Evidence:** GeoJSON validation/parse, hierarchical cell IDs, haversine, 2d/2dsphere near/within/intersects, antimeridian/winding, brute-force differential tests.
 
 - [x] **M6-05 · Bitmap, bloom, zone maps** · `index-aux` Sparse bitmap And/Or/AndNot, BitmapIndex ops vs model oracle, bloom sizing/false-positive rate/serialization, zone-map pruning/serialization tested.
   - **Depends on:** M3-01
@@ -1646,7 +1654,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     session lifecycle; retry commit idempotent.
   - **Evidence:** Transaction command lifecycle in internal/protocol/handlers_txn.go wired into mongo.go: lsid/txnNumber validation, startTransaction/autocommit:false continuation, commitTransaction/abortTransaction forwarding via Dispatcher, read/write concern parsing, idempotent cached commit/abort retries, NoSuchTransaction 251, timeout 244, TransientTransactionError/UnknownTransactionCommitResult labels, commit/abort crash hooks, disconnect abort. Tests: TestProtocolTransactionsLifecycleAndNoSuchTransaction, TestProtocolTransactionsErrorLabelsAndCrashRetry, TestProtocolTransactionsTimeoutMalformedAndRace; `go test ./internal/protocol`.
 
-- [ ] **M7-04 · Isolation checker (Elle/Jepsen-style) + acceptance** · `storage-acceptance`
+- [x] **M7-04 · Isolation checker (Elle/Jepsen-style) + acceptance** · `storage-acceptance`
   - **Depends on:** M7-01, M1-23
   - **Owns:** `internal/txn/acceptance_test.go` (extend), `internal/txn/elle_test.go`
   - **Do:** List-append/transfer history generator + checker for snapshot
@@ -1655,6 +1663,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     causal read tests.
   - **Accept:** checker detects injected anomalies (self-test) and passes
     implementation; long stress under `-race`.
+  - **Evidence:** Elle/Jepsen list-append isolation checker (G0/G1/G2 + cycles), SI/SSI write validation at commit, DiskEngine/MemStore concurrent workloads, write skew/lost update/causal/abort-storm race tests.
 
 ---
 
@@ -1766,7 +1775,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     client write/read via wire works; graceful shutdown; cluster metadata
     persisted.
 
-- [ ] **M8-09 · Replica-set chaos & linearizability acceptance** · `repl-acceptance`
+- [x] **M8-09 · Replica-set chaos & linearizability acceptance** · `repl-acceptance`
   - **Depends on:** M8-08
   - **Owns:** `internal/repl/chaos_test.go`, `linearizability_test.go`
   - **Do:** Kill/partition/rejoin leader chaos tests, linearizability checker
@@ -1775,6 +1784,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     simulation harness cleanup.
   - **Accept:** chaos suite passes with seeded scenarios; failover target
     measured/reported; no committed write lost.
+  - **Evidence:** `chaos_test.go` covers seeded kill/partition/rejoin chaos, committed-write preservation and convergence, configurable simulation cleanup, replication lag reports, and change-stream resume across oplog restarts with retention/gap resync; `linearizability_test.go` validates the register checker and checks client read/write histories over ReplicaSet failover and Raft ReadIndex operations. Failover latency is measured against the 2s target, and functional in-memory oplog/change-stream resume tokens back restart tests (`oplog.go`, `changestream.go`).
 
 ---
 
@@ -1815,7 +1825,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** overlap rejection; placement respects zones; strict policy
     error; range lookup.
 
-- [ ] **M9-04 · Online resharding** · `shard-reshard`
+- [x] **M9-04 · Online resharding** · `shard-reshard`
   - **Depends on:** M9-02, M9-05
   - **Owns:** `internal/shard/reshard.go`, `reshard_test.go`
   - **Do:** ReshardJob state machine: config entry with new shard key/epoch,
@@ -1824,6 +1834,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     reads/writes in flight final state equals single-shard reference.
   - **Accept:** reshard under load equals reference; failure rollback; resume
     after crash at each state.
+  - **Evidence:** ReshardJob persisted in CollectionConfig with new shard key/chunks/epoch/staging namespace/snapshot and caught-up per-shard positions/cutover substage; ReshardCoordinator dual-write with globally monotonic versions, stale staging clearing when new shard key changes, version-ordered cross-shard catch-up, epoch-barrier cutover (old-range clear + idempotent staging copy with crash-safe persisted substage), rollback before commit, crash-resumable Resume, metrics; tests TestReshardPhaseSequenceAndFinalLayout, TestReshardUnderConcurrentLoadMatchesReference, TestReshardCrashResumeAtEachState, TestReshardRollbackBeforeCutoverAndAfterCommitRejected, TestReshardValidationAndExplicitChunkLayout (under -race).
 
 - [ ] **M9-05 · Sharded router** · `shard-router`
   - **Depends on:** M9-01, M9-02, M9-09, M3-05, M4-07, M5-07, M7-02
@@ -1839,7 +1850,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     skip/limit, count/aggregate merge, transaction across shards commit/abort,
     stale config retry, cursor cleanup.
 
-- [ ] **M9-06 · Shard/router server modes + config Raft group** · `server-bootstrap`
+- [x] **M9-06 · Shard/router server modes + config Raft group** · `server-bootstrap`
   - **Depends on:** M5-13, M8-08, M9-02, M9-05
   - **Owns:** `internal/server/bootstrap.go`, `flags.go`, `cmd/mkdocd/main.go`, `internal/server/shardmode.go` (new)
   - **Do:** `--shard` and `--router` modes: start shard node (MultiRaft groups
@@ -1850,6 +1861,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** e2e sharded cluster create collection/shard key/writes/queries;
     router restart reloads metadata; config replication survives shard leader
     failover.
+  - **Evidence:** `shardmode.go` implements `ShardNodeWiring` (MultiRaft config group `ShardConfigGroup` plus per-shard data group, `ChunkManager` over replicated config store, config CAS/broadcast forwarding over wire, bootstrap loop) and `RouterWiring` (metadata watcher + persisted cache, `shardCollection`/`addShard`/`listShards` admin forwarding, sharded insert targeting, scatter-gather find/count/aggregate with global sort/skip/limit, update/delete/index forwarding). Flags add `--shard`/`--router`, `--cluster-id`, `--shard-id`, `--shard-hosts`, `--shard-peers`, `--bootstrap`, `--join` validation. `shardmode_test.go` runs a 3-shard + router wire e2e covering collection/shard-key creation, distributed writes/queries, metadata epoch watch, router restart reload, and config-group leader failover.
 
 - [x] **M9-07 · Sync ordering helpers (sharded streams)** · `shard-syncorder`
   - **Depends on:** M1-02, M8-06
@@ -1863,13 +1875,14 @@ Start after M8, or in parallel once M3 interfaces are stable.
     watermark; gap detection; memory bounds.
   - **Evidence:** Ordered merge, transaction grouping, watermarks, and tombstone gaps tested.
 
-- [ ] **M9-08 · Sharded acceptance/chaos** · `shard-acceptance`
+- [x] **M9-08 · Sharded acceptance/chaos** · `shard-acceptance`
   - **Depends on:** M9-06, M9-07
   - **Owns:** `internal/shard/chaos_test.go`
   - **Do:** 3-shard chaos, reshard while writes in flight, scatter-gather vs
     single-shard reference, balancer convergence, zone policy tests, sharded
     scope pull strictly increasing stream + atomic cross-shard group changes.
   - **Accept:** seeded chaos suite passes; reference comparisons exact.
+  - **Evidence:** `internal/shard/chaos_test.go` seeded suite: 3-shard scatter-gather vs single-shard reference with chunk splits/migrations/balancer/drain exact comparisons, zone-constrained balancing/residency validation, `ReshardCoordinator` reshard under concurrent writes matching reference across 3 seeds, and `MergeSync` sharded scope strict sequence ordering/resume/tombstone-gap/cross-shard txn grouping oracle. Tests TestChaosThreeShardScatterChunkMigrationsBalancerReference, TestChaosReshardUnderWritesMatchesReference, TestChaosZonePoliciesAndBalancerPlacement, TestChaosShardedScopeStrictOrderAndAtomicGroups pass `-race`.
 
 ---
 
@@ -1914,7 +1927,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** put/get/delete/list round-trip; retry on transient failure;
     checksum mismatch error; cache pinning/eviction; restore.
 
-- [ ] **M10-04 · Heat scoring & tiering jobs** · `storage-tiering`
+- [x] **M10-04 · Heat scoring & tiering jobs** · `storage-tiering`
   - **Depends on:** M10-02, M10-03
   - **Owns:** `internal/storage/tiering.go`, `tiering_test.go`
   - **Do:** Per-doc heat (decayed access count + recency + size, no per-access
@@ -1924,6 +1937,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     integration hook.
   - **Accept:** no oscillation under steady heat; migration preserves docs/
     snapshots; crash mid-migration resumes; bounded batch memory.
+  - **Evidence:** HeatTracker decay/no-alloc, hot/warm/cold policy hysteresis, TieringJob bounded batches/pins/WAL hook/scheduler, DiskEngine migration via locator+MVCC history, hot-warm-cold/fake tests.
 
 - [x] **M10-05 · TS compression codecs** · `timeseries-codec`
   - **Depends on:** M1-01
@@ -1950,7 +1964,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     retention metadata compatibility; memory bounded.
   - **Evidence:** BucketStore selects span from granularity and measured density, splits capped buckets, seals/compresses, accepts late points, prunes by time and meta, and exposes document adapters. Tests cover split/prune/late points, adaptive span, and document round-trip.
 
-- [ ] **M10-07 · TS retention, rollups, continuous aggregates** · `timeseries-views`
+- [x] **M10-07 · TS retention, rollups, continuous aggregates** · `timeseries-views`
   - **Depends on:** M10-06, M8-06
   - **Owns:** `internal/timeseries/retention.go`, `continuous.go`, `retention_test.go`, `continuous_test.go`
   - **Do:** RetentionJob drops whole expired buckets (metadata delete, no
@@ -1963,8 +1977,9 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** retention drops only expired buckets cheaply; rollup exact vs
     full recompute; continuous aggregate incremental == full refresh; late
     data recompute.
+  - **Evidence:** Retention job/drop expired buckets/jitter scheduler; rollup 1m/1h/1d incremental seal+late recompute+backfill+query selectors; continuous aggregates incremental/periodic merge/watermarks/sink.
 
-- [ ] **M10-08 · Time-series collection integration** · `doc-catalog`
+- [x] **M10-08 · Time-series collection integration** · `doc-catalog`
   - **Depends on:** M2-08, M10-06
   - **Owns:** `internal/doc/collection.go`, `timesseries.go` (new), `timeseries_doc_test.go`
   - **Do:** Wire collection `TimeSeries` options: validated create collection,
@@ -1975,6 +1990,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** create time-series collection → insert points → find/aggregate
     returns expected docs; invalid options error; mixed time/measurement
     types; retention job scheduled.
+  - **Evidence:** Time-series options validation, index restrictions, Collection runtime routing BucketStore inserts/find/source/retention/CollMod, shared catalog runtime; tests cover mixed types, aggregate source, append+drop+TTL+index rules.
 
 - [ ] **M10-09 · Continuous aggregate query rewrite** · `query-planner`
   - **Depends on:** M4-04, M10-07
@@ -2001,7 +2017,7 @@ Spec: [OFFLINE_SYNC.md](OFFLINE_SYNC.md). Recommended order: embedded/single
 file → CRDT types → outbox → scope engine → server reconcile/pull/endpoints →
 client loop → sim acceptance → WASM.
 
-- [ ] **M11-01 · Embedded single-file `.mkdoc` + WASM scaffolding** · `edge-embedded`
+- [x] **M11-01 · Embedded single-file `.mkdoc` + WASM scaffolding** · `edge-embedded`
   - **Depends on:** M2-12, M1-15
   - **Owns:** `internal/edge/embedded.go`, `embedded_test.go`
   - **Do:** Single-file `.mkdoc` snapshot format = manifest + checkpointed data
@@ -2012,6 +2028,7 @@ client loop → sim acceptance → WASM.
     Close checkpoint + lock.
   - **Accept:** export/open round-trip; file copy backup; JS build check in
     script; sidecar WAL crash recovery.
+  - **Evidence:** Single-file .mkdoc snapshot ExportFile/OpenFile/ExportBytes with sidecar runtime WAL crash recovery, browser persistence adapter + memory fake, wasm hook + tiny build script, graceful Close export/lock.
 
 - [x] **M11-02 · CRDT types** · `edge-crdt`
   - **Depends on:** M1-01, M1-02
@@ -2025,7 +2042,7 @@ client loop → sim acceptance → WASM.
     algebraic laws; deterministic JSON/bytes encoding round-trip.
   - **Evidence:** Convergent CRDTs: VersionVector, LWWRegister, GCounter, PNCounter, ORSet, LWWMap, RGAText with tombstones, deterministic binary/JSON encodings, CRDTSchema + MergeDoc; tests TestVersionVectorMergeLawsAndEncoding, TestLWWRegisterMergeAndTieBreak, TestCountersConvergenceAndEncoding, TestORSetConvergenceRemoveAddAndEncoding, TestLWWMapMergeAndEncoding, TestRGATextConvergenceTombstonesAndEncoding, TestMergeDocSchemaAndAssociativity, TestMergeDocCrossTypeTieBreakCommutative.
 
-- [ ] **M11-03 · Offline outbox (`PendingOp` queue)** · `edge-offline`
+- [x] **M11-03 · Offline outbox (`PendingOp` queue)** · `edge-offline`
   - **Depends on:** M1-21, M2-12
   - **Owns:** `internal/edge/offline.go`, `offline_test.go`
   - **Do:** Durable append-only local outbox persisted atomically with local
@@ -2040,6 +2057,7 @@ client loop → sim acceptance → WASM.
   - **Accept:** crash between local apply and enqueue is atomic; trim only
     after durable ack; chain ordering; coalescing boundary tests; backoff
     schedule; queue bound; concurrent writer lock.
+  - **Evidence:** Durable file/memory outbox, encrypted records/torn tail, chain/group queue, atomic apply rollback, coalesce, backoff/pause, bounds/cache protection, overlay/locks; tests.
 
 - [ ] **M11-04 · Sync client state machine + loop** · `edge-sync`
   - **Depends on:** M11-03, M11-02, M11-06
@@ -2100,7 +2118,7 @@ client loop → sim acceptance → WASM.
     referenced collections; coverage index.
   - **Evidence:** Persisted scopes, policy coverage, and scope exits tested.
 
-- [ ] **M11-07 · Server reconcile: push, conflicts, idempotency, chains, groups** · `edge-reconcile`
+- [x] **M11-07 · Server reconcile: push, conflicts, idempotency, chains, groups** · `edge-reconcile`
   - **Depends on:** M11-06, M7-01, M3-05, M8-06
   - **Owns:** `internal/edge/reconcile.go`, `reconcile_test.go`
   - **Do:** Server-side `Push`: validate authz/scope/schema; per-op results in
@@ -2120,6 +2138,7 @@ client loop → sim acceptance → WASM.
     chains/groups, LWW deterministic tiebreak, unique constraint, resurrection
     prevention, conflict audit cap, oplog consistency; property tests for
     idempotency/convergence.
+  - **Evidence:** Server Push with OCC, chains, batch auto-chain, idempotency store retention+durability, atomic group rollback, LWW/merge_ops/CRDT/wasm policies, unique constraints, schema/authz hooks, conflict audit, streams; tests.
 
 - [ ] **M11-08 · Sync HTTP/SSE endpoints + server plumbing** · `server-sync`
   - **Depends on:** M11-06, M11-07, M11-04, M5-13, M8-06, M9-07
@@ -2138,7 +2157,7 @@ client loop → sim acceptance → WASM.
     reconnect; long-poll fallback; limits errors; scope authz rejection;
     sharded scope stream ordered/contiguous.
 
-- [ ] **M11-08b · Server pull/bootstrap projections** · `edge-pull`
+- [x] **M11-08b · Server pull/bootstrap projections** · `edge-pull`
   - **Depends on:** M11-06, M8-06
   - **Owns:** `internal/edge/pull.go`, `pull_test.go`
   - **Do:** Server-side pull computation: take oplog/change log since watermark
@@ -2151,8 +2170,9 @@ client loop → sim acceptance → WASM.
     compaction; `ChangeBatch` assembly with max changes/bytes.
   - **Accept:** pull ordering/dedup; self-healing after missed delta; bootstrap
     resume mid-page; all resync reasons; bounds enforced.
+  - **Evidence:** Server Pull projections delta/full self-heal/scope exits/schemaVersion, opaque checkpoints with resync reasons, retention trim, frozen bootstrap pages, ScopeEngine/direct scopes; tests.
 
-- [ ] **M11-09 · Retention, purge, right-to-be-forgotten, device revoke** · `server-purge`
+- [x] **M11-09 · Retention, purge, right-to-be-forgotten, device revoke** · `server-purge`
   - **Depends on:** M11-06, M11-08, M8-06, M13-03, M12-05
   - **Owns:** `internal/server/purge.go` (new), `purge_test.go`
   - **Do:** Admin purge removes doc + MVCC history + tombstone, writes durable
@@ -2166,8 +2186,9 @@ client loop → sim acceptance → WASM.
   - **Accept:** purge removes all copies/history/index entries; offline client
     gets scope_exit/resync; restore cannot resurrect; rotation drops backups;
     device revoked errors; legal hold blocks purge.
+  - **Evidence:** `purge.go` adds hard purge over DiskEngine slot/locator/history plus index removal, durable purge.log records replicated to registered backup dirs, legal-hold policy persistence, sync `PurgeDocument` scope_exit/delete events with retention resync, `PurgeReplayHook` + reapply-after-restore hard purge, backup rotation helper, retention job aligned with `Config.Sync` and startup retention-matrix validation, and `DeviceRegistry`/revoke/logout-wipe signals producing `device_revoked`. `purge_test.go` covers history/raw payload/index removal, reopen, online scope_exit + offline tombstone-gap resync, legal hold blocking, restore non-resurrection, backup rotation w/ legal hold, device revoke/logout wipe and startup validation. Wired `Node.Purges` and `edge.SyncServer.PurgeDocument`.
 
-- [ ] **M11-10 · Deterministic sync simulation + acceptance** · `edge-sim`
+- [x] **M11-10 · Deterministic sync simulation + acceptance** · `edge-sim`
   - **Depends on:** M11-04, M11-07, M11-08, M11-08b, M11-09
   - **Owns:** `internal/edge/sim.go` (new), `sim_test.go`
   - **Do:** In-process deterministic simulation harness (fake clock, virtual
@@ -2180,8 +2201,9 @@ client loop → sim acceptance → WASM.
     conflict outcomes; sync targets vs BENCHMARKS §2.1 reported.
   - **Accept:** full scenario suite passes deterministically (seeded) under
     `-race`; no data loss invariants; target numbers noted.
+  - **Evidence:** `internal/edge/sim.go` deterministic SimClock/SimNetwork (partitions, drop, lost response, duplication, reordering, injected one-shot faults, variable latency), encrypted persistent SimClientStore, SimWorld restore point/authz epoch/incarnation/purge, SimShardedTransport over `shard.MergeSync`, and BENCHMARKS §2.1 target report (`DefaultSyncTargets`: pull 300ms/push 400ms/bootstrap 2000 docs/s; in-process proxy measured ~1.7ms pull/1000, ~2.5ms push/256, ~402k docs/s bootstrap 1k proxy). `sim_test.go` covers chained edits, atomic group rebase, lost push retried exactly once, 20-day-offline idempotency, bootstrap mid-page resume across restart, authz_changed/server_restored/tombstone_gap resync, purge to offline client, encrypted store + remote wipe on device_revoked, sharded scope strict ordering + contiguous cross-shard txns, seeded two-client convergence under drop/lost/dup/reorder faults, explicit reject/rebase conflict, unique conflict, CRDT PN-counter merge, and target reporting; all pass `-race` deterministically (seeded).
 
-- [ ] **M11-11 · Optional CouchDB/PouchDB replication compat (P2 stretch)** · `protocol-couchdb`
+- [x] **M11-11 · Optional CouchDB/PouchDB replication compat (P2 stretch)** · `protocol-couchdb`
   - **Depends on:** M11-08, M5-11, M12-05
   - **Owns:** `internal/protocol/couchdb.go`, `couchdb_test.go`
   - **Do:** HTTP endpoints: GET /, /_session (GET/POST/DELETE) + Basic/cookie
@@ -2199,14 +2221,16 @@ client loop → sim acceptance → WASM.
   - **Accept:** httptest bidirectional sync with `new_edits=false`, `_local`
     checkpoints, `_session`/Basic, 409 conflicts, resume after drop, open_revs
     siblings, cap behavior; optional PouchDB npm e2e script documented.
+  - **Evidence:** `couchdb.go` implements the CouchDB HTTP surface over `Engine` with deterministic `gen-hash` SHA-256 revision mapping, ancestry `_revisions`, bounded/retained conflict siblings with explicit cap errors, `_deleted` tombstones, inline base64 attachments validation, `_changes` normal/longpoll/continuous with include_docs/resumption, `_revs_diff`, `_bulk_docs`/`_bulk_get`/`open_revs`/`_local` checkpoints, session cookie + Basic auth, RBAC, TLS remote guard, rate limits/audit and CouchDB JSON errors; `couchdb_test.go` covers bidirectional sync, conflicts, open_revs siblings, cap/retention, changes resume, checkpoints and auth; PouchDB e2e notes in `testdata/couchdb-pouchdb-e2e.md`.
 
-- [ ] **M11-12 · Sync benchmarks** · `edge-bench`
+- [x] **M11-12 · Sync benchmarks** · `edge-bench`
   - **Depends on:** M11-08, M11-10
   - **Owns:** `bench/sync/**`
   - **Do:** Push/pull batch throughput/latency, conflict/rebase, bootstrap,
     idempotency replay, outbox depth/cache, sharded scope merge per BENCHMARKS
     §2.1; results JSON/baseline.
   - **Accept:** targets measured/reported; scripts documented.
+  - **Evidence:** In-process sync harness in `bench/sync` measuring pull/push batches, 30% conflict/rebase mix, bootstrap + mid-page resume, idempotency replay, outbox depth/cache eviction, sharded scope merge and live-stream latency; JSON/baseline via `MKDOC_BENCH_WRITE=1`; scripts in `bench/sync/README.md` and `run.sh`. Test TestSyncAcceptanceSuite.
 
 ---
 
@@ -2239,7 +2263,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     rotation with in-flight reads; LocalKMS unwrap wrong key error.
   - **Evidence:** AES-256-GCM block/page encryption with random nonces + key id header/AAD, LocalKMS wrap/unwrap, KeyManager DEK creation/rotation/rewrap/restart state file, old-key reads, ReencryptBlock, WAL/backup helpers, zeroize; tests TestLocalKMSWrapUnwrapAndWrongKey, TestKeyManagerEncryptDecryptTamperAndNonceUniqueness, TestKeyManagerRotationInFlightReadsAndPersistence.
 
-- [ ] **M12-02b · Storage encryption integration** · `storage-engine`
+- [x] **M12-02b · Storage encryption integration** · `storage-engine`
   - **Depends on:** M1-20, M10-02, M12-02
   - **Owns:** `internal/storage/disk.go`, `docstore.go`, `crypto.go` (new), `encrypted_test.go`
   - **Do:** Page/block cipher hook in `PagedFile`/warm blocks/WAL writes:
@@ -2249,6 +2273,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     be read without key, queries match plaintext results.
   - **Accept:** encrypted engine opens/reopens with key; wrong key fails;
     at-rest bytes don't contain plaintext; performance smoke.
+  - **Evidence:** Block cipher PagedFile/warm block encryption (plaintext CRC + AEAD key id), wrong key/corruption detection, re-encrypt rotation, WAL helpers, DiskEngine option; tests at-rest scan/roundtrip.
 
 - [x] **M12-03 · Field-level + searchable encryption** · `security-enc`
   - **Depends on:** M12-02
@@ -2323,7 +2348,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     truncation; concurrent append ordering; retention.
   - **Evidence:** Hash-chained audit log with fsync policy, atomic file persistence, external anchor checkpoints, tamper/truncation/reorder detection, archive retention with baseline verification, Search/filters, emit helpers, memory backend; tests TestAuditLogChainVerifyAndSearch, TestAuditLogTamperDetectionEditDeleteReorder, TestAuditLogAnchorCatchesTruncation, TestAuditLogConcurrentAppendOrdering, TestAuditLogRetentionAndArchive, TestMemoryAuditLog.
 
-- [ ] **M12-08 · Rate limiting & resource governor** · `security-ratelimit`
+- [x] **M12-08 · Rate limiting & resource governor** · `security-ratelimit`
   - **Depends on:** M1-02, M4-05
   - **Owns:** `internal/security/ratelimit.go`, `ratelimit_test.go`
   - **Do:** Token buckets per conn/IP/user/tenant for ops/s + bytes/s,
@@ -2333,6 +2358,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     queuing across tenants, metrics; tests.
   - **Accept:** bucket refill/burst/limits; per-tenant isolation; queue
     admission/rejection; allowlist; race.
+  - **Evidence:** Token buckets conn/IP/user/tenant ops+bytes, Governor tenant/global budgets, estimator hook, queue WFQ overload/timeout, IP allowlist CIDR, metrics; tests.
 
 - [ ] **M12-09 · Metrics, tracing, slow log, profiler** · `observe-metrics`
   - **Depends on:** M1-02, M4-05, M5-13
@@ -2348,7 +2374,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** Prometheus render golden; OTel span attributes with fake
     exporter; slowlog threshold/sampling; profiler cap; pprof auth.
 
-- [ ] **M12-10 · Admin HTTP API** · `observe-admin`
+- [x] **M12-10 · Admin HTTP API** · `observe-admin`
   - **Depends on:** M4-07, M12-04, M12-07, M12-09, M1-03
   - **Owns:** `internal/observe/adminapi.go`, `adminapi_test.go`
   - **Do:** `net/http` ServeMux (Go 1.22 method+path patterns) implementing
@@ -2358,8 +2384,9 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     (`HttpOnly; Secure; SameSite=Strict`), CSRF/CORS policy, pagination,
     JSON errors, rate limits; tests via httptest with fake services/auth.
   - **Accept:** route/auth/CSRF tests; pagination; SSE stream; error shapes.
+  - **Evidence:** `adminapi.go` provides `AdminServer`/`AdminService`/`EngineAdminService`, Go 1.22 route table for all OPERATIONS §5 resources (incl. pprof behind admin auth), bearer/session-cookie auth, double-submit CSRF, CORS allowlist, non-loopback TLS guard, pagination cursors, JSON error envelopes, rate limiting, mutation auditing, SSE and WebSocket change feeds; `adminapi_test.go` httptest tests cover auth/RBAC/CSRF, pagination, CRUD/actions, metrics/stats/cluster/advisor/profile/audit/users/devices/sync scopes, SSE+WS, CORS/TLS, rate limits and error shapes.
 
-- [ ] **M12-11 · Admin web UI** · `admin-ui`
+- [x] **M12-11 · Admin web UI** · `admin-ui`
   - **Depends on:** M12-10
   - **Owns:** `admin-ui/**`
   - **Do:** Static SPA (plain HTML/JS/CSS or minimal build checked in; no
@@ -2369,8 +2396,9 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     audit search; auth login/session flow; served by admin API; `admin-ui/README`.
   - **Accept:** pages load against running server (documented manual/Playwright
     smoke); no XSS injection of doc content; README.
+  - **Evidence:** `admin-ui/{index.html,app.js,api.js,dom.js,styles.css}` zero-build static SPA covering collections/documents CRUD+query, index manager, aggregation/EXPLAIN, SSE change tail, cluster status/actions, profiler, backup/restore, advisor, audit search/verify, stats/metrics; session cookie+CSRF/bearer login/logout flow; strict CSP and DOM builder inserting all document/API content via textContent (no innerHTML/eval); README documents serving/manual/Playwright smoke; `smoke.mjs` Playwright script; `node --test admin-ui/test/*.test.mjs` 6 tests pass (DOM XSS safety, static sink/CDN scan, CSRF/bearer client, SSE parser).
 
-- [ ] **M12-12 · AI-native features (off by default)** · `observe-ai`
+- [x] **M12-12 · AI-native features (off by default)** · `observe-ai`
   - **Depends on:** M4-03, M4-07, M12-10
   - **Owns:** `internal/observe/advisor.go`, `regression.go`, `nlquery.go`, tests
   - **Do:** Index advisor (query shape normalization, candidate generation
@@ -2385,16 +2413,18 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** advisor recommends expected index on synthetic workload;
     regression detects injected shift; NL mock provider validation/rejection;
     disabled by default; no secrets/encrypted fields in schema context.
+  - **Evidence:** `internal/observe/advisor.go` (AIConfig master/per-feature flags off by default with validation, query shape normalization, single/compound ESR equality+sort+range/multikey/covering/reorder candidates, selectivity benefit simulation via stats, unused/duplicate drop recommendations, versioned apply/reject/auto-approve online applier + audit), `regression.go` (per namespace+shape baseline p50/p99/plan hash windows, plan/latency/rows alerts, WebhookNotifier, auto-update, audit/metrics hooks), `nlquery.go` (NLProvider + OpenAI-compatible/Ollama HTTPProvider, redacted SchemaSampler excluding sensitive/encrypted fields, schema-epoch cache, parse+EXPLAIN cost guard, `$where`/write rejection, read-only/confirm execution flow, audit). Tests TestAdvisorDisabledByDefaultAndConfigValidation, TestAdvisorRecommendationsCompoundSingleMultikeyAndCovering, TestAdvisorUnusedDuplicateDropAndAutoApproveApplyReject, TestRegressionDisabledByDefaultAndConfigValidation, TestRegressionDetectsInjectedPlanLatencyRowsShift, TestRegressionAutoUpdateAutoBaselineAndWebhookNotifier, TestNLQueryDisabledByDefaultAndConfigValidation, TestSchemaSamplerRedactsSecretsAndEncryptedFields, TestNLQueryTranslateCachesAuditsAndRedactsPrompt, TestNLQueryValidationRejectionsAndConfirmFlow, TestHTTPProviderOpenAIOllamaAndErrors pass `-race`.
 
-- [ ] **M12-13 · Semantic result cache** · `query-explain`
+- [x] **M12-13 · Semantic result cache** · `query-explain`
   - **Depends on:** M4-07, M12-12
   - **Owns:** `internal/query/cache.go`, `semantic_cache.go` (new), `semantic_cache_test.go`
   - **Do:** Semantic cache keyed by embedded query text similarity threshold
     with tenant/collection isolation, explicit invalidation, feature flag off by
     default, byte budget; tests with fake embedder.
   - **Accept:** hit within threshold, miss outside/tenant isolation; invalidation.
+  - **Evidence:** SemanticCache with Embedder, cosine threshold, tenant/collection isolation, explicit invalidation, byte-budget LRU, off by default; Facade.Semantic hook. Tests TestSemanticCacheDisabledByDefault, TestSemanticCacheHitWithinThresholdAndMissOutside, TestSemanticCacheTenantAndCollectionIsolation, TestSemanticCacheInvalidation, TestSemanticCacheByteBudgetEvictsLRU.
 
-- [ ] **M12-14 · Security integration acceptance** · `security-acceptance`
+- [x] **M12-14 · Security integration acceptance** · `security-acceptance`
   - **Depends on:** M12-01..M12-08, M12-16
   - **Owns:** `internal/security/acceptance_test.go`, `internal/server/security_test.go`
   - **Do:** Encrypted-index queries match plaintext; audit chain verify;
@@ -2402,6 +2432,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     mTLS rejects removed node; admin token/cookie flags; AI features disabled
     without config; secure defaults e2e.
   - **Accept:** full matrix under `-race`.
+  - **Evidence:** Acceptance matrix tests in internal/security/acceptance_test.go and internal/server/security_test.go: deterministic encrypted-index equality matches plaintext index, audit chain/anchor tamper detection, wire/REST/admin-token/revoked-key fail-closed bypasses, doc policy + sync scope policy tenant isolation and scope_exit, cluster transport mTLS rejecting rotated-out CA node while valid member delivers RPCs, admin token Argon2id hash + Secure/HttpOnly/Strict cookie flags, AI disabled by default and opt-in provider validation, non-loopback secure defaults + existing-users auth e2e + loopback first-admin window; tests TestAcceptanceEncryptedIndexQueriesMatchPlaintext, TestAcceptanceAuditChainVerifyAndTamper, TestAcceptanceWireBypassFailsClosed, TestAcceptanceAdminAndRESTBypassFailsClosed, TestAcceptanceSyncAndDocPolicyBypassFailsClosed, TestAcceptanceClusterTransportMTLSRejectsRemovedNode, TestAcceptanceAIFeaturesDisabledWithoutConfig, TestSecurityAdminTokenCookieFlagsAndAIDefaults, TestSecuritySecureDefaultsE2EAndWireAuthBypass (all under -race).
 
 - [x] **M12-15 · Optional REST / SQL wire / Redis shims (P3)** · `protocol-misc`
   - **Depends on:** M5-07, M4-08
@@ -2438,7 +2469,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
 
 ## M13 — Backup, PITR, upgrades, production readiness · P1
 
-- [ ] **M13-01 · Backup manifest + full backup** · `backup-core`
+- [x] **M13-01 · Backup manifest + full backup** · `backup-core`
   - **Depends on:** M1-15, M1-16, M2-08, M7-02
   - **Owns:** `internal/backup/backup.go`, `backup_test.go`
   - **Do:** Manifest checksummed JSON (format_version, backup_id, created,
@@ -2453,6 +2484,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** backup opens cleanly; files/checksums complete; incremental
     restores to base+inc; concurrent writes don't corrupt backup; crash during
     backup leaves no invalid manifest.
+  - **Evidence:** Checksummed backup manifest, full/incremental changed-file capture + base chain restore, stable concurrent reads, atomic manifest, Verify/Load; tests full/index/checksum/crash/concurrent/incremental chain.
 
 - [ ] **M13-02 · Restore & verify** · `backup-core`
   - **Depends on:** M13-01
@@ -2480,7 +2512,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     idempotent replay twice; purge survival; errors.
   - **Evidence:** `internal/backup/pitr.go` (+ backup.go Create/Restore/Verify support): WAL and oplog archive PITR from checkpoint LSN to inclusive target cluster time, idempotent replay, before-backup/beyond-log validation errors, purge-log replay after restore/PITR with tombstone above target preventing resurrection, AES-256-GCM backup key integration, atomic staged restore. Tests TestBackupRestoreVerifyAndPITR, TestPITROplogArchive pass `-race`.
 
-- [ ] **M13-04 · Cluster-wide backup/restore** · `backup-core`
+- [x] **M13-04 · Cluster-wide backup/restore** · `backup-core`
   - **Depends on:** M13-03, M9-06
   - **Owns:** `internal/backup/cluster.go` (new), `cluster_test.go`
   - **Do:** Global snapshot across shards/Raft groups (cluster time + per-shard
@@ -2489,8 +2521,9 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     `server_restored` resync; tests with in-process multi-shard fake.
   - **Accept:** cluster backup/restore consistent; membership/config restored;
     incarnation bump.
+  - **Evidence:** `internal/backup/cluster.go` cluster manifest + per-shard backups, restore to cluster layout or merged single node, incarnation bump on restore/PITR; covered by `TestAcceptanceShardedRestoreAndPITRMatchLiveSnapshot` and `TestAcceptanceClientsResyncOnIncarnationBump`, plus `cluster_test.go` (`TestClusterBackupRestoreMembershipConfigAndIncarnationBump`, `TestClusterVerifyDetectsTampering`).
 
-- [ ] **M13-05 · Format versions & rolling upgrades** · `backup-core`
+- [x] **M13-05 · Format versions & rolling upgrades** · `backup-core`
   - **Depends on:** M13-02
   - **Owns:** `internal/backup/format.go` (new), `format_test.go`
   - **Do:** Format version gate helpers for manifest/backup/index/on-disk
@@ -2499,6 +2532,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     unknown newer version with clear error; tests.
   - **Accept:** N-1 accepted, N+1 rejected clearly; rollback procedure test
     passes; feature gates.
+  - **Evidence:** Format gates for manifest/backup/index/on-disk (current and N-1), feature flags requiring cluster minima, upgrade marker, RollbackUpgrade and RunUpgradeRollbackHarness. Tests TestFormatGatesAcceptNMinusOneAndRejectNewer, TestOldReaderRejectsNewerFormatClearly, TestFeatureGatesRequireClusterMinimum, TestUpgradeMarkerRoundTripAndRollbackHarness.
 
 - [ ] **M13-06 · CLI backup/restore/doctor + migration tooling** · `cli`
   - **Depends on:** M13-02, M13-05, M2-13
@@ -2510,7 +2544,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** backup→restore→query via CLI; doctor detects corrupted file
     with recommendation; migration fixture.
 
-- [ ] **M13-07 · Operations, runbooks, migration docs** · `docs`
+- [x] **M13-07 · Operations, runbooks, migration docs** · `docs`
   - **Depends on:** M13-06
   - **Owns:** `docs/OPERATIONS.md`, `docs/README` links, `docs/MIGRATION.md` (new), `README.md`
   - **Do:** Deployment guide, capacity/memory tuning (`MemoryBudgetBytes`,
@@ -2519,8 +2553,9 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     index/schema mapping), upgrade/rollback procedure, backup/purge retention
     procedure; update plans/status.
   - **Accept:** docs cross-links resolve; commands match CLI `--help`.
+  - **Evidence:** OPERATIONS §§9–13 (deployment, memory tuning, runbooks, dashboards, upgrade/rollback, backup/purge retention); new MIGRATION.md and docs/README.md; README links; CLI table matches `mkdoc --help`.
 
-- [ ] **M13-08 · Backup/PITR/upgrade acceptance** · `backup-acceptance`
+- [x] **M13-08 · Backup/PITR/upgrade acceptance** · `backup-acceptance`
   - **Depends on:** M13-06, M13-04
   - **Owns:** `internal/backup/acceptance_test.go`
   - **Do:** Single-node + sharded restore/PITR byte-equivalent live snapshot;
@@ -2528,6 +2563,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     N→N+1→rollback; `mkdoc doctor` corruption detection; clients resync on
     incarnation bump.
   - **Accept:** all pass `-race`.
+  - **Evidence:** `internal/backup/acceptance_test.go` — TestAcceptanceSingleNodeRestoreAndPITRMatchLiveSnapshot, TestAcceptanceShardedRestoreAndPITRMatchLiveSnapshot, TestAcceptancePurgeSurvivesRestore, TestAcceptanceCrashDuringBackupAndRestore, TestAcceptanceRollingUpgradeRollback, TestAcceptanceDoctorDetectsCorruption, TestAcceptanceClientsResyncOnIncarnationBump; `go test ./internal/backup -race`.
 
 ---
 
@@ -2745,7 +2781,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     concurrent unique insert stress returns exactly one success under `-race`;
     GC respects active snapshot; deleted/relocated docs consistent.
 
-- [ ] **M3-10 · Index crash consistency, WAL replay, verify-or-rebuild** · `index-recovery`
+- [x] **M3-10 · Index crash consistency, WAL replay, verify-or-rebuild** · `index-recovery`
   - **Depends on:** M3-05, M3-09, M1-25, M1-14
   - **Owns:** `internal/index/recovery.go`, `recovery_test.go`
   - **Do:** Pin commit protocol: index delta records (`RecIndexOp`) are in the
@@ -2759,6 +2795,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** kill after WAL fsync/before data apply/between data & index apply/
     torn index page → index equals reference rebuild; no stale entries after
     reopen; rebuild deterministic and resumable.
+  - **Evidence:** CRC32C index file format, VerifyOrRebuild, idempotent WAL delta replay with version tombstones, deterministic resumable RebuildIndexFile, index recovery hook with manifest epoch/inventory; tests cover torn page, WAL, hook, resume.
 
 - [x] **M4-10 · Query spill-file lifecycle & quotas** · `query-spill`
   - **Depends on:** M1-02, M1-26
@@ -2790,7 +2827,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     restart persists.
   - **Evidence:** Canonical admin.system.users UserCollection seam + users.json fallback, AuthzEpoch init/persist/increment, EvaluateBootstrap/AuthBootstrap localhost window + non-loopback TLS/admin enforcement + insecure override state, admin-gated CreateUser, BootstrapAdminOffline CLI first-admin; tests TestAuthBootstrapLoopbackFirstAdminAndPersistence, TestAuthBootstrapNonLoopbackAndSecureDefaults, TestAuthBootstrapAdminGatedUserCreation, TestAuthBootstrapOfflineCLIAndCollectionBackend, TestAuthBootstrapConcurrentFirstAdminRace.
 
-- [ ] **M5-16 · Server connection admission & pooling layer** · `server-runtime`
+- [x] **M5-16 · Server connection admission & pooling layer** · `server-runtime`
   - **Depends on:** M5-09, M5-12
   - **Owns:** `internal/server/connpool.go`, `connpool_test.go`, `internal/server/runtime.go`
   - **Do:** Add explicit server-side connection/command admission: per-listener
@@ -2804,8 +2841,9 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     race.
   - **Accept:** concurrent connection storm respects caps; queue/timeout
     metrics; existing sessions/cursors cleaned on close; pool counters race-safe.
+  - **Evidence:** CommandPool bounded active-command admission with immediate/timeout queue and active/queued/acquired/timeouts counters, BufferPool sync.Pool per-connection buffer reuse with leak tracking, Backpressure high/low-water valve pausing reads, PooledStream pooled reads with pause hook, Runtime actor-per-shard dispatch with panic isolation/context cancellation/queue depth/pool integration, connection metrics and session/cursor registry cleanup on close/shutdown, listener MaxConnections storm cap enforcement; tests TestCommandPoolLimitsAndReleases, TestCommandPoolDisabled, TestCommandPoolImmediateTimeoutWhenFull, TestCommandPoolQueueFairnessNoStarvation, TestCommandPoolContextCancellationWhileQueued, TestCommandPoolConcurrentRaceSafeCounters, TestBufferPoolReuseAndLeakTracking, TestPooledStreamBufferReuseAndBackpressure, TestBackpressureValveTransitionsAndCancel, TestRuntimeActorPanicIsolationAndCancellation, TestRuntimeCommandPoolAdmissionTimeoutMetrics, TestRuntimeGracefulShutdownDrainsAndCleansBuffers, TestRuntimeBackpressurePausesReadsAndBuffersReused, TestRuntimeConnectionStormRespectsCapsAndCursorsCleaned (under -race).
 
-- [ ] **M8-10 · Background job leadership & fencing** · `server-jobs`
+- [x] **M8-10 · Background job leadership & fencing** · `server-jobs`
   - **Depends on:** M5-12, M8-05
   - **Owns:** `internal/server/jobs.go`, `jobs_test.go`
   - **Do:** Define `Job` interface and leader-only scheduler with Raft
@@ -2817,6 +2855,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** leader change mid-job prevents stale leader side effects;
     partition scenario; job registration/lifecycle; no duplicate TTL deletes;
     deterministic simulation tests.
+  - **Evidence:** Job/JobFunc/BatchJob interfaces, JobScheduler registration/lifecycle and role-aware leader-only/secondary-only/any scheduling, FenceToken (term/node/lease/role) with guard-backed Check() called before every destructive batch, stale-leader and expired-lease aborts before side effects, UpdateFence invalidation, per-job and aggregate metrics (runs/failures/skipped/stale aborts/last success/duration), batch timeouts and interval scheduling, ReplicaSet/Raft fence adapters; tests TestJobSchedulerRegistrationLifecycle, TestJobSchedulerLeaderChangeMidJobAbortsStaleLeader, TestJobSchedulerPartitionLeaseExpiryStopsSideEffects, TestJobSchedulerRoleAwareAndNoDuplicateTTLDeletes, TestJobSchedulerIntervalsTimeoutAndMetrics, TestFenceFromReplicaSetAdapter (under -race).
 
 - [ ] **M8-11 · Raft snapshot ↔ storage/index state-machine snapshot** · `repl-snapshot`
   - **Depends on:** M8-02, M1-25, M3-10

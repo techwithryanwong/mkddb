@@ -618,6 +618,7 @@ type Facade struct {
 	Stats    StatsCatalog
 	Plans    *PlanCache
 	Results  *ResultCache
+	Semantic *SemanticCache
 	EpochOf  func(collection string) uint64
 }
 

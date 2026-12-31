@@ -421,6 +421,18 @@ func (r *CursorRegistry) ActiveCount() int {
 	return len(r.cursors)
 }
 
+// Contains reports whether a live (non-closed, non-exhausted) cursor with id
+// exists in the registry.
+func (r *CursorRegistry) Contains(id CursorID) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.cursors[id]
+	return ok && c != nil && !c.closed && !c.exhausted
+}
+
 // Tailable reports whether a cursor is tailable.
 func (r *CursorRegistry) Tailable(id CursorID) bool {
 	r.mu.Lock()

@@ -45,8 +45,11 @@ and the standard library only. Every subsystem has stub types/interfaces and
   conflict policies/CRDTs, tombstones/resync, optional CouchDB/PouchDB
   replication compatibility.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — configuration/flags, hard limits &
-  defaults, error-code catalog, CLI reference, admin API, backup/PITR/upgrade/
-  purge procedures, runbooks.
+  defaults, error-code catalog, CLI reference, admin API, deployment, memory
+  tuning, backup/PITR/upgrade/purge procedures, runbooks.
+- [docs/MIGRATION.md](docs/MIGRATION.md) — MongoDB `mongodump` / BSON import,
+  index and schema mapping, and cutover.
+- [docs/README.md](docs/README.md) — documentation index.
 - [docs/REST_API.md](docs/REST_API.md) — planned REST/HTTP data API (M12).
 - [docs/SQL_FRONTEND.md](docs/SQL_FRONTEND.md) — planned SQL-for-documents
   syntax, lowering to the shared IR, pgwire frontend (M4/M12).
@@ -120,5 +123,6 @@ and must pass the supply-chain rules in [docs/SECURITY.md](docs/SECURITY.md)
 
 ## Status
 
-Skeleton only (M0). All engine code is stubs with TODOs. See
-[docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+Implementation is tracked in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+Run and operate a node with [docs/OPERATIONS.md](docs/OPERATIONS.md). Move an
+existing MongoDB deployment with [docs/MIGRATION.md](docs/MIGRATION.md).

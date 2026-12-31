@@ -69,6 +69,10 @@ type Dispatcher struct {
 	authMu sync.Mutex
 	auth   map[*Session]*saslConversation
 
+	topoMu   sync.Mutex
+	topoDoc  core.Document
+	topoWait chan struct{}
+
 	started time.Time
 }
 
@@ -115,6 +119,26 @@ var commandTable = map[string]string{
 	"endsessions": "endSessions", "refreshsessions": "refreshSessions",
 	"committransaction": "commitTransaction", "aborttransaction": "abortTransaction",
 	"starttransaction": "startTransaction",
+	// Replica-set administration commands are routed to the server Engine
+	// (M8-08) which delegates them to the replica-set runtime.
+	"replsetinitiate": "replSetInitiate", "replsetreconfig": "replSetReconfig",
+	"replsetgetstatus": "replSetGetStatus", "replsetstepdown": "replSetStepDown",
+	"replsetsyncfrom": "replSetSyncFrom", "replsetgetconfig": "replSetGetConfig",
+	// Sharded-cluster administration and router/config-group commands (M9-06)
+	// are free-form admin commands routed to the server Engine.
+	"shardcollection": "shardCollection", "addshard": "addShard", "listshards": "listShards",
+	"clustergetconfig": "clusterGetConfig", "clusterapplyconfig": "clusterApplyConfig",
+}
+
+func isReplicaAdminCommand(canonical string) bool {
+	switch canonical {
+	case "replSetInitiate", "replSetReconfig", "replSetGetStatus",
+		"replSetStepDown", "replSetSyncFrom", "replSetGetConfig",
+		"shardCollection", "addShard", "listShards",
+		"clusterGetConfig", "clusterApplyConfig":
+		return true
+	}
+	return false
 }
 
 var envelopeKeys = map[string]bool{
@@ -472,6 +496,18 @@ func (d *Dispatcher) Parse(dbArg string, doc core.Document) (*Request, error) {
 	env, err := parseEnvelope(doc, dbArg)
 	if err != nil {
 		return nil, err
+	}
+	if isReplicaAdminCommand(canonical) {
+		// Replica admin commands carry free-form configuration documents; they
+		// are validated by the replica-set Engine rather than the wire parser.
+		req := &Request{Command: canonical, DB: env.DB, Envelope: env}
+		for _, f := range doc {
+			if f.Key == "$db" {
+				continue
+			}
+			req.Args = append(req.Args, f)
+		}
+		return req, nil
 	}
 	r, err := newArgReader(canonical, doc)
 	if err != nil {
@@ -900,7 +936,7 @@ func (d *Dispatcher) encodeError(err error) WireDoc {
 func (d *Dispatcher) handleLocal(ctx context.Context, sess *Session, req *Request) (core.Document, error) {
 	switch req.Command {
 	case "hello", "isMaster":
-		return d.handleHello(req)
+		return d.handleHello(ctx, sess, req)
 	case "ping":
 		return core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}, nil
 	case "buildInfo":
@@ -1077,6 +1113,9 @@ func (d *Dispatcher) helloConfig() HelloConfig {
 	cfg.LogicalSessionTimeoutMinutes = &thirty
 	if d.Hello != nil {
 		over := *d.Hello
+		if over.Dynamic != nil {
+			over = mergeHelloConfig(over, over.Dynamic())
+		}
 		if over.Version != "" {
 			cfg.Version = over.Version
 		}
@@ -1100,6 +1139,15 @@ func (d *Dispatcher) helloConfig() HelloConfig {
 		if over.IsWritablePrimary != nil {
 			cfg.IsWritablePrimary = over.IsWritablePrimary
 		}
+		if over.Secondary != nil {
+			cfg.Secondary = over.Secondary
+		}
+		if over.Hidden != nil {
+			cfg.Hidden = over.Hidden
+		}
+		if over.ArbiterOnly != nil {
+			cfg.ArbiterOnly = over.ArbiterOnly
+		}
 		if over.MaxBsonObjectSize > 0 {
 			cfg.MaxBsonObjectSize = over.MaxBsonObjectSize
 		}
@@ -1122,9 +1170,80 @@ func (d *Dispatcher) helloConfig() HelloConfig {
 	return cfg
 }
 
-func (d *Dispatcher) handleHello(req *Request) (core.Document, error) {
+func mergeHelloConfig(base, upd HelloConfig) HelloConfig {
+	if upd.Version != "" {
+		base.Version = upd.Version
+	}
+	if upd.GitVersion != "" {
+		base.GitVersion = upd.GitVersion
+	}
+	if upd.SetName != "" {
+		base.SetName = upd.SetName
+	}
+	if upd.Me != "" {
+		base.Me = upd.Me
+	}
+	if upd.Primary != "" {
+		base.Primary = upd.Primary
+	}
+	if upd.Hosts != nil {
+		base.Hosts = upd.Hosts
+	}
+	if upd.Passives != nil {
+		base.Passives = upd.Passives
+	}
+	if upd.Secondaries != nil {
+		base.Secondaries = upd.Secondaries
+	}
+	if upd.Arbiters != nil {
+		base.Arbiters = upd.Arbiters
+	}
+	if upd.Msg != "" {
+		base.Msg = upd.Msg
+	}
+	if upd.IsWritablePrimary != nil {
+		base.IsWritablePrimary = upd.IsWritablePrimary
+	}
+	if upd.Secondary != nil {
+		base.Secondary = upd.Secondary
+	}
+	if upd.Hidden != nil {
+		base.Hidden = upd.Hidden
+	}
+	if upd.ArbiterOnly != nil {
+		base.ArbiterOnly = upd.ArbiterOnly
+	}
+	if upd.MaxBsonObjectSize > 0 {
+		base.MaxBsonObjectSize = upd.MaxBsonObjectSize
+	}
+	if upd.MaxMessageSizeBytes > 0 {
+		base.MaxMessageSizeBytes = upd.MaxMessageSizeBytes
+	}
+	if upd.MaxWriteBatchSize > 0 {
+		base.MaxWriteBatchSize = upd.MaxWriteBatchSize
+	}
+	if upd.LogicalSessionTimeoutMinutes != nil {
+		base.LogicalSessionTimeoutMinutes = upd.LogicalSessionTimeoutMinutes
+	}
+	if len(upd.TopologyVersion) > 0 {
+		base.TopologyVersion = upd.TopologyVersion
+	}
+	if len(upd.Compression) > 0 {
+		base.Compression = upd.Compression
+	}
+	return base
+}
+
+func (d *Dispatcher) handleHello(ctx context.Context, sess *Session, req *Request) (core.Document, error) {
 	cfg := d.helloConfig()
 	hr := req.Hello
+	// Awaitable hello: when a driver polls with our current topologyVersion and a
+	// positive maxAwaitTimeMS, hold the reply until the topology changes or the
+	// bounded wait expires (audit G15).
+	if hr.TopologyVersion != nil && hr.MaxAwaitTimeMS != nil && *hr.MaxAwaitTimeMS > 0 {
+		d.awaitTopologyChange(ctx, *hr.TopologyVersion, time.Duration(*hr.MaxAwaitTimeMS)*time.Millisecond)
+	}
+	topo := d.TopologyVersion()
 	doc := core.Document{}
 	writable := true
 	if cfg.IsWritablePrimary != nil {
@@ -1184,8 +1303,16 @@ func (d *Dispatcher) handleHello(req *Request) (core.Document, error) {
 		if len(cfg.Passives) > 0 {
 			doc = append(doc, core.Field{Key: "passives", Value: stringArrayValue(cfg.Passives)})
 		}
-		if len(cfg.Secondaries) > 0 {
+		if cfg.Secondary != nil {
+			doc = append(doc, core.Field{Key: "secondary", Value: core.Value{Kind: core.KindBool, Bool: *cfg.Secondary}})
+		} else if len(cfg.Secondaries) > 0 {
 			doc = append(doc, core.Field{Key: "secondary", Value: stringArrayValue(cfg.Secondaries)})
+		}
+		if cfg.Hidden != nil && *cfg.Hidden {
+			doc = append(doc, core.Field{Key: "hidden", Value: core.Value{Kind: core.KindBool, Bool: true}})
+		}
+		if cfg.ArbiterOnly != nil && *cfg.ArbiterOnly {
+			doc = append(doc, core.Field{Key: "arbiterOnly", Value: core.Value{Kind: core.KindBool, Bool: true}})
 		}
 		if len(cfg.Arbiters) > 0 {
 			doc = append(doc, core.Field{Key: "arbiters", Value: stringArrayValue(cfg.Arbiters)})
@@ -1194,11 +1321,257 @@ func (d *Dispatcher) handleHello(req *Request) (core.Document, error) {
 			doc = append(doc, core.Field{Key: "msg", Value: core.Value{Kind: core.KindString, Str: cfg.Msg}})
 		}
 	}
-	if len(cfg.TopologyVersion) > 0 {
-		doc = append(doc, core.Field{Key: "topologyVersion", Value: core.Value{Kind: core.KindDocument, Doc: cfg.TopologyVersion}})
+	if len(topo) > 0 {
+		doc = append(doc, core.Field{Key: "topologyVersion", Value: core.Value{Kind: core.KindDocument, Doc: topo}})
+	}
+	// Speculative SASL authentication embedded in hello: start the SCRAM
+	// conversation and return the saslStart reply so the driver can continue
+	// without a separate round trip.
+	if hr.SpeculativeAuth != nil && d.LookupSCRAM != nil {
+		if spec, err := d.speculativeSaslStart(sess, *hr.SpeculativeAuth); err == nil && spec != nil {
+			doc = append(doc, core.Field{Key: "speculativeAuthenticate", Value: core.Value{Kind: core.KindDocument, Doc: spec}})
+		}
 	}
 	doc = append(doc, core.Field{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}})
 	return doc, nil
+}
+
+// speculativeSaslStart executes the saslStart portion of a hello command's
+// speculativeAuthenticate document.
+func (d *Dispatcher) speculativeSaslStart(sess *Session, spec core.Document) (core.Document, error) {
+	val, ok := codec.Get(spec, "saslStart")
+	if !ok {
+		return nil, badValuef("speculativeAuthenticate requires saslStart")
+	}
+	switch val.Kind {
+	case core.KindInt32:
+		if val.Int32 != 1 {
+			return nil, badValuef("speculativeAuthenticate.saslStart must be 1")
+		}
+	case core.KindInt64:
+		if val.Int64 != 1 {
+			return nil, badValuef("speculativeAuthenticate.saslStart must be 1")
+		}
+	case core.KindDouble:
+		if val.Double != 1 {
+			return nil, badValuef("speculativeAuthenticate.saslStart must be 1")
+		}
+	case core.KindBool:
+		if !val.Bool {
+			return nil, badValuef("speculativeAuthenticate.saslStart must be 1")
+		}
+	default:
+		return nil, badValuef("speculativeAuthenticate.saslStart has invalid type")
+	}
+	mech := "SCRAM-SHA-256"
+	if v, ok := codec.Get(spec, "mechanism"); ok {
+		if v.Kind != core.KindString || v.Str == "" {
+			return nil, badValuef("speculativeAuthenticate.mechanism must be a non-empty string")
+		}
+		mech = v.Str
+	}
+	var payload []byte
+	if v, ok := codec.Get(spec, "payload"); ok {
+		switch v.Kind {
+		case core.KindBinary:
+			payload = append([]byte(nil), v.Bytes...)
+		case core.KindString:
+			payload = []byte(v.Str)
+		default:
+			return nil, badValuef("speculativeAuthenticate.payload must be binary")
+		}
+	}
+	for _, f := range spec {
+		switch f.Key {
+		case "saslStart", "mechanism", "payload", "db", "options":
+		default:
+			return nil, badValuef("speculativeAuthenticate has unknown field %q", f.Key)
+		}
+	}
+	return d.handleSaslStart(sess, &SaslStartRequest{Mechanism: mech, Payload: payload})
+}
+
+const maxAwaitHelloDuration = 10 * time.Second
+
+func topologyCounter(doc core.Document) (int64, bool) {
+	v, ok := codec.Get(doc, "counter")
+	if !ok {
+		return 0, false
+	}
+	switch v.Kind {
+	case core.KindInt32:
+		return int64(v.Int32), true
+	case core.KindInt64:
+		return v.Int64, true
+	case core.KindDouble:
+		return int64(v.Double), true
+	default:
+		return 0, false
+	}
+}
+
+func sameTopologyVersion(a, b core.Document) bool {
+	apid, aok := codec.Get(a, "processId")
+	bpid, bok := codec.Get(b, "processId")
+	if !aok || !bok || !core.EqualBSON(apid, bpid) {
+		return false
+	}
+	ac, acok := topologyCounter(a)
+	bc, bcok := topologyCounter(b)
+	return acok && bcok && ac == bc
+}
+
+// ensureTopologyDocLocked materializes topologyVersion for this dispatcher and
+// refreshes it from HelloConfig.Dynamic when the runtime supplies a newer one.
+// Caller holds d.topoMu.
+func (d *Dispatcher) ensureTopologyDocLocked() {
+	if d.topoWait == nil {
+		d.topoWait = make(chan struct{})
+	}
+	var dynTV core.Document
+	if d.Hello != nil && d.Hello.Dynamic != nil {
+		if dyn := d.Hello.Dynamic(); len(dyn.TopologyVersion) > 0 {
+			dynTV = dyn.TopologyVersion.Clone()
+		}
+	}
+	if dynTV != nil {
+		if d.topoDoc == nil {
+			d.topoDoc = dynTV
+		} else {
+			curPID, _ := codec.Get(d.topoDoc, "processId")
+			newPID, newHasPID := codec.Get(dynTV, "processId")
+			curC, curOK := topologyCounter(d.topoDoc)
+			newC, newOK := topologyCounter(dynTV)
+			if newHasPID && (!core.EqualBSON(curPID, newPID) || !curOK || (newOK && newC > curC)) {
+				d.topoDoc = dynTV
+			}
+		}
+	}
+	if d.topoDoc == nil {
+		var doc core.Document
+		if d.Hello != nil && len(d.Hello.TopologyVersion) > 0 {
+			doc = d.Hello.TopologyVersion.Clone()
+		}
+		if doc == nil {
+			doc = core.Document{}
+		}
+		d.topoDoc = doc
+	}
+	if _, ok := codec.Get(d.topoDoc, "processId"); !ok {
+		d.topoDoc = append(d.topoDoc, core.Field{Key: "processId", Value: core.Value{Kind: core.KindObjectIDValue, OID: core.NewObjectID()}})
+	}
+	if _, ok := codec.Get(d.topoDoc, "counter"); !ok {
+		d.topoDoc = append(d.topoDoc, core.Field{Key: "counter", Value: core.Value{Kind: core.KindInt64, Int64: 0}})
+	}
+}
+
+// TopologyVersion returns a copy of the dispatcher's current topologyVersion.
+func (d *Dispatcher) TopologyVersion() core.Document {
+	if d == nil {
+		return nil
+	}
+	d.topoMu.Lock()
+	defer d.topoMu.Unlock()
+	d.ensureTopologyDocLocked()
+	return d.topoDoc.Clone()
+}
+
+// SetTopologyVersion replaces the topologyVersion (preserving processId and
+// monotonic counters) and wakes any awaitable hello waiters.
+func (d *Dispatcher) SetTopologyVersion(doc core.Document) {
+	if d == nil {
+		return
+	}
+	d.topoMu.Lock()
+	defer d.topoMu.Unlock()
+	d.ensureTopologyDocLocked()
+	prev := d.topoDoc
+	next := doc.Clone()
+	if next == nil {
+		next = core.Document{}
+	}
+	curProc, _ := codec.Get(prev, "processId")
+	nextProc, hasProc := codec.Get(next, "processId")
+	if !hasProc {
+		next = append(next, core.Field{Key: "processId", Value: curProc.Clone()})
+	} else if !core.EqualBSON(curProc, nextProc) {
+		// A different processId is allowed (e.g. failover); keep as provided.
+	}
+	curCounter, _ := topologyCounter(prev)
+	newCounter, ok := topologyCounter(next)
+	if !ok {
+		newCounter = curCounter + 1
+		next = append(next, core.Field{Key: "counter", Value: core.Value{Kind: core.KindInt64, Int64: newCounter}})
+	} else if newCounter <= curCounter {
+		next = replaceTopologyCounter(next, curCounter+1)
+	}
+	d.topoDoc = next
+	close(d.topoWait)
+	d.topoWait = make(chan struct{})
+}
+
+// NotifyTopologyChanged bumps topologyVersion.counter and wakes awaitable hello
+// requests (leader change, member health change, stepdown, etc.).
+func (d *Dispatcher) NotifyTopologyChanged() {
+	if d == nil {
+		return
+	}
+	d.topoMu.Lock()
+	defer d.topoMu.Unlock()
+	d.ensureTopologyDocLocked()
+	cur, _ := topologyCounter(d.topoDoc)
+	d.topoDoc = replaceTopologyCounter(d.topoDoc, cur+1)
+	close(d.topoWait)
+	d.topoWait = make(chan struct{})
+}
+
+func replaceTopologyCounter(doc core.Document, counter int64) core.Document {
+	out := doc.Clone()
+	val := core.Value{Kind: core.KindInt64, Int64: counter}
+	for i := range out {
+		if out[i].Key == "counter" {
+			out[i].Value = val
+			return out
+		}
+	}
+	return append(out, core.Field{Key: "counter", Value: val})
+}
+
+func (d *Dispatcher) awaitTopologyChange(ctx context.Context, want core.Document, maxWait time.Duration) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxWait <= 0 {
+		return
+	}
+	if maxWait > maxAwaitHelloDuration {
+		maxWait = maxAwaitHelloDuration
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		d.topoMu.Lock()
+		d.ensureTopologyDocLocked()
+		cur := d.topoDoc.Clone()
+		wait := d.topoWait
+		d.topoMu.Unlock()
+		if !sameTopologyVersion(want, cur) {
+			return
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			return
+		case <-wait:
+			timer.Stop()
+		}
+	}
 }
 
 func (d *Dispatcher) buildInfoDoc() core.Document {
@@ -1233,6 +1606,24 @@ func buildGetParameterDoc(req *GetParameterRequest, d *Dispatcher) core.Document
 		{Key: "enableTestCommands", Value: core.Value{Kind: core.KindBool, Bool: false}},
 		{Key: "disableLogicalSessionCacheRefresh", Value: core.Value{Kind: core.KindBool, Bool: false}},
 		{Key: "transactionLifetimeLimitSeconds", Value: core.Value{Kind: core.KindInt64, Int64: 60}},
+		{Key: "cursorTimeoutMillis", Value: core.Value{Kind: core.KindInt64, Int64: 600000}},
+		{Key: "maxCursors", Value: core.Value{Kind: core.KindInt64, Int64: 10000}},
+		{Key: "quiet", Value: core.Value{Kind: core.KindBool, Bool: false}},
+		{Key: "clusterAuthMode", Value: core.Value{Kind: core.KindString, Str: "keyFile"}},
+		{Key: "journalCommitInterval", Value: core.Value{Kind: core.KindInt32, Int32: 100}},
+		{Key: "enableFlowControl", Value: core.Value{Kind: core.KindBool, Bool: false}},
+		{Key: "flowControlTargetLagSeconds", Value: core.Value{Kind: core.KindInt32, Int32: 10}},
+		{Key: "flowControlWarnThresholdSeconds", Value: core.Value{Kind: core.KindInt32, Int32: 2}},
+		{Key: "oplogSize", Value: core.Value{Kind: core.KindInt64, Int64: 0}},
+		{Key: "wireObjectCheck", Value: core.Value{Kind: core.KindBool, Bool: true}},
+		{Key: "maxWireVersion", Value: core.Value{Kind: core.KindInt32, Int32: MaxWireVersion}},
+	}
+	if d != nil {
+		if d.Hello != nil && d.Hello.SetName != "" {
+			all = append(all, core.Field{Key: "replSetName", Value: core.Value{Kind: core.KindString, Str: d.Hello.SetName}})
+		} else {
+			all = append(all, core.Field{Key: "replSetName", Value: core.Value{Kind: core.KindString, Str: ""}})
+		}
 	}
 	doc := core.Document{}
 	if req.Wildcard {

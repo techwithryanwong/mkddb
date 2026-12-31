@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"strconv"
+
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
@@ -18,6 +20,7 @@ type HelloRequest struct {
 	TopologyVersion    *core.Document
 	MaxAwaitTimeMS     *int64
 	LoadBalanced       bool
+	Backpressure       string
 }
 
 // HelloConfig hooks deployment topology and build information into handshake
@@ -40,6 +43,13 @@ type HelloConfig struct {
 	LogicalSessionTimeoutMinutes *int
 	TopologyVersion              core.Document
 	Compression                  []string
+	Secondary                    *bool
+	Hidden                       *bool
+	ArbiterOnly                  *bool
+	// Dynamic, when set, supplies live topology fields (replica-set leader,
+	// primary host, isWritablePrimary, topologyVersion counter). Non-zero fields
+	// returned by Dynamic override the static configuration.
+	Dynamic func() HelloConfig
 }
 
 type PingRequest struct{}
@@ -187,6 +197,19 @@ func parseHelloRequest(r *argReader, cmd string) (*HelloRequest, error) {
 		}
 		req.LoadBalanced = b
 	}
+	if v, ok := r.get("backpressure"); ok {
+		// Current drivers (Go driver v2+) send backpressure: "2" on handshake.
+		switch v.Kind {
+		case core.KindString:
+			req.Backpressure = v.Str
+		case core.KindInt32, core.KindInt64, core.KindDouble:
+			if n, ok := numericInt64(v); ok {
+				req.Backpressure = strconv.FormatInt(n, 10)
+			}
+		default:
+			return nil, typeErr("backpressure", "string", v)
+		}
+	}
 	if v, ok := r.get("apiVersion"); ok {
 		if _, err := wantString("apiVersion", v); err != nil {
 			return nil, err
@@ -264,6 +287,12 @@ var knownGetParameters = map[string]bool{
 	"maxSessions": true, "localLogicalSessionTimeoutMinutes": true,
 	"readConcernMajorityJournalDefault": true, "enableTestCommands": true,
 	"disableLogicalSessionCacheRefresh": true, "transactionLifetimeLimitSeconds": true,
+	// Additional parameters requested by current drivers and monitoring agents.
+	"cursorTimeoutMillis": true, "maxCursors": true, "quiet": true,
+	"replSetName": true, "clusterAuthMode": true, "journalCommitInterval": true,
+	"enableFlowControl": true, "flowControlTargetLagSeconds": true,
+	"flowControlWarnThresholdSeconds": true, "oplogSize": true,
+	"wireObjectCheck": true, "maxWireVersion": true,
 }
 
 func parseGetParameterRequest(r *argReader) (*GetParameterRequest, error) {

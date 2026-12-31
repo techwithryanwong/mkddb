@@ -78,6 +78,11 @@ type CollectionConfig struct {
 	Namespace string
 	Epoch     uint64
 	Chunks    []Chunk
+	// ShardKey is the collection's current shard key (zero value = default
+	// hashed _id).
+	ShardKey ShardKeySpec
+	// Reshard tracks an active/committed online resharding job.
+	Reshard *ReshardJob
 }
 
 // MigrationPhase is a persisted migration phase.
@@ -167,7 +172,7 @@ func cloneClusterConfig(cfg ClusterConfig) ClusterConfig {
 		out.Shards[id] = cp
 	}
 	for ns, coll := range cfg.Collections {
-		cp := CollectionConfig{Namespace: coll.Namespace, Epoch: coll.Epoch, Chunks: make([]Chunk, len(coll.Chunks))}
+		cp := CollectionConfig{Namespace: coll.Namespace, Epoch: coll.Epoch, Chunks: make([]Chunk, len(coll.Chunks)), ShardKey: cloneShardKeySpec(coll.ShardKey), Reshard: cloneReshardJob(coll.Reshard)}
 		for i, ch := range coll.Chunks {
 			cp.Chunks[i] = cloneChunk(ch)
 		}

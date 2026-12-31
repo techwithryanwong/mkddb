@@ -593,9 +593,25 @@ func (n *RaftNode) step(m RaftMessage) error {
 		}
 		switch m.Kind {
 		case raftAppend:
-			return n.handleAppend(m)
+			err := n.handleAppend(m)
+			if err == nil && n.Role == RoleFollower && n.leader == m.From {
+				// State-machine applies run inside handleAppend and may block for
+				// longer than the election timeout (e.g. durable WAL fsync). Reset
+				// the election timer from completion time so a busy follower does
+				// not campaign despite having just processed leader heartbeats.
+				after := n.clock()
+				n.leaderContact = after
+				n.resetElection(after)
+			}
+			return err
 		case raftInstall:
-			return n.handleSnapshot(m)
+			err := n.handleSnapshot(m)
+			if err == nil && n.Role == RoleFollower && n.leader == m.From {
+				after := n.clock()
+				n.leaderContact = after
+				n.resetElection(after)
+			}
+			return err
 		case raftProbe:
 			n.emit(m.From, RaftMessage{Kind: raftProbeReply, Sequence: m.Sequence, Success: true})
 		}

@@ -2,8 +2,10 @@
 
 This document is the reference for running mkdoc: configuration, hard limits
 and defaults, error codes, CLI commands, the admin API, backup/PITR/upgrade/purge
-procedures, and runbooks. Normative design: [ARCHITECTURE.md](ARCHITECTURE.md);
-targets: [BENCHMARKS.md](BENCHMARKS.md); security: [SECURITY.md](SECURITY.md).
+procedures, runbooks, deployment, capacity tuning, and SLOs. Normative design:
+[ARCHITECTURE.md](ARCHITECTURE.md); targets: [BENCHMARKS.md](BENCHMARKS.md);
+security: [SECURITY.md](SECURITY.md); MongoDB migration: [MIGRATION.md](MIGRATION.md);
+doc index: [README.md](README.md).
 
 ---
 
@@ -136,17 +138,21 @@ Global flags: `--config PATH`, `--data-dir DIR`, `--format table|json|extjson`,
 | `mkdoc init [--data-dir DIR]` | Create a data directory with default manifest/config. | M2 |
 | `mkdoc shell [--data-dir DIR \| --uri ...]` | Interactive MQL REPL (collections, find/insert/update/aggregate, show dbs/collections, use). | M2 |
 | `mkdoc exec "<mql>" [--json]` | One-shot command (embedded or remote). | M2 |
-| `mkdoc import` / `mkdoc export` | JSON / CSV / BSON (extended JSON; MongoDB `mongoexport`/`mongodump` BSON compatible for migration). | M2 |
+| `mkdoc import --file FILE [--collection C] [--db DB] [--type json\|csv\|bson\|auto] [--drop]` | JSON / CSV / BSON import (`mongoexport` / `mongodump` compatible). | M2 |
+| `mkdoc export` | JSON / CSV / BSON export. | M2 |
+| `mkdoc migrate --from-mongodump DIR [--to DIR]` | Import a `mongodump` directory, including metadata indexes and `$jsonSchema` validators. See [MIGRATION.md](MIGRATION.md). | M13 |
 | `mkdoc explain "<mql>"` | Run EXPLAIN (text/JSON/tree). | M4 |
 | `mkdoc stats [--collection C]` | Collection/engine/WAL/index statistics. | M2 |
 | `mkdoc doctor` | Health/corruption checks + recommended recovery. | M2/M13 |
 | `mkdoc index list\|create\|drop` | Index management (`--name --field --unique --ttl ...`). | M3 |
-| `mkdoc backup --out DIR [--include-indexes]` / `mkdoc restore --from DIR --to DIR [--verify]` | Consistent backup / verified restore. | M13 |
+| `mkdoc backup --out DIR [--include-indexes] [--incremental --base DIR]` | Consistent full or incremental backup. | M13 |
+| `mkdoc restore --from DIR --to DIR [--verify] [--force] [--rebuild-indexes]` | Verified restore into a data directory. | M13 |
 | `mkdoc pitr --from BACKUP --to DIR --target <clusterTime>` | Point-in-time recovery to a target cluster time. | M13 |
-| `mkdoc purge --collection C --ids ... --reason "..."` | Right-to-be-forgotten purge (records purge log; propagates to sync clients/backups). | M13 |
 | `mkdoc bench` | Built-in microbench (see `bench/` for the full suite). | M1 |
-| `mkdoc admin ...` | Cluster/replica-set/shard admin (and `mkdoc user add/remove/list`). | M8/M9/M12 |
-| `mkdoc serve ...` / `mkdocd ...` | Start the server daemon (flags follow §1). | M5 |
+
+`mkdoc --help` is the command list. Flags above match that help text. Purge is
+performed through the backup purge log (`purge.log`) and restore/PITR replay;
+see §6 and §13.
 
 ---
 
@@ -183,28 +189,28 @@ Pagination: `?limit=&cursor=`; responses include `nextCursor`. The admin web UI
 
 ## 6. Backup, PITR, upgrades & purge procedures
 
-- **Full backup (M13):** `mkdoc backup --out DIR` takes a consistent MVCC snapshot;
-  writes `manifest.json` (format version, backup id, cluster time, checkpoint
-  LSN, per-file SHA-256) and optional index files. For a sharded cluster, a
+- **Full backup:** `mkdoc backup --out DIR [--include-indexes]` takes a consistent
+  MVCC snapshot and writes `manifest.json` (format version, backup id, cluster
+  time, checkpoint LSN, per-file SHA-256). Incremental backups use
+  `mkdoc backup --out DIR --incremental --base BASEDIR`. For a sharded cluster, a
   cluster-wide backup captures a global cluster time + per-shard checkpoints and
   Raft config/membership/snapshot metadata.
-- **Restore (M13):** restores into a fresh directory (refuses to overwrite a
-  non-empty dir unless forced), verifies every file checksum, optionally rebuilds
-  indexes. Restore increments the data-directory `incarnation`, so sync clients
-  receive `resyncRequired(server_restored)` and re-bootstrap safely.
-- **PITR (M13):** replay WAL/oplog from the backup checkpoint to a target cluster
-  time (inclusive); idempotent; clear error for out-of-range targets; purge
-  records are replayed after restore and backup rotation drops backups still
-  containing purged data within retention.
+- **Restore:** `mkdoc restore --from DIR --to DIR [--verify] [--force] [--rebuild-indexes]`
+  restores into a fresh directory (refuses to overwrite a non-empty dir unless
+  `--force`), verifies every file checksum, and optionally rebuilds indexes.
+  Restore increments the data-directory `incarnation` (`incarnation.json`), so
+  sync clients receive `resyncRequired(server_restored)` and re-bootstrap safely.
+- **PITR:** `mkdoc pitr --from BACKUP --to DIR --target <clusterTime>` replays
+  WAL/oplog from the backup checkpoint to a target cluster time (inclusive);
+  idempotent; clear error for out-of-range targets; purge records are replayed
+  after restore.
 - **Rolling upgrade:** formats accept current and N-1 (`manifest.format_version`,
-  backup format); all nodes must understand N-1 before enabling N features; test
-  N→N+1→rollback. Upgrades are restart-only for storage nodes; protocol feature
-  gates negotiated per connection.
-- **Purge (`mkdoc purge` / admin API):** removes document + MVCC history +
-  tombstone, writes a durable purge record and purge log (retained ≥ backup/PITR
-  retention), emits `scope_exit`/purge events to sync clients, and is replayed on
-  backup/PITR restore. Legal hold is recorded as an explicit policy. Audit entry
-  records who/when/why without the purged payload.
+  backup format); all nodes must understand N-1 before enabling N features.
+  Follow §12 for N→N+1→rollback. Upgrades are restart-only for storage nodes.
+- **Purge:** removes document + MVCC history + tombstone, writes a durable purge
+  record to `purge.log` (retained ≥ backup/PITR retention), and is replayed on
+  backup/PITR restore so purged documents cannot resurrect. Legal hold is
+  recorded on the backup manifest. See §13.
 - **Device revocation / remote wipe:** revoke the device credential in admin
   (`POST /api/v1/devices/{id}/revoke`); the next sync gets `device_revoked` and the
   client wipes its encrypted local cache + outbox. App logout also wipes local data.
@@ -239,7 +245,169 @@ Pagination: `?limit=&cursor=`; responses include `nextCursor`. The admin web UI
   around queries, storage ops, RPCs. Slow query threshold configurable (`slowms`),
   profiler levels off/slow/all.
 - **pprof:** `net/http/pprof` behind admin auth only.
-- **Suggested SLOs:** read/write p99 vs BENCHMARKS container targets, WAL recovery
-  time, replication lag < 1 s p95, sync push/pull p95 vs BENCHMARKS §2.1, zero
-  silent data loss (all conflicts explicit), backup restore verification pass rate
-  100%.
+- **Suggested SLOs:** read/write p99 vs [BENCHMARKS.md](BENCHMARKS.md) container
+  targets, WAL recovery time, replication lag < 1 s p95, sync push/pull p95 vs
+  BENCHMARKS §2.1, zero silent data loss (all conflicts explicit), backup restore
+  verification pass rate 100%. See §11 for dashboard panels.
+
+---
+
+## 9. Deployment guide
+
+1. Build from `mkdoc/`: `go build -o mkdoc ./cmd/mkdoc` (and `./cmd/mkdocd` when
+   the daemon bootstrap is enabled).
+2. Create a data directory: `mkdoc init --data-dir /var/lib/mkdoc`.
+3. Write `mkdoc.toml` (or `mkdoc.json`) using the names in §1. Keep `listen` on
+   loopback until auth + TLS are configured ([SECURITY.md](SECURITY.md)).
+4. Size memory with §10 before exposing the process to production traffic.
+5. Start the node with `--config /etc/mkdoc/mkdoc.toml --data-dir /var/lib/mkdoc`.
+   One process owns a data directory (`flock`).
+6. Confirm health: `mkdoc doctor --data-dir /var/lib/mkdoc` and
+   `mkdoc stats --data-dir /var/lib/mkdoc`.
+7. Take a first backup: `mkdoc backup --out /var/backups/mkdoc/full-001 --include-indexes --data-dir /var/lib/mkdoc`.
+8. For replica sets and shards, deploy an odd number of voters (3 or 5) and keep
+   backup/PITR archives on storage that survives a node loss.
+
+Embedded / local-first deployments use the same data directory layout. Offline
+clients follow [OFFLINE_SYNC.md](OFFLINE_SYNC.md). MongoDB cutover follows
+[MIGRATION.md](MIGRATION.md).
+
+Upgrade and rollback: §12. Backup and purge retention: §13.
+
+---
+
+## 10. Capacity and memory tuning
+
+Engine-owned memory is capped by `memory_budget_bytes` (`MemoryBudgetBytes`,
+default 512 MiB). The disk engine sizes the warm page cache at
+`MemoryBudgetBytes/4` and the locator cache at `MemoryBudgetBytes/16` (with a
+floor so locator records still fit). Per-query execution defaults to a 64 MiB
+budget unless overridden.
+
+On a container or cgroup:
+
+| Setting | Guidance |
+|---|---|
+| `GOMEMLIMIT` | ~85% of the cgroup/container memory limit. Leave the remainder for the kernel page cache, thread stacks, and allocator slack. |
+| `memory_budget_bytes` | ≤ ~60–70% of `GOMEMLIMIT` on a 1 GiB box. Default 512 MiB is for larger hosts; on 1 GiB set 256–384 MiB and remeasure RSS. |
+| `GOGC` | Leave default unless a profile shows GC dominating; record it in bench runs. |
+| Query budget | Keep the per-query cap well below `memory_budget_bytes` so one aggregation cannot exhaust the process. Enable `allowDiskUse` spill for large sorts/groups. |
+| Connections | `max_connections` 1024 default; lower it on 1 vCPU / 1 GiB. |
+| Disk | Keep `reserved_disk_bytes` (default 128 MiB) free for WAL/checkpoint recovery. Writes fail with `storage_full` before that headroom is consumed. |
+
+Example for the 1 vCPU / 1 GiB reference container:
+
+```toml
+memory_budget_bytes = 268435456   # 256 MiB engine budget
+max_connections = 128
+reserved_disk_bytes = 134217728
+```
+
+```bash
+export GOMEMLIMIT=870MiB   # ~85% of 1 GiB
+```
+
+Watch process RSS vs `GOMEMLIMIT` and cache hit rates on `/api/v1/metrics`. If
+the kernel OOM-killer fires, lower `memory_budget_bytes` first, then connection
+and query budgets. Details: [ARCHITECTURE.md](ARCHITECTURE.md) memory section
+and [BENCHMARKS.md](BENCHMARKS.md) §1.
+
+---
+
+## 11. Runbooks
+
+### 11.1 Disk full (`storage_full`)
+
+1. `df -h` on the data directory, WAL directory, and spill directory.
+2. Confirm `reserved_disk_bytes` is still free; background checkpoint/compaction
+   pause when headroom is low.
+3. Drop expired backups per §13, compact, or move the data directory to a larger
+   volume (`mkdoc backup` → `mkdoc restore --to NEWDIR`).
+4. Do not delete WAL segments by hand. After space is restored, run
+   `mkdoc doctor`.
+
+### 11.2 Process OOM-killed
+
+1. Compare container limit, `GOMEMLIMIT`, and `memory_budget_bytes` (§10).
+2. Inspect `/api/v1/metrics` for RSS, cache size, and query spill.
+3. Lower `memory_budget_bytes`, `max_connections`, and per-query budgets.
+4. Restart with the new limits; run `mkdoc doctor` before returning traffic.
+
+### 11.3 Corruption (`KindCorrupt`)
+
+1. Stop writers. Run `mkdoc doctor --data-dir DIR`.
+2. Follow the printed recommendation: rebuild indexes, replay WAL from the last
+   checkpoint, or restore the latest verified backup.
+3. If WAL was compacted past the corruption:
+   `mkdoc restore --from BACKUP --to NEWDIR --verify` then
+   `mkdoc pitr --from BACKUP --to NEWDIR --target <clusterTime>` when newer WAL
+   or oplog archives exist.
+4. Never ignore corruption or start the node on a half-repaired directory.
+
+### 11.4 Replica-set failover
+
+1. Confirm a majority of voters can reach each other (3 nodes → majority 2).
+2. Check heartbeat latency, disk fsync, and CPU. A minority rejects writes by
+   design.
+3. After a leader election, confirm `mkdoc stats` and replication lag.
+4. If a member's data directory is corrupt, restore that member from backup
+   rather than copying a live directory from a peer without verification.
+
+### 11.5 Restore and PITR
+
+1. `mkdoc restore --from BACKUP --to NEWDIR --verify` (add `--force` only when
+   replacing a directory you intend to discard).
+2. Optional: `mkdoc pitr --from BACKUP --to NEWDIR --target <clusterTime> --force`.
+3. `mkdoc doctor --data-dir NEWDIR`.
+4. Point the process at `NEWDIR`. Restore bumps `incarnation.json`; sync clients
+   resync with reason `server_restored`.
+5. Confirm purge-log replay if the backup retained purged ids (§13).
+
+### 11.6 Dashboards
+
+Suggested panels (Prometheus text from `/api/v1/metrics`):
+
+- QPS and p99 latency by operation vs [BENCHMARKS.md](BENCHMARKS.md)
+- WAL group-commit fsync latency and queue depth
+- Page/warm cache hit rate and process RSS vs `GOMEMLIMIT`
+- Replication lag and Raft leader changes
+- Sync pull/push p95, resync count (`server_restored`, `tombstone_gap`)
+- Backup verify failures and restore duration
+- Disk free bytes vs `reserved_disk_bytes`
+
+---
+
+## 12. Upgrade and rollback
+
+Readers accept the current format and N-1 for collection manifests, backup
+manifests, index files, and the on-disk WAL/page layout.
+
+1. Backup: `mkdoc backup --out BACKUP --include-indexes --data-dir DIR`.
+2. Confirm every node can read N-1 (`mkdoc doctor`).
+3. Roll nodes one at a time (restart-only for storage). Do not enable N-only
+   features until every node reports the new format minimum.
+4. If a node fails after writing N+1 files, old binaries reject the newer
+   format with a clear error. Roll that node back to the previous binary only
+   after restoring N-format files from backup, or complete the upgrade.
+5. Rollback of an in-progress upgrade uses the upgrade marker: leave the marker
+   in the upgrading phase, restore previous format versions, then clear the
+   marker. A committed upgrade rolls back by restoring the pre-upgrade backup.
+6. After the fleet is on N, take a fresh backup. Keep the pre-upgrade backup
+   until the rollback window closes.
+
+---
+
+## 13. Backup and purge retention
+
+1. Keep a full backup plus the WAL/oplog archives needed for the PITR window.
+2. Incremental backups (`--incremental --base DIR`) are restoreable only with
+   their base chain; retain the base until every dependent incremental expires.
+3. Rotation drops backups by count, age, or purge retention. A backup with
+   legal hold is never deleted.
+4. Purge records live in `purge.log` and are copied into backups. Restore and
+   PITR replay the log after applying WAL so purged documents stay deleted.
+5. Set purge-log retention ≥ backup retention and ≥ the PITR window. Dropping
+   backups that still contain purged payloads is required before that window
+   ends, unless a legal hold is recorded.
+6. Verify every retained backup (`manifest.json` checksums) on a schedule.
+   A failed verify means the backup is not restoreable.

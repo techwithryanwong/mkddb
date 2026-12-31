@@ -50,6 +50,10 @@ type DiskEngineOptions struct {
 	SpaceGuard    *SpaceGuard
 	WALRecovery   WALRecoveryHook
 	IndexRecovery IndexRecoveryHook
+	// Encryption enables at-rest encryption for hot-tier pages and warm blocks.
+	Encryption *EncryptionOptions
+	// Metrics receives storage operation counters/latency histograms.
+	Metrics core.Metrics
 }
 
 // WALRecoveryHook is invoked once during OpenDiskEngineWithOptions after all
@@ -95,13 +99,15 @@ func (f IndexRecoveryFunc) RecoverIndexes(collection string, collectionDir strin
 // HotTier itself is not goroutine-safe, so every HotTier access happens under
 // the collection lock.
 type DiskEngine struct {
-	cfg       core.Config
-	vfs       VFS
-	dataDir   string
-	guard     *SpaceGuard
-	walHook   WALRecoveryHook
-	idxHook   IndexRecoveryHook
-	warmCache *PageCache
+	cfg        core.Config
+	vfs        VFS
+	dataDir    string
+	guard      *SpaceGuard
+	walHook    WALRecoveryHook
+	idxHook    IndexRecoveryHook
+	warmCache  *PageCache
+	encryption *EncryptionOptions
+	metrics    core.Metrics
 
 	mu               sync.RWMutex
 	collections      map[string]*diskCollection
@@ -173,6 +179,9 @@ func OpenDiskEngineWithOptions(cfg core.Config, opts DiskEngineOptions) (*DiskEn
 		}
 	}
 
+	if err := opts.Encryption.validate(); err != nil {
+		return nil, err
+	}
 	engine := &DiskEngine{
 		cfg:         cfg,
 		vfs:         vfs,
@@ -181,6 +190,8 @@ func OpenDiskEngineWithOptions(cfg core.Config, opts DiskEngineOptions) (*DiskEn
 		walHook:     opts.WALRecovery,
 		idxHook:     opts.IndexRecovery,
 		warmCache:   NewPageCache(max(0, cfg.MemoryBudgetBytes/4)),
+		encryption:  opts.Encryption,
+		metrics:     opts.Metrics,
 		collections: make(map[string]*diskCollection),
 	}
 	if err := engine.loadCollections(); err != nil {
@@ -353,7 +364,7 @@ func (d *DiskEngine) newDiskCollection(m *Manifest, opts CollectionOptions, dir 
 		if !ok {
 			continue
 		}
-		t, err := OpenHotTier(filepath.Join(dir, e.Name()), SizeClass{Width: width}, HotTierOptions{VFS: d.vfs})
+		t, err := OpenHotTier(filepath.Join(dir, e.Name()), SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Encryption: d.encryption})
 		if err != nil {
 			cp.closeHandlesLocked()
 			return nil, err
@@ -452,7 +463,7 @@ func (d *DiskEngine) hotTierLocked(cp *diskCollection, width int, create bool) (
 		return nil, core.Newf(core.KindCorrupt, "collection %q is missing hot tier file for class %d", cp.name, width)
 	}
 	path := filepath.Join(cp.dir, fmt.Sprintf("hot-%d.dat", width))
-	t, err := OpenHotTier(path, SizeClass{Width: width}, HotTierOptions{VFS: d.vfs})
+	t, err := OpenHotTier(path, SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Encryption: d.encryption})
 	if err != nil {
 		return nil, err
 	}

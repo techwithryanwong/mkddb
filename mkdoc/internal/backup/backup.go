@@ -69,6 +69,7 @@ type Manifest struct {
 	CheckpointLSN   core.LSN
 	Incremental     bool
 	BaseBackupID    string
+	BaseBackupDir   string
 	IncludeIndexes  bool
 	Files           []FileEntry
 	PurgeLogOffset  int64
@@ -128,6 +129,7 @@ type manifestWire struct {
 	CheckpointLSN   core.LSN            `json:"checkpoint_lsn"`
 	Incremental     bool                `json:"incremental"`
 	BaseBackupID    string              `json:"base_backup_id,omitempty"`
+	BaseBackupDir   string              `json:"base_backup_dir,omitempty"`
 	IncludeIndexes  bool                `json:"include_indexes"`
 	Files           []manifestFileWire  `json:"files"`
 	PurgeLogOffset  int64               `json:"purge_log_offset,omitempty"`
@@ -148,7 +150,7 @@ func manifestToWire(m *Manifest) manifestWire {
 	w := manifestWire{
 		FormatVersion: m.FormatVersion, BackupID: m.BackupID, CreatedAtMS: m.CreatedAtMS,
 		ClusterTime: m.ClusterTime, CheckpointLSN: m.CheckpointLSN, Incremental: m.Incremental,
-		BaseBackupID: m.BaseBackupID, IncludeIndexes: m.IncludeIndexes, PurgeLogOffset: m.PurgeLogOffset,
+		BaseBackupID: m.BaseBackupID, BaseBackupDir: m.BaseBackupDir, IncludeIndexes: m.IncludeIndexes, PurgeLogOffset: m.PurgeLogOffset,
 		Encryption: m.Encryption, LegalHold: m.LegalHold, LegalHoldReason: m.LegalHoldReason,
 	}
 	if !isZeroSHA(m.PurgeLogSHA256) {
@@ -168,7 +170,7 @@ func manifestFromWire(w manifestWire) (*Manifest, error) {
 	m := &Manifest{
 		FormatVersion: w.FormatVersion, BackupID: w.BackupID, CreatedAtMS: w.CreatedAtMS,
 		ClusterTime: w.ClusterTime, CheckpointLSN: w.CheckpointLSN, Incremental: w.Incremental,
-		BaseBackupID: w.BaseBackupID, IncludeIndexes: w.IncludeIndexes, PurgeLogOffset: w.PurgeLogOffset,
+		BaseBackupID: w.BaseBackupID, BaseBackupDir: w.BaseBackupDir, IncludeIndexes: w.IncludeIndexes, PurgeLogOffset: w.PurgeLogOffset,
 		Encryption: w.Encryption, LegalHold: w.LegalHold, LegalHoldReason: w.LegalHoldReason,
 	}
 	if w.PurgeLogSHA256 != "" {
@@ -382,48 +384,32 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 		return nil, core.Newf(core.KindConflict, "backup directory %q already contains a manifest", backupDir)
 	}
 
-	// Discover data files deterministically.
-	var rels []string
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	// Incremental backups carry only files changed since the base chain and
+	// reference the base backup for restore overlay.
+	var baseEntries map[string]FileEntry
+	var baseAbs string
+	var baseID string
+	if opts.Incremental {
+		if strings.TrimSpace(opts.BaseBackupDir) == "" {
+			return nil, core.Newf(core.KindValidation, "incremental backup requires a base backup directory")
 		}
-		if path == src {
-			return nil
+		var aerr error
+		baseAbs, aerr = filepath.Abs(opts.BaseBackupDir)
+		if aerr != nil {
+			return nil, core.Wrap(core.KindIO, aerr, "resolve base backup directory")
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
+		baseEntries, baseID, aerr = collectBaseEffectiveEntries(baseAbs, 0, map[string]bool{})
+		if aerr != nil {
+			return nil, aerr
 		}
-		if d.IsDir() {
-			if !opts.IncludeIndexes && d.Name() == "index" {
-				return filepath.SkipDir
-			}
-			if strings.HasPrefix(d.Name(), ".tmp-") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return core.Newf(core.KindValidation, "backup does not follow symlink %q", rel)
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		base := filepath.Base(path)
-		if strings.HasPrefix(base, ".tmp-") || strings.HasSuffix(base, ".lock") {
-			return nil
-		}
-		if !opts.IncludeIndexes && (strings.Contains(rel, string(filepath.Separator)+"index"+string(filepath.Separator)) || strings.HasPrefix(rel, "index"+string(filepath.Separator))) {
-			return nil
-		}
-		rels = append(rels, rel)
-		return nil
-	})
+	}
+
+	// Capture a stable snapshot of data files (retries if concurrent writers
+	// mutate any file during the pass).
+	snapFiles, err := snapshotDataFiles(src, opts.IncludeIndexes)
 	if err != nil {
 		return nil, core.Wrap(core.KindIO, err, "scan data directory")
 	}
-	sort.Strings(rels)
 
 	// Inspect WAL for cluster time and checkpoint LSN.
 	walDir := filepath.Join(src, "wal")
@@ -453,24 +439,32 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 	if err := os.MkdirAll(filesDir, 0o700); err != nil {
 		return nil, core.Wrap(core.KindIO, err, "create backup files directory")
 	}
-	entries := make([]FileEntry, 0, len(rels))
-	for _, rel := range rels {
-		srcPath := filepath.Join(src, rel)
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return nil, core.Wrap(core.KindIO, err, "read %q", rel)
-		}
-		if len(opts.Key) > 0 {
-			data, err = encryptBytes(opts.Key, data)
-			if err != nil {
-				return nil, core.Wrap(core.KindInternal, err, "encrypt %q", rel)
+	entries := make([]FileEntry, 0, len(snapFiles))
+	changedPaths := make(map[string]bool, len(snapFiles))
+	snapshotBySlash := make(map[string][]byte, len(snapFiles))
+	for _, sf := range snapFiles {
+		snapshotBySlash[sf.slash] = sf.data
+		data := sf.data
+		slashRel := sf.slash
+		if opts.Incremental && len(opts.Key) == 0 {
+			plainSum := sha256.Sum256(data)
+			if base, ok := baseEntries[slashRel]; ok && base.Size == int64(len(data)) && base.SHA256 == plainSum {
+				continue // unchanged since base
 			}
 		}
-		if err := writeFileAtomic(filepath.Join(filesDir, rel), data, 0o600); err != nil {
+		if len(opts.Key) > 0 {
+			enc, eerr := encryptBytes(opts.Key, data)
+			if eerr != nil {
+				return nil, core.Wrap(core.KindInternal, eerr, "encrypt %q", sf.rel)
+			}
+			data = enc
+		}
+		if err := writeFileAtomic(filepath.Join(filesDir, sf.rel), data, 0o600); err != nil {
 			return nil, err
 		}
 		sum := sha256.Sum256(data)
-		entries = append(entries, FileEntry{Path: filepath.ToSlash(rel), Size: int64(len(data)), SHA256: sum})
+		entries = append(entries, FileEntry{Path: slashRel, Size: int64(len(data)), SHA256: sum})
+		changedPaths[slashRel] = true
 	}
 	// Also mirror the WAL snapshot to <backupDir>/wal (unencrypted backups
 	// only) so operators/tests can append newer WAL segments to that directory
@@ -482,9 +476,12 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 					if e.IsDir() {
 						continue
 					}
-					data, rerr := os.ReadFile(filepath.Join(walDir, e.Name()))
-					if rerr != nil {
-						return nil, core.Wrap(core.KindIO, rerr, "read WAL %q", e.Name())
+					if opts.Incremental && !changedPaths["wal/"+e.Name()] {
+						continue
+					}
+					data, ok := snapshotBySlash["wal/"+e.Name()]
+					if !ok {
+						continue // appeared after snapshot capture
 					}
 					if err := writeFileAtomic(filepath.Join(dst, "wal", e.Name()), data, 0o600); err != nil {
 						return nil, err
@@ -522,13 +519,19 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 		ClusterTime:     clusterTime,
 		CheckpointLSN:   checkpointLSN,
 		Incremental:     opts.Incremental,
-		BaseBackupID:    backupIDOf(opts.BaseBackupDir),
+		BaseBackupID:    "",
+		BaseBackupDir:   baseAbs,
 		IncludeIndexes:  opts.IncludeIndexes,
 		Files:           entries,
 		PurgeLogOffset:  purgeOffset,
 		PurgeLogSHA256:  purgeSHA,
 		LegalHold:       opts.LegalHold,
 		LegalHoldReason: opts.LegalHoldReason,
+	}
+	if opts.Incremental {
+		m.BaseBackupID = baseID
+	} else {
+		m.BaseBackupID = backupIDOf(opts.BaseBackupDir)
 	}
 	if len(opts.Key) > 0 {
 		m.Encryption = &EncryptionMetadata{Algorithm: "AES-256-GCM", KeyID: keyID(opts.Key)}
@@ -537,6 +540,278 @@ func CreateWithOptions(dataDir, backupDir string, opts CreateOptions) (*Manifest
 		return nil, err
 	}
 	return m, nil
+}
+
+type backupSnapFile struct {
+	rel   string
+	slash string
+	data  []byte
+}
+
+type backupFileSig struct {
+	size int64
+	mod  int64
+}
+
+func backupDiscoverRels(src string, includeIndexes bool) ([]string, error) {
+	var rels []string
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == src {
+			return nil
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if !includeIndexes && d.Name() == "index" {
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(d.Name(), ".tmp-") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return core.Newf(core.KindValidation, "backup does not follow symlink %q", rel)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		base := filepath.Base(path)
+		if strings.HasPrefix(base, ".tmp-") || strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".undo") {
+			return nil
+		}
+		if !includeIndexes && (strings.Contains(rel, string(filepath.Separator)+"index"+string(filepath.Separator)) || strings.HasPrefix(rel, "index"+string(filepath.Separator))) {
+			return nil
+		}
+		rels = append(rels, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(rels)
+	return rels, nil
+}
+
+func backupFileSigOf(path string) (backupFileSig, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return backupFileSig{}, err
+	}
+	return backupFileSig{size: fi.Size(), mod: fi.ModTime().UnixNano()}, nil
+}
+
+// snapshotDataFiles captures a best-effort consistent directory snapshot: it
+// reads all files and retries when any file changes during the pass. This
+// prevents cross-file tearing (e.g. hot data page + checksum sidecar) while
+// writers keep running.
+func snapshotDataFiles(src string, includeIndexes bool) ([]backupSnapFile, error) {
+	var last []backupSnapFile
+	for attempt := 0; attempt < 24; attempt++ {
+		rels, err := backupDiscoverRels(src, includeIndexes)
+		if err != nil {
+			return nil, err
+		}
+		files := make([]backupSnapFile, 0, len(rels))
+		sigs := make(map[string]backupFileSig, len(rels))
+		unstable := false
+		missing := false
+		for _, rel := range rels {
+			p := filepath.Join(src, rel)
+			sigBefore, serr := backupFileSigOf(p)
+			if serr != nil {
+				if errors.Is(serr, os.ErrNotExist) {
+					missing = true
+					break
+				}
+				return nil, serr
+			}
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				if errors.Is(rerr, os.ErrNotExist) {
+					missing = true
+					break
+				}
+				return nil, rerr
+			}
+			sigAfter, aerr := backupFileSigOf(p)
+			if aerr != nil || sigBefore != sigAfter || int64(len(data)) != sigAfter.size {
+				unstable = true
+				break
+			}
+			sigs[rel] = sigAfter
+			files = append(files, backupSnapFile{rel: rel, slash: filepath.ToSlash(rel), data: data})
+		}
+		if !unstable && !missing {
+			// Re-check the whole set: any write after a file was read (or a
+			// file appearing/disappearing) invalidates this pass.
+			rels2, derr := backupDiscoverRels(src, includeIndexes)
+			if derr != nil || len(rels2) != len(rels) {
+				unstable = true
+			} else {
+				for i := range rels2 {
+					if rels2[i] != rels[i] {
+						unstable = true
+						break
+					}
+					sigNow, serr := backupFileSigOf(filepath.Join(src, rels2[i]))
+					if serr != nil || sigNow != sigs[rels2[i]] {
+						unstable = true
+						break
+					}
+				}
+			}
+		}
+		if !unstable && !missing {
+			return files, nil
+		}
+		last = files
+		time.Sleep(time.Millisecond)
+	}
+	return last, nil
+}
+
+func readFileStable(path string) ([]byte, error) {
+	var last []byte
+	for attempt := 0; attempt < 8; attempt++ {
+		before, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil, rerr
+		}
+		after, serr := os.Stat(path)
+		if serr != nil {
+			return nil, serr
+		}
+		last = data
+		if before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && int64(len(data)) == after.Size() {
+			return data, nil
+		}
+		time.Sleep(time.Duration(attempt+1) * time.Millisecond)
+	}
+	return last, nil
+}
+
+func resolveBaseBackupDir(backupDir string, m *Manifest) (string, error) {
+	if m.BaseBackupDir != "" {
+		cand := filepath.Clean(m.BaseBackupDir)
+		if bm, err := LoadManifest(cand); err == nil {
+			if m.BaseBackupID == "" || bm.BackupID == m.BaseBackupID {
+				abs, aerr := filepath.Abs(cand)
+				if aerr != nil {
+					return "", core.Wrap(core.KindIO, aerr, "resolve base backup directory")
+				}
+				return abs, nil
+			}
+		}
+	}
+	// Fallback: search sibling directories for the base backup id.
+	if m.BaseBackupID != "" {
+		parent := filepath.Dir(filepath.Clean(backupDir))
+		entries, _ := os.ReadDir(parent)
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			cand := filepath.Join(parent, e.Name())
+			if cand == filepath.Clean(backupDir) {
+				continue
+			}
+			if bm, err := LoadManifest(cand); err == nil && bm.BackupID == m.BaseBackupID {
+				abs, aerr := filepath.Abs(cand)
+				if aerr != nil {
+					return "", aerr
+				}
+				return abs, nil
+			}
+		}
+	}
+	return "", core.Newf(core.KindNotFound, "incremental base backup %q not found", m.BaseBackupID)
+}
+
+func collectBaseEffectiveEntries(baseDir string, depth int, visiting map[string]bool) (map[string]FileEntry, string, error) {
+	if depth > 32 {
+		return nil, "", core.Newf(core.KindCorrupt, "incremental backup chain exceeds depth limit")
+	}
+	abs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, "", core.Wrap(core.KindIO, err, "resolve base backup directory")
+	}
+	if visiting[abs] {
+		return nil, "", core.Newf(core.KindCorrupt, "incremental backup chain cycle")
+	}
+	visiting[abs] = true
+	if err := Verify(abs); err != nil {
+		return nil, "", err
+	}
+	m, err := LoadManifest(abs)
+	if err != nil {
+		return nil, "", err
+	}
+	entries := map[string]FileEntry{}
+	if m.Incremental {
+		parent, err := resolveBaseBackupDir(abs, m)
+		if err != nil {
+			return nil, "", err
+		}
+		parentEntries, _, err := collectBaseEffectiveEntries(parent, depth+1, visiting)
+		if err != nil {
+			return nil, "", err
+		}
+		for k, v := range parentEntries {
+			entries[k] = v
+		}
+	}
+	for _, f := range m.Files {
+		entries[f.Path] = f
+	}
+	return entries, m.BackupID, nil
+}
+
+type restoreLayer struct {
+	dir      string
+	manifest *Manifest
+}
+
+func collectRestoreLayers(backupDir string) ([]restoreLayer, error) {
+	cur := filepath.Clean(backupDir)
+	seen := map[string]bool{}
+	var rev []restoreLayer
+	for depth := 0; depth < 64; depth++ {
+		if seen[cur] {
+			return nil, core.Newf(core.KindCorrupt, "incremental backup chain cycle")
+		}
+		seen[cur] = true
+		if err := Verify(cur); err != nil {
+			return nil, err
+		}
+		m, err := LoadManifest(cur)
+		if err != nil {
+			return nil, err
+		}
+		rev = append(rev, restoreLayer{dir: cur, manifest: m})
+		if !m.Incremental {
+			layers := make([]restoreLayer, len(rev))
+			for i := range rev {
+				layers[len(rev)-1-i] = rev[i]
+			}
+			return layers, nil
+		}
+		parent, err := resolveBaseBackupDir(cur, m)
+		if err != nil {
+			return nil, err
+		}
+		cur = parent
+	}
+	return nil, core.Newf(core.KindCorrupt, "incremental backup chain exceeds depth limit")
 }
 
 func isZeroSHA(sum [32]byte) bool {
@@ -720,15 +995,15 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 	if dataDir == "" {
 		return nil, core.Newf(core.KindValidation, "dataDir is required")
 	}
-	if err := Verify(backupDir); err != nil {
-		return nil, err
-	}
-	m, err := LoadManifest(backupDir)
+	layers, err := collectRestoreLayers(backupDir)
 	if err != nil {
 		return nil, err
 	}
-	if m.Encryption != nil && len(opts.Key) == 0 {
-		return nil, core.Newf(core.KindValidation, "backup is encrypted; decryption key is required")
+	m := layers[len(layers)-1].manifest
+	for _, layer := range layers {
+		if layer.manifest.Encryption != nil && len(opts.Key) == 0 {
+			return nil, core.Newf(core.KindValidation, "backup is encrypted; decryption key is required")
+		}
 	}
 	dst := filepath.Clean(dataDir)
 	parent := filepath.Dir(dst)
@@ -738,10 +1013,12 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 	if err := recoverInterruptedRestore(dst); err != nil {
 		return nil, err
 	}
+	prevIncarnation := uint64(1)
 	if st, err := os.Stat(dst); err == nil {
 		if !st.IsDir() {
 			return nil, core.Newf(core.KindValidation, "restore target %q is not a directory", dataDir)
 		}
+		prevIncarnation = ReadIncarnation(dst)
 		entries, derr := os.ReadDir(dst)
 		if derr != nil {
 			return nil, core.Wrap(core.KindIO, derr, "read restore target")
@@ -763,28 +1040,40 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 		}
 	}()
 
-	// Copy file payloads (decrypting when needed).
-	for _, f := range m.Files {
-		src := filepath.Join(backupDir, backupFilesDir, filepath.FromSlash(f.Path))
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return nil, core.Wrap(core.KindIO, err, "read backup payload %q", f.Path)
-		}
-		if m.Encryption != nil {
-			data, err = decryptBytes(opts.Key, data)
+	// Copy file payloads from base layers first, then incremental overlays,
+	// decrypting when needed.
+	for _, layer := range layers {
+		for _, f := range layer.manifest.Files {
+			src := filepath.Join(layer.dir, backupFilesDir, filepath.FromSlash(f.Path))
+			data, err := os.ReadFile(src)
 			if err != nil {
+				return nil, core.Wrap(core.KindIO, err, "read backup payload %q", f.Path)
+			}
+			if layer.manifest.Encryption != nil {
+				data, err = decryptBytes(opts.Key, data)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if err := writeFileAtomic(filepath.Join(stage, filepath.FromSlash(f.Path)), data, 0o600); err != nil {
 				return nil, err
 			}
 		}
-		if err := writeFileAtomic(filepath.Join(stage, filepath.FromSlash(f.Path)), data, 0o600); err != nil {
-			return nil, err
-		}
 	}
-	// Restore the purge log (decrypting when needed) and replay purge records
-	// after restore so purged documents cannot be resurrected.
+	// Restore the newest purge log from the backup chain (decrypting when
+	// needed) and replay purge records after restore so purged documents cannot
+	// be resurrected.
 	var purges []PurgeRecord
-	if data, rerr := os.ReadFile(filepath.Join(backupDir, "purge.log")); rerr == nil {
-		if m.Encryption != nil {
+	for i := len(layers) - 1; i >= 0; i-- {
+		layer := layers[i]
+		data, rerr := os.ReadFile(filepath.Join(layer.dir, "purge.log"))
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				continue
+			}
+			return nil, core.Wrap(core.KindIO, rerr, "read backup purge log")
+		}
+		if layer.manifest.Encryption != nil {
 			decrypted, derr := decryptBytes(opts.Key, data)
 			if derr != nil {
 				return nil, derr
@@ -794,9 +1083,8 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 		if err := writeFileAtomic(filepath.Join(stage, "purge.log"), data, 0o600); err != nil {
 			return nil, err
 		}
-		purges = append(purges, parsePurgeLogData(data)...)
-	} else if !errors.Is(rerr, os.ErrNotExist) {
-		return nil, core.Wrap(core.KindIO, rerr, "read backup purge log")
+		purges = parsePurgeLogData(data)
+		break
 	}
 	if len(purges) > 0 {
 		if err := applyPurgesToDir(stage, purges, opts.PurgeReplay); err != nil {
@@ -805,7 +1093,13 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 	}
 	// Deterministically rebuild derived index files when indexes were omitted
 	// from the backup, damaged, or explicitly requested.
-	if opts.RebuildIndexes || !m.IncludeIndexes {
+	rebuildIndexes := opts.RebuildIndexes
+	for _, layer := range layers {
+		if !layer.manifest.IncludeIndexes {
+			rebuildIndexes = true
+		}
+	}
+	if rebuildIndexes {
 		if err := rebuildIndexesInDir(stage); err != nil {
 			return nil, err
 		}
@@ -831,6 +1125,9 @@ func stageRestore(backupDir, dataDir string, opts RestoreOptions) (*Manifest, er
 	if d, err := os.Open(parent); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
+	}
+	if err := bumpRestoreIncarnation(dst, prevIncarnation); err != nil {
+		return nil, err
 	}
 	return m, nil
 }

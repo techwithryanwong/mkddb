@@ -25,6 +25,11 @@ type PagedFile struct {
 	mu     sync.RWMutex
 	file   File
 	closed bool
+
+	// Optional at-rest encryption (M12-02b).
+	enc             *EncryptionOptions
+	encHeaderLoaded bool
+	encPlainSize    int64
 }
 
 // OpenPagedFile opens (creating if needed) a read/write paged file on vfs.
@@ -83,6 +88,8 @@ func (f *PagedFile) Open() error {
 	}
 	f.file = file
 	f.closed = false
+	f.encHeaderLoaded = false
+	f.encPlainSize = 0
 	return nil
 }
 
@@ -105,6 +112,17 @@ func (f *PagedFile) getFile() (File, error) {
 func (f *PagedFile) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, core.Newf(core.KindValidation, "negative read offset %d", off)
+	}
+	if f.enc != nil && f.enc.Enabled {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.closed || f.file == nil {
+			return 0, core.Newf(core.KindIO, "paged file %q is closed", f.path)
+		}
+		if len(p) == 0 {
+			return 0, nil
+		}
+		return f.readAtEncryptedLocked(p, off)
 	}
 	file, err := f.getFile()
 	if err != nil {
@@ -156,6 +174,17 @@ func (f *PagedFile) ReadFull(p []byte, off int64) error {
 func (f *PagedFile) WriteAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, core.Newf(core.KindValidation, "negative write offset %d", off)
+	}
+	if f.enc != nil && f.enc.Enabled {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.closed || f.file == nil {
+			return 0, core.Newf(core.KindIO, "paged file %q is closed", f.path)
+		}
+		if len(p) == 0 {
+			return 0, nil
+		}
+		return f.writeAtEncryptedLocked(p, off)
 	}
 	file, err := f.getFile()
 	if err != nil {
@@ -224,6 +253,14 @@ func (f *PagedFile) Close() error {
 
 // Size returns the current file length in bytes.
 func (f *PagedFile) Size() (int64, error) {
+	if f.enc != nil && f.enc.Enabled {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.closed || f.file == nil {
+			return 0, core.Newf(core.KindIO, "paged file %q is closed", f.path)
+		}
+		return f.sizeEncryptedLocked()
+	}
 	file, err := f.getFile()
 	if err != nil {
 		return 0, err
@@ -239,6 +276,14 @@ func (f *PagedFile) Size() (int64, error) {
 func (f *PagedFile) Truncate(size int64) error {
 	if size < 0 {
 		return core.Newf(core.KindValidation, "negative truncate size %d", size)
+	}
+	if f.enc != nil && f.enc.Enabled {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.closed || f.file == nil {
+			return core.Newf(core.KindIO, "paged file %q is closed", f.path)
+		}
+		return f.truncateEncryptedLocked(size)
 	}
 	file, err := f.getFile()
 	if err != nil {

@@ -1,5 +1,7 @@
 package txn
 
+import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+
 // IsolationLevel is the transaction isolation level.
 type IsolationLevel uint8
 
@@ -14,3 +16,51 @@ const (
 	// low priority).
 	IsolationReadCommitted
 )
+
+// validateCommitConflicts enforces snapshot isolation write-write conflict
+// detection (first committer wins) and, for IsolationSerializable, read-set
+// validation preventing write skew (rw-antidependency cycles).
+// Caller holds the commit sequencer lock.
+func (m *TxnManager) validateCommitConflicts(tx *Transaction) error {
+	if tx == nil || m.store == nil {
+		return nil
+	}
+	if tx.Isolation == IsolationReadCommitted {
+		return nil
+	}
+	latest := uint64(m.latestCommit())
+	for _, w := range tx.WriteSet.Writes {
+		rec, ok, err := m.store.GetDoc(w.Collection, w.DocID, latest)
+		if err != nil {
+			return err
+		}
+		exists := ok && !rec.Deleted
+		if w.Version == 0 {
+			if exists && w.DocID != 0 {
+				return core.Newf(core.KindConflict, "write-write conflict: %s/%d already exists", w.Collection, w.DocID)
+			}
+			continue
+		}
+		if !exists {
+			return core.Newf(core.KindConflict, "write-write conflict: %s/%d deleted", w.Collection, w.DocID)
+		}
+		if rec.Version != w.Version {
+			return core.Newf(core.KindConflict, "write-write conflict: %s/%d version changed (%d != %d)", w.Collection, w.DocID, rec.Version, w.Version)
+		}
+	}
+	if tx.Isolation != IsolationSerializable {
+		return nil
+	}
+	for _, r := range tx.ReadSet.Observed {
+		rec, ok, err := m.store.GetDoc(r.Collection, r.DocID, latest)
+		if err != nil {
+			return err
+		}
+		exists := ok && !rec.Deleted
+		obsExists := r.Version != 0
+		if exists != obsExists || (exists && rec.Version != r.Version) {
+			return core.Newf(core.KindConflict, "serialization conflict: read of %s/%d changed", r.Collection, r.DocID)
+		}
+	}
+	return nil
+}

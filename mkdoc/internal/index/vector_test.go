@@ -469,8 +469,8 @@ func TestVectorHNSWRecall100k(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.SetEfSearch(128)
-	for id, vec := range vecs {
-		if err := v.Add(DocRef{DocID: id, Version: 1}, vec); err != nil {
+	for id := uint64(1); id <= n; id++ {
+		if err := v.Add(DocRef{DocID: id, Version: 1}, vecs[id]); err != nil {
 			t.Fatal(err)
 		}
 	}

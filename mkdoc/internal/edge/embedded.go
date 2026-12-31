@@ -1,13 +1,21 @@
 package edge
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
@@ -32,9 +40,17 @@ type EmbeddedDB struct {
 	lastLSN core.LSN
 	unlock  func() error
 	handles map[string]*doc.CollectionHandle
+
+	snapshotPath   string
+	browserAdapter BrowserStorageAdapter
+	browserName    string
 }
 
 func OpenEmbedded(path string) (*EmbeddedDB, error) {
+	return openEmbeddedAt(path)
+}
+
+func openEmbeddedAt(path string) (*EmbeddedDB, error) {
 	if path == "" {
 		return nil, core.Newf(core.KindValidation, "embedded database path is required")
 	}
@@ -170,6 +186,23 @@ func (db *EmbeddedDB) Close() error {
 			}
 		}
 		errs = append(errs, db.disk.Close())
+	}
+	// Persist snapshot-backed databases and browser adapters after the disk
+	// state has been flushed/closed (graceful Close = checkpoint + lock release).
+	if db.snapshotPath != "" || db.browserAdapter != nil {
+		if data, berr := db.buildSnapshotBytes(); berr != nil {
+			errs = append(errs, berr)
+		} else if db.snapshotPath != "" {
+			if werr := writeSnapshotFile(db.snapshotPath, data); werr != nil {
+				errs = append(errs, werr)
+			} else if fpErr := writeSnapshotFingerprint(db.Path, data); fpErr != nil {
+				errs = append(errs, fpErr)
+			}
+		} else if db.browserAdapter != nil {
+			if serr := db.browserAdapter.SaveSnapshot(db.browserName, data); serr != nil {
+				errs = append(errs, serr)
+			}
+		}
 	}
 	if db.unlock != nil {
 		errs = append(errs, db.unlock())
@@ -447,4 +480,496 @@ func (c *EmbeddedCollection) ListIndexes(ctx context.Context) ([]index.IndexSpec
 	}
 	defer release()
 	return h.Hooks.Index.(*index.Manager).ListIndexes(), nil
+}
+
+// --- single-file .mkdoc snapshots (M11-01) ---
+
+const (
+	embeddedSnapshotMagic   = "MKDOC001"
+	embeddedSnapshotVersion = 1
+)
+
+type snapshotFileMeta struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+type embeddedSnapshotManifest struct {
+	FormatVersion int                `json:"format_version"`
+	CreatedAtMS   int64              `json:"created_at_ms"`
+	CheckpointLSN uint64             `json:"checkpoint_lsn"`
+	Files         []snapshotFileMeta `json:"files"`
+}
+
+// SidecarWALDir returns the sidecar WAL directory used by this embedded handle.
+func (db *EmbeddedDB) SidecarWALDir() string {
+	if db == nil {
+		return ""
+	}
+	return filepath.Join(db.Path, ".embedded", storage.WALDirName)
+}
+
+func skipSnapshotPath(rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	clean := filepath.ToSlash(rel)
+	if clean == ".embedded" || strings.HasPrefix(clean, ".embedded/") {
+		return true
+	}
+	if clean == "wal" || strings.HasPrefix(clean, "wal/") {
+		return true
+	}
+	base := filepath.Base(rel)
+	if strings.HasSuffix(base, ".tmp") || strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".sha256") {
+		return true
+	}
+	if strings.HasSuffix(base, ".mkdoc") {
+		return true
+	}
+	return false
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (db *EmbeddedDB) buildSnapshotBytes() ([]byte, error) {
+	if db == nil || db.Path == "" {
+		return nil, core.Newf(core.KindValidation, "embedded database has no data directory")
+	}
+	root := db.Path
+	type snapPair struct {
+		meta snapshotFileMeta
+		data []byte
+	}
+	var pairs []snapPair
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return rerr
+		}
+		if d.IsDir() {
+			if skipSnapshotPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if skipSnapshotPath(rel) {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		pairs = append(pairs, snapPair{
+			meta: snapshotFileMeta{Path: filepath.ToSlash(rel), Size: int64(len(data)), SHA256: sha256Hex(data)},
+			data: data,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, core.Wrap(core.KindIO, err, "collect embedded snapshot files")
+	}
+	sort.Slice(pairs, func(i, j int) bool { return pairs[i].meta.Path < pairs[j].meta.Path })
+	manifest := embeddedSnapshotManifest{
+		FormatVersion: embeddedSnapshotVersion,
+		CreatedAtMS:   time.Now().UnixMilli(),
+		CheckpointLSN: uint64(db.lastLSN),
+		Files:         make([]snapshotFileMeta, len(pairs)),
+	}
+	filesData := make([][]byte, len(pairs))
+	for i, p := range pairs {
+		manifest.Files[i] = p.meta
+		filesData[i] = p.data
+	}
+	return encodeEmbeddedSnapshot(manifest, filesData)
+}
+
+func encodeEmbeddedSnapshot(manifest embeddedSnapshotManifest, filesData [][]byte) ([]byte, error) {
+	// Align payload order with manifest.Files order: filesData must already match
+	// manifest.Files indexes. (buildSnapshotBytes pairs them in one pass.)
+	if len(filesData) != len(manifest.Files) {
+		return nil, core.Newf(core.KindInternal, "snapshot manifest/payload mismatch")
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, core.Wrap(core.KindInternal, err, "encode snapshot manifest")
+	}
+	total := len(embeddedSnapshotMagic) + 4 + len(manifestJSON) + 32
+	for _, b := range filesData {
+		total += len(b)
+	}
+	buf := make([]byte, 0, total)
+	buf = append(buf, embeddedSnapshotMagic...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(manifestJSON)))
+	buf = append(buf, manifestJSON...)
+	for _, b := range filesData {
+		buf = append(buf, b...)
+	}
+	sum := sha256.Sum256(buf)
+	buf = append(buf, sum[:]...)
+	return buf, nil
+}
+
+func parseEmbeddedSnapshot(data []byte) (*embeddedSnapshotManifest, map[string][]byte, error) {
+	if len(data) < len(embeddedSnapshotMagic)+4+32 {
+		return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot too short")
+	}
+	if string(data[:len(embeddedSnapshotMagic)]) != embeddedSnapshotMagic {
+		return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot magic mismatch")
+	}
+	body := data[:len(data)-32]
+	want := data[len(data)-32:]
+	got := sha256.Sum256(body)
+	if !bytes.Equal(want, got[:]) {
+		return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot checksum mismatch")
+	}
+	off := len(embeddedSnapshotMagic)
+	mLen := int(binary.LittleEndian.Uint32(body[off : off+4]))
+	off += 4
+	if mLen <= 0 || off+mLen > len(body) {
+		return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot manifest length invalid")
+	}
+	var manifest embeddedSnapshotManifest
+	if err := json.Unmarshal(body[off:off+mLen], &manifest); err != nil {
+		return nil, nil, core.Wrap(core.KindCorrupt, err, "decode embedded snapshot manifest")
+	}
+	off += mLen
+	if manifest.FormatVersion != embeddedSnapshotVersion {
+		return nil, nil, core.Newf(core.KindCorrupt, "unsupported embedded snapshot format %d", manifest.FormatVersion)
+	}
+	files := make(map[string][]byte, len(manifest.Files))
+	for _, m := range manifest.Files {
+		if m.Size < 0 || int64(len(body))-int64(off) < m.Size {
+			return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot truncated file %q", m.Path)
+		}
+		rel := filepath.FromSlash(m.Path)
+		clean := filepath.Clean(rel)
+		if m.Path == "" || filepath.IsAbs(rel) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot unsafe path %q", m.Path)
+		}
+		raw := append([]byte(nil), body[off:off+int(m.Size)]...)
+		off += int(m.Size)
+		if sha256Hex(raw) != m.SHA256 {
+			return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot file %q checksum mismatch", m.Path)
+		}
+		files[filepath.ToSlash(clean)] = raw
+	}
+	if off != len(body) {
+		return nil, nil, core.Newf(core.KindCorrupt, "embedded snapshot trailing bytes")
+	}
+	return &manifest, files, nil
+}
+
+func writeSnapshotFile(dest string, data []byte) error {
+	if dest == "" {
+		return core.Newf(core.KindValidation, "snapshot destination is required")
+	}
+	abs, err := filepath.Abs(dest)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return core.Wrap(core.KindIO, err, "create snapshot dir")
+	}
+	tmp := abs + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return core.Wrap(core.KindIO, err, "create snapshot temp")
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return core.Wrap(core.KindIO, err, "write snapshot temp")
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return core.Wrap(core.KindIO, err, "sync snapshot temp")
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, abs); err != nil {
+		_ = os.Remove(tmp)
+		return core.Wrap(core.KindIO, err, "rename snapshot")
+	}
+	return nil
+}
+
+func snapshotFingerprintPath(runtimeDir string) string {
+	return filepath.Join(runtimeDir, ".snapshot.sha256")
+}
+
+func writeSnapshotFingerprint(runtimeDir string, data []byte) error {
+	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(snapshotFingerprintPath(runtimeDir), []byte(sha256Hex(data)), 0o600)
+}
+
+func readSnapshotFingerprint(runtimeDir string) (string, error) {
+	b, err := os.ReadFile(snapshotFingerprintPath(runtimeDir))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// ExportBytes returns a single-file .mkdoc snapshot of the database state after
+// checkpointing the WAL and data files.
+func (db *EmbeddedDB) ExportBytes() ([]byte, error) {
+	if db == nil {
+		return nil, core.Newf(core.KindValidation, "nil embedded database")
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil, os.ErrClosed
+	}
+	if db.disk == nil {
+		return nil, core.Newf(core.KindUnsupported, "in-memory embedded database cannot be exported; use OpenEmbedded/OpenFile")
+	}
+	if err := db.checkpointForExportLocked(); err != nil {
+		return nil, err
+	}
+	return db.buildSnapshotBytes()
+}
+
+func (db *EmbeddedDB) checkpointForExportLocked() error {
+	if db.wal != nil {
+		if err := db.wal.Sync(); err != nil {
+			return err
+		}
+		if db.walErr != nil {
+			return db.walErr
+		}
+	}
+	if db.disk != nil {
+		checkpointed := make(map[*doc.CollectionHandle]bool)
+		for _, h := range db.handles {
+			if !checkpointed[h] {
+				checkpointed[h] = true
+				if mgr, ok := h.Hooks.Index.(*index.Manager); ok && mgr != nil {
+					if err := mgr.Checkpoint(); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := db.disk.FlushUpTo(db.lastLSN); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ExportFile writes a single-file .mkdoc snapshot of the database to dest
+// atomically (safe to copy/backup or open with OpenFile).
+func (db *EmbeddedDB) ExportFile(dest string) error {
+	data, err := db.ExportBytes()
+	if err != nil {
+		return err
+	}
+	if err := writeSnapshotFile(dest, data); err != nil {
+		return err
+	}
+	if db.snapshotPath != "" {
+		absDest, _ := filepath.Abs(dest)
+		absSnap, _ := filepath.Abs(db.snapshotPath)
+		if absDest == absSnap {
+			_ = writeSnapshotFingerprint(db.Path, data)
+		}
+	}
+	return nil
+}
+
+func extractSnapshotToRuntime(data []byte, runtimeDir string) (*embeddedSnapshotManifest, error) {
+	manifest, files, err := parseEmbeddedSnapshot(data)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint := sha256Hex(data)
+	if fp, ferr := readSnapshotFingerprint(runtimeDir); ferr == nil && fp == fingerprint {
+		if _, serr := os.Stat(runtimeDir); serr == nil {
+			// Reuse the runtime dir so a sidecar WAL from a crashed session can
+			// be replayed on top of the same snapshot.
+			return manifest, nil
+		}
+	}
+	if err := os.RemoveAll(runtimeDir); err != nil {
+		return nil, core.Wrap(core.KindIO, err, "reset snapshot runtime dir")
+	}
+	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+		return nil, core.Wrap(core.KindIO, err, "create snapshot runtime dir")
+	}
+	for rel, raw := range files {
+		dest := filepath.Join(runtimeDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return nil, core.Wrap(core.KindIO, err, "create snapshot file dir")
+		}
+		tmp := dest + ".tmp"
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+			return nil, core.Wrap(core.KindIO, err, "write snapshot file")
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			return nil, core.Wrap(core.KindIO, err, "rename snapshot file")
+		}
+	}
+	if err := writeSnapshotFingerprint(runtimeDir, data); err != nil {
+		return nil, core.Wrap(core.KindIO, err, "write snapshot fingerprint")
+	}
+	return manifest, nil
+}
+
+// OpenFile opens (or creates the runtime for) a single-file .mkdoc snapshot.
+// The snapshot is extracted into a sidecar runtime directory `<path>.d`; the
+// runtime keeps its sidecar WAL under `<path>.d/.embedded/wal` for crash
+// recovery, and graceful Close checkpoints and writes the updated snapshot back.
+func OpenFile(path string) (*EmbeddedDB, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, core.Newf(core.KindValidation, "snapshot path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, core.Newf(core.KindNotFound, "snapshot %q not found", path)
+		}
+		return nil, core.Wrap(core.KindIO, err, "read snapshot")
+	}
+	runtimeDir := abs + ".d"
+	if _, err := extractSnapshotToRuntime(data, runtimeDir); err != nil {
+		return nil, err
+	}
+	db, err := openEmbeddedAt(runtimeDir)
+	if err != nil {
+		return nil, err
+	}
+	db.snapshotPath = abs
+	return db, nil
+}
+
+// --- browser persistence adapter (OPFS/IndexedDB stub + test fake) ---
+
+// BrowserStorageAdapter is the persistence seam for WASM/browser builds where
+// the runtime keeps an in-memory/OPFS VFS and snapshots are persisted by the
+// host (OPFS sync handle or IndexedDB blob).
+type BrowserStorageAdapter interface {
+	LoadSnapshot(name string) ([]byte, bool, error)
+	SaveSnapshot(name string, data []byte) error
+	DeleteSnapshot(name string) error
+}
+
+// MemoryBrowserAdapter is an in-memory BrowserStorageAdapter test fake.
+type MemoryBrowserAdapter struct {
+	mu      sync.Mutex
+	data    map[string][]byte
+	saves   int
+	loads   int
+	deletes int
+}
+
+func NewMemoryBrowserAdapter() *MemoryBrowserAdapter {
+	return &MemoryBrowserAdapter{data: make(map[string][]byte)}
+}
+
+func (m *MemoryBrowserAdapter) LoadSnapshot(name string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loads++
+	raw, ok := m.data[name]
+	if !ok {
+		return nil, false, nil
+	}
+	return append([]byte(nil), raw...), true, nil
+}
+
+func (m *MemoryBrowserAdapter) SaveSnapshot(name string, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.saves++
+	m.data[name] = append([]byte(nil), data...)
+	return nil
+}
+
+func (m *MemoryBrowserAdapter) DeleteSnapshot(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletes++
+	delete(m.data, name)
+	return nil
+}
+
+// Usage counts for tests/observability.
+func (m *MemoryBrowserAdapter) Stats() (loads, saves, deletes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loads, m.saves, m.deletes
+}
+
+func browserRuntimeDir(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return filepath.Join(os.TempDir(), "mkdoc-browser-"+hex.EncodeToString(sum[:8]))
+}
+
+// OpenBrowserEmbedded opens or creates a browser-persisted database through a
+// BrowserStorageAdapter. Closing saves a fresh snapshot via adapter.SaveSnapshot.
+func OpenBrowserEmbedded(name string, adapter BrowserStorageAdapter) (*EmbeddedDB, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, core.Newf(core.KindValidation, "browser database name is required")
+	}
+	if adapter == nil {
+		return nil, core.Newf(core.KindValidation, "browser storage adapter is required")
+	}
+	runtimeDir := browserRuntimeDir(name)
+	data, ok, err := adapter.LoadSnapshot(name)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if _, err := extractSnapshotToRuntime(data, runtimeDir); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := os.RemoveAll(runtimeDir); err != nil {
+			return nil, err
+		}
+	}
+	db, err := openEmbeddedAt(runtimeDir)
+	if err != nil {
+		return nil, err
+	}
+	db.browserAdapter = adapter
+	db.browserName = name
+	return db, nil
+}
+
+// PersistBrowserSnapshot writes the current database snapshot through the
+// attached browser adapter without closing the handle.
+func (db *EmbeddedDB) PersistBrowserSnapshot() error {
+	if db == nil || db.browserAdapter == nil {
+		return core.Newf(core.KindValidation, "no browser storage adapter attached")
+	}
+	data, err := db.ExportBytes()
+	if err != nil {
+		return err
+	}
+	return db.browserAdapter.SaveSnapshot(db.browserName, data)
 }

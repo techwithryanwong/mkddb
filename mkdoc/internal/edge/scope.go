@@ -415,3 +415,76 @@ func (e *ScopeEngine) Evaluate(namespace string, change Change, before, after co
 }
 
 func (e *ScopeEngine) AuthzEpoch() uint64 { return e.epoch() }
+
+// Get returns the current scope definition for (client, id).
+func (e *ScopeEngine) Get(client, id string) (Scope, bool) {
+	if e == nil {
+		return Scope{}, false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	sc := e.scopes[scopeKey{client, id}]
+	if sc == nil {
+		return Scope{}, false
+	}
+	return cloneScopeDefinition(sc.spec.Definition), true
+}
+
+// List returns all scope definitions owned by client sorted by scope id.
+func (e *ScopeEngine) List(client string) []Scope {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]Scope, 0)
+	for k, sc := range e.scopes {
+		if k.client != client {
+			continue
+		}
+		out = append(out, cloneScopeDefinition(sc.spec.Definition))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Delete removes a persisted scope definition for (client, id).
+func (e *ScopeEngine) Delete(ctx context.Context, client, id string) error {
+	if e == nil {
+		return core.Newf(core.KindNotFound, "scope %q not found", id)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	key := scopeKey{client, id}
+	sc := e.scopes[key]
+	if sc == nil {
+		return core.Newf(core.KindNotFound, "scope %q not found", id)
+	}
+	if e.store != nil {
+		idBytes, _ := json.Marshal([]string{client, id})
+		filter, err := doc.CompileFilterDocument(core.Document{{Key: "_id", Value: core.Value{Kind: core.KindString, Str: string(idBytes)}}})
+		if err != nil {
+			return err
+		}
+		if _, err := e.store.DeleteOne(ctx, filter); err != nil {
+			return err
+		}
+	}
+	delete(e.scopes, key)
+	for coll := range sc.collections {
+		delete(e.coverage[coll], key)
+		if len(e.coverage[coll]) == 0 {
+			delete(e.coverage, coll)
+		}
+	}
+	return nil
+}
+
+func cloneScopeDefinition(def Scope) Scope {
+	out := Scope{ID: def.ID, Hash: def.Hash, Collections: make(map[string]ScopeCollection, len(def.Collections))}
+	for name, c := range def.Collections {
+		c.Fields = append([]string(nil), c.Fields...)
+		out.Collections[name] = c
+	}
+	return out
+}

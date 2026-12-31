@@ -1,6 +1,29 @@
 package server
 
-import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/doc"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/observe"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/protocol"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/security"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/txn"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/wal"
+)
 
 // NodeMode is the server's cluster role.
 type NodeMode uint8
@@ -12,23 +35,804 @@ const (
 	ModeRouter
 )
 
-// Bootstrap wires and starts a node.
-//
-// TODO(M5):
-//   - parse config (file + env + flags) into core.Config (DefaultConfig defaults)
-//   - acquire an exclusive lock on the data dir (flock) — error if another
-//     process owns it
-//   - open storage (WAL recovery first), open catalog, start background workers
-//     (checkpoint, MVCC GC, vacuum/compaction, TTL sweeper, tiering)
-//   - mode dispatch: --mode standalone | replset | shard | router
-//   - memory: set GOMEMLIMIT to ~85% of the container/cgroup memory limit (or
-//     Config.MemoryBudgetBytes + overhead) and size the page cache/warm block
-//     cache/result caches from Config.MemoryBudgetBytes so budgets kick in before
-//     the Go runtime is OOM-killed
-//   - secure defaults: bind 127.0.0.1 unless explicitly overridden; non-loopback
-//     listeners must have auth (and TLS unless explicitly disabled with a warning)
-//   - start listeners; log "waiting for connections"; install signal handlers
-//   - clean shutdown: stop accepting, drain in-flight, checkpoint, release lock
+// Node is a running mkdocd daemon.
+type Node struct {
+	Mode             NodeMode
+	Config           core.Config
+	Options          Options
+	Disk             *storage.DiskEngine
+	Catalog          *doc.Catalog
+	WAL              *wal.WAL
+	Users            *security.UserStore
+	Audit            *security.AuditLog
+	AuthState        security.BootstrapState
+	Runtime          *Runtime
+	Listeners        []*protocol.Listener
+	Warnings         []string
+	MemoryLimitBytes int64
+	StartedAt        time.Time
+	// Replica is non-nil in mode replset (M8-08).
+	Replica *ReplicaWiring
+	// Shard is non-nil in mode shard (M9-06).
+	Shard *ShardNodeWiring
+	// Router is non-nil in mode router (M9-06).
+	Router *RouterWiring
+	// Purges is the admin purge/revocation service (M11-09).
+	Purges *PurgeService
+	// Metrics is the node's Prometheus/OTel-compatible metrics registry; it is
+	// wired into storage, WAL, query execution and the command runtime (M12-09).
+	Metrics *observe.MetricsRegistry
+
+	oplogHook     doc.OplogHook
+	lock          *dataDirLock
+	reloader      *security.CertReloader
+	service       *docService
+	tlsConfig     *tls.Config
+	ctx           context.Context
+	cancel        context.CancelFunc
+	workersCancel context.CancelFunc
+	workersWG     sync.WaitGroup
+	acceptWG      sync.WaitGroup
+	acceptErr     chan error
+	warnMu        sync.Mutex
+
+	walMu   sync.Mutex
+	walErr  error
+	lastLSN core.LSN
+
+	shutdownOnce sync.Once
+	shutdownErr  error
+	stoppedCh    chan struct{}
+}
+
+// StartNode validates options, acquires the data-dir flock, opens storage with
+// WAL recovery, starts background workers and listeners, and returns the
+// running node. Call Shutdown to drain, checkpoint and release the lock.
+func StartNode(opts Options) (*Node, error) {
+	if !opts.validated {
+		if err := opts.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Mode != ModeStandalone && opts.Mode != ModeReplicaSet &&
+		opts.Mode != ModeShard && opts.Mode != ModeRouter {
+		return nil, core.Newf(core.KindUnsupported, "unknown server mode %q", opts.Mode)
+	}
+	cfg := opts.Config
+	dataDir := cfg.DataDir
+	if strings.TrimSpace(dataDir) == "" {
+		return nil, core.Newf(core.KindValidation, "data_dir must not be empty")
+	}
+	cfg.DataDir = dataDir
+	lock, err := acquireDataDirLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	n := &Node{
+		Mode:      opts.Mode,
+		Config:    cfg,
+		Options:   opts,
+		lock:      lock,
+		StartedAt: time.Now(),
+		stoppedCh: make(chan struct{}),
+	}
+	n.ctx, n.cancel = context.WithCancel(context.Background())
+	success := false
+	defer func() {
+		if !success {
+			_ = n.abortStart()
+		}
+	}()
+
+	// Credential store + secure-default policy evaluation (docs/SECURITY.md §1).
+	users, err := security.OpenUserStore(filepath.Join(dataDir, "users.json"))
+	if err != nil {
+		return nil, err
+	}
+	n.Users = users
+	loopback := AllLoopback(cfg.Listen)
+	tlsEnabled := opts.TLSCert != "" && opts.TLSKey != ""
+	policy := security.BootstrapPolicy{
+		Loopback:            loopback,
+		TLSEnabled:          tlsEnabled,
+		AuthDisabled:        opts.AuthMode == AuthDisabled,
+		InsecureAllowRemote: opts.InsecureAllowRemote,
+	}
+	authBoot, err := security.NewAuthBootstrap(users, policy)
+	if err != nil {
+		return nil, err
+	}
+	state := authBoot.State()
+	authRequired := state.AuthRequired
+	switch opts.AuthMode {
+	case AuthRequired:
+		authRequired = true
+	case AuthDisabled:
+		authRequired = false
+	}
+	n.AuthState = state
+	if state.InsecureOverride {
+		n.addWarning("non-loopback listener started without auth+TLS via --insecure-allow-remote")
+	}
+
+	// TLS config with hot-reload support.
+	if tlsEnabled {
+		tlsCfg, reloader, terr := security.BuildServerConfigWithReloader(security.TLSConfig{
+			CertPath:          opts.TLSCert,
+			KeyPath:           opts.TLSKey,
+			ClientCAPath:      opts.TLSCA,
+			RequireClientCert: opts.TLSRequireClientCert,
+		})
+		if terr != nil {
+			return nil, terr
+		}
+		n.tlsConfig = tlsCfg
+		n.reloader = reloader
+	}
+
+	// Tamper-evident audit log; insecure override is recorded on every start.
+	audit, err := security.NewAuditLog(security.AuditConfig{Path: filepath.Join(dataDir, "audit.log")})
+	if err != nil {
+		return nil, err
+	}
+	n.Audit = audit
+	if state.InsecureOverride {
+		if err := audit.EmitConfig("mkdocd", "", "startup", "listener", "insecure_remote_allowed", map[string]any{
+			"mode":   opts.Mode.String(),
+			"listen": cfg.Listen,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	// Memory limit: ~85% of the cgroup/container cap, else MemoryBudgetBytes +
+	// overhead, so GC keeps heap under the container limit before budgets trip.
+	cgroupLimit := ReadCgroupMemoryLimit()
+	memLimit := ComputeGOMEMLIMIT(cgroupLimit, cfg.MemoryBudgetBytes)
+	n.MemoryLimitBytes = memLimit
+	if memLimit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(memLimit)
+	}
+
+	// Open catalog (DDL crash reconcile) then DiskEngine (WAL recovery first).
+	metrics := observe.NewMetricsRegistry()
+	n.Metrics = metrics
+	catalog, err := doc.OpenCatalog(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	n.Catalog = catalog
+	disk, err := storage.OpenDiskEngineWithOptions(cfg, storage.DiskEngineOptions{
+		Metrics: metrics,
+		WALRecovery: storage.WALRecoveryFunc(func(engine *storage.DiskEngine) error {
+			_, rerr := restoreWAL(engine, catalog, dataDir)
+			return rerr
+		}),
+	})
+	if err != nil {
+		return nil, err
+	}
+	n.Disk = disk
+	w, err := wal.Open(dataDir, wal.Options{SegmentBytes: cfg.WALSegmentBytes, Metrics: metrics})
+	if err != nil {
+		return nil, err
+	}
+	n.WAL = w
+	n.lastLSN = max(disk.LastCheckpoint(), w.LastLSN())
+
+	// Document engine behind the protocol seam.
+	n.service = newDocService(n)
+	var engine protocol.Engine = n.service
+	var replica *ReplicaWiring
+	if opts.Mode == ModeReplicaSet {
+		replica, err = newReplicaWiring(n, opts)
+		if err != nil {
+			return nil, err
+		}
+		n.Replica = replica
+		engine = replica.Engine()
+	}
+	if opts.Mode == ModeShard {
+		shardWiring, serr := newShardNodeWiring(n, opts)
+		if serr != nil {
+			return nil, serr
+		}
+		n.Shard = shardWiring
+		engine = shardWiring.Engine()
+	}
+	if opts.Mode == ModeRouter {
+		routerWiring, rerr := newRouterWiring(n, opts)
+		if rerr != nil {
+			return nil, rerr
+		}
+		n.Router = routerWiring
+		engine = routerWiring.Engine()
+	}
+	purgeService, err := NewPurgeService(PurgeServiceConfig{
+		Config:  n.Config,
+		DataDir: dataDir,
+		Disk:    n.Disk,
+		Catalog: n.Catalog,
+		Audit:   n.Audit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	n.Purges = purgeService
+	rtCfg := RuntimeConfig{
+		Workers:        opts.Workers,
+		MaxConnections: cfg.MaxConnections,
+		CommandPool: CommandPoolConfig{
+			MaxActive: opts.CommandPoolSize,
+			MaxWait:   opts.CommandPoolTimeout,
+		},
+		ShardCount: 1,
+		Metrics:    metrics,
+	}
+	rt := NewRuntime(rtCfg)
+	rt.Engine = engine
+	helloCfg := &protocol.HelloConfig{
+		Version:           "8.0.0-mkdoc",
+		GitVersion:        "mkdoc",
+		MaxBsonObjectSize: cfg.DocMaxBytes,
+	}
+	if replica != nil {
+		helloCfg.Dynamic = replica.HelloDynamic()
+	}
+	rt.Mongo = protocol.MongoConfig{
+		Auth: &protocol.AuthConfig{
+			Required: authRequired,
+			Lookup:   scramLookup(users),
+		},
+		Hello: helloCfg,
+	}
+	if err := rt.Start(); err != nil {
+		return nil, err
+	}
+	n.Runtime = rt
+
+	// Listeners (loopback default; TLS when configured).
+	for _, addr := range cfg.Listen {
+		ln, lerr := protocol.Listen(protocol.ListenerConfig{
+			Bind:           addr,
+			Workers:        opts.Workers,
+			MaxConnections: cfg.MaxConnections,
+			TLS:            tlsEnabled,
+			TLSConfig:      n.tlsConfig,
+		})
+		if lerr != nil {
+			return nil, lerr
+		}
+		n.Listeners = append(n.Listeners, ln)
+	}
+	n.acceptErr = make(chan error, len(n.Listeners)+1)
+	for _, ln := range n.Listeners {
+		n.acceptWG.Add(1)
+		go func(l *protocol.Listener) {
+			defer n.acceptWG.Done()
+			if aerr := n.Runtime.ServeListener(n.ctx, l); aerr != nil {
+				select {
+				case n.acceptErr <- aerr:
+				default:
+				}
+			}
+		}(ln)
+		n.logf("mkdocd: waiting for connections on %s", ln.Addr())
+	}
+
+	if cfg.BackgroundMaintenance {
+		n.startBackgroundWorkers()
+	}
+	success = true
+	return n, nil
+}
+
+// Bootstrap wires and starts a node and blocks until graceful shutdown. It is
+// kept for callers that start a node directly with a core.Config.
 func Bootstrap(mode NodeMode, cfg core.Config) error {
-	panic("TODO(M5): node bootstrap")
+	opts := DefaultOptions()
+	opts.Config = cfg
+	opts.Mode = mode
+	n, err := StartNode(opts)
+	if err != nil {
+		return err
+	}
+	<-n.stoppedCh
+	return n.ShutdownError()
+}
+
+// ShutdownError returns the combined error from the last Shutdown.
+func (n *Node) ShutdownError() error { return n.shutdownErr }
+
+func (n *Node) logf(format string, args ...any) {
+	log.Printf(format, args...)
+}
+
+func (n *Node) addWarning(msg string) {
+	n.warnMu.Lock()
+	n.Warnings = append(n.Warnings, msg)
+	n.warnMu.Unlock()
+	log.Printf("mkdocd: WARNING: %s", msg)
+}
+
+func scramLookup(users *security.UserStore) protocol.SCRAMLookup {
+	return func(username, source string) (protocol.SCRAMCredential, bool, error) {
+		if source == "" {
+			source = "admin"
+		}
+		cred, ok, err := users.GetSCRAM(username, source)
+		if err != nil || !ok {
+			return protocol.SCRAMCredential{}, ok, err
+		}
+		return protocol.SCRAMCredential{
+			Salt:       append([]byte(nil), cred.Salt...),
+			Iterations: cred.Iterations,
+			StoredKey:  append([]byte(nil), cred.StoredKey...),
+			ServerKey:  append([]byte(nil), cred.ServerKey...),
+		}, true, nil
+	}
+}
+
+// Addrs returns the bound listener addresses.
+func (n *Node) Addrs() []net.Addr {
+	out := make([]net.Addr, 0, len(n.Listeners))
+	for _, ln := range n.Listeners {
+		if a := ln.Addr(); a != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Addr returns the first bound listener address.
+func (n *Node) Addr() net.Addr {
+	if len(n.Listeners) == 0 {
+		return nil
+	}
+	return n.Listeners[0].Addr()
+}
+
+// Engine returns the protocol engine (runtime admission + doc service).
+func (n *Node) Engine() protocol.Engine { return n.Runtime }
+
+// Execute encodes a command document and runs it through the runtime.
+func (n *Node) Execute(ctx context.Context, db, cmd string, args core.Document) (core.Document, error) {
+	raw, err := encodeBSONDoc(args)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := n.Runtime.RunCommand(ctx, nil, db, cmd, protocol.WireDoc(raw))
+	if err != nil {
+		return nil, err
+	}
+	return decodeBSONDoc(reply)
+}
+
+// Reload reloads TLS certificates (SIGHUP).
+func (n *Node) Reload() error {
+	if n.reloader == nil {
+		return nil
+	}
+	return n.reloader.Reload()
+}
+
+// Wait blocks until Shutdown completes.
+func (n *Node) Wait() { <-n.stoppedCh }
+
+// AcceptErrors returns errors from listener accept loops.
+func (n *Node) AcceptErrors() <-chan error { return n.acceptErr }
+
+// reopenWAL reloads the node WAL after an out-of-band writer (catalog DDL
+// append) has advanced the shared segment files, so this handle resumes at the
+// current segment tail instead of overwriting the DDL frame.
+func (n *Node) reopenWAL() error {
+	n.walMu.Lock()
+	defer n.walMu.Unlock()
+	if n.walErr != nil {
+		return n.walErr
+	}
+	if n.WAL != nil {
+		_ = n.WAL.Close()
+		n.WAL = nil
+	}
+	w, err := wal.Open(n.Config.DataDir, wal.Options{SegmentBytes: n.Config.WALSegmentBytes})
+	if err != nil {
+		n.walErr = err
+		return err
+	}
+	n.WAL = w
+	if lsn := w.LastLSN(); lsn > n.lastLSN {
+		n.lastLSN = lsn
+	}
+	return nil
+}
+
+func (n *Node) abortStart() error {
+	var errs []error
+	if n.cancel != nil {
+		n.cancel()
+	}
+	for _, ln := range n.Listeners {
+		errs = append(errs, ln.Close())
+	}
+	if n.Runtime != nil {
+		errs = append(errs, n.Runtime.Shutdown(context.Background()))
+	}
+	if n.Replica != nil {
+		errs = append(errs, n.Replica.Close(context.Background()))
+	}
+	if n.Shard != nil {
+		errs = append(errs, n.Shard.Close(context.Background()))
+	}
+	if n.Router != nil {
+		errs = append(errs, n.Router.Close())
+	}
+	if n.Purges != nil {
+		errs = append(errs, n.Purges.Close())
+	}
+	if n.service != nil {
+		errs = append(errs, n.service.Close())
+	}
+	if n.WAL != nil {
+		errs = append(errs, n.WAL.Close())
+	}
+	if n.Disk != nil {
+		errs = append(errs, n.Disk.Close())
+	}
+	if n.Audit != nil {
+		errs = append(errs, n.Audit.Close())
+	}
+	if n.lock != nil {
+		errs = append(errs, n.lock.Release())
+	}
+	return errors.Join(errs...)
+}
+
+// Shutdown stops accepting, drains in-flight requests and workers, checkpoints
+// storage, closes the WAL/disk/audit log and releases the data-dir lock.
+func (n *Node) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	n.shutdownOnce.Do(func() {
+		var errs []error
+		if n.cancel != nil {
+			n.cancel()
+		}
+		if n.workersCancel != nil {
+			n.workersCancel()
+			n.workersWG.Wait()
+		}
+		for _, ln := range n.Listeners {
+			if err := ln.Shutdown(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			n.acceptWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			errs = append(errs, ctx.Err())
+		}
+		// Graceful replica stepdown: relinquish Raft leadership before storage and
+		// transport close so remaining voters fail over promptly.
+		if n.Replica != nil {
+			if err := n.Replica.Close(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Shard != nil {
+			if err := n.Shard.Close(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Router != nil {
+			if err := n.Router.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Purges != nil {
+			if err := n.Purges.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Runtime != nil {
+			if err := n.Runtime.Shutdown(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.service != nil {
+			if err := n.service.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		// Graceful checkpoint: flush storage through the last committed LSN
+		// before closing the WAL so recovery starts from a clean checkpoint.
+		if n.WAL != nil {
+			if err := n.WAL.Sync(); err != nil {
+				errs = append(errs, err)
+			}
+			if n.Disk != nil {
+				lsn := n.WAL.LastLSN()
+				if n.lastLSN > lsn {
+					lsn = n.lastLSN
+				}
+				if lsn > 0 {
+					if err := n.Disk.FlushUpTo(lsn); err != nil {
+						errs = append(errs, err)
+					}
+				}
+			}
+			if err := n.WAL.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Disk != nil {
+			if err := n.Disk.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.Audit != nil {
+			if err := n.Audit.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if n.lock != nil {
+			if err := n.lock.Release(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		n.shutdownErr = errors.Join(errs...)
+		close(n.stoppedCh)
+	})
+	return n.shutdownErr
+}
+
+// --- GOMEMLIMIT computation (task M5-13) ---
+
+const (
+	gomemlimitPercent          = 85
+	minFallbackOverheadBytes   = int64(64 << 20)
+	cgroupV1UnlimitedThreshold = int64(1) << 62
+)
+
+// ComputeGOMEMLIMIT returns the Go runtime memory limit (GOMEMLIMIT) in bytes.
+// Prefer ~85% of the cgroup/container memory limit; when no cgroup limit is
+// detectable fall back to MemoryBudgetBytes + overhead (max(64 MiB, budget/4)).
+// Returns 0 when neither is available (leave runtime default).
+func ComputeGOMEMLIMIT(cgroupMemoryLimit, budgetBytes int64) int64 {
+	if cgroupMemoryLimit > 0 {
+		q := cgroupMemoryLimit / 100
+		r := cgroupMemoryLimit % 100
+		return q*gomemlimitPercent + r*gomemlimitPercent/100
+	}
+	if budgetBytes > 0 {
+		overhead := budgetBytes / 4
+		if overhead < minFallbackOverheadBytes {
+			overhead = minFallbackOverheadBytes
+		}
+		if budgetBytes > math.MaxInt64-overhead {
+			return math.MaxInt64
+		}
+		return budgetBytes + overhead
+	}
+	return 0
+}
+
+func readLimitFile(path string) (int64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return 0, false
+	}
+	if text == "max" {
+		return 0, true
+	}
+	n, err := parseInt64(text)
+	if err != nil {
+		return 0, false
+	}
+	if n <= 0 || n > cgroupV1UnlimitedThreshold {
+		return 0, true
+	}
+	return n, true
+}
+
+func parseInt64(s string) (int64, error) {
+	var n int64
+	var err error
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("invalid integer %q", s)
+		}
+		if n > (math.MaxInt64-int64(r-'0'))/10 {
+			return 0, fmt.Errorf("integer overflow %q", s)
+		}
+		n = n*10 + int64(r-'0')
+	}
+	if s == "" {
+		return 0, fmt.Errorf("empty integer")
+	}
+	return n, err
+}
+
+// ReadCgroupMemoryLimitFrom reads a cgroup v2 (memory.max) or v1
+// (memory/memory.limit_in_bytes) limit under root. Returns 0 for unlimited or
+// when no limit file exists.
+func ReadCgroupMemoryLimitFrom(root string) int64 {
+	if lim, ok := readLimitFile(filepath.Join(root, "memory.max")); ok {
+		return lim
+	}
+	if lim, ok := readLimitFile(filepath.Join(root, "memory", "memory.limit_in_bytes")); ok {
+		return lim
+	}
+	return 0
+}
+
+// ReadCgroupMemoryLimit discovers the process cgroup memory limit from v2/v1
+// filesystem paths. Returns 0 when unlimited or undetectable.
+func ReadCgroupMemoryLimit() int64 {
+	if data, err := os.ReadFile("/proc/self/cgroup"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			parts := strings.Split(strings.TrimSpace(line), ":")
+			if len(parts) == 3 && parts[0] == "0" {
+				rel := strings.TrimPrefix(parts[2], "/")
+				if rel != "" {
+					if lim, ok := readLimitFile(filepath.Join("/sys/fs/cgroup", rel, "memory.max")); ok {
+						return lim
+					}
+				}
+			}
+		}
+	}
+	if lim, ok := readLimitFile("/sys/fs/cgroup/memory.max"); ok {
+		return lim
+	}
+	if lim, ok := readLimitFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"); ok {
+		return lim
+	}
+	return 0
+}
+
+// --- background workers (checkpoint, GC, vacuum/compaction, TTL, tiering) ---
+
+type checkpointStorageAdapter struct {
+	disk *storage.DiskEngine
+}
+
+func (a checkpointStorageAdapter) FlushUpTo(lsn core.LSN) error {
+	return a.disk.FlushUpTo(lsn)
+}
+
+func (a checkpointStorageAdapter) LastCheckpoint() wal.Checkpoint {
+	return wal.Checkpoint{LSN: a.disk.LastCheckpoint()}
+}
+
+func (n *Node) startBackgroundWorkers() {
+	ctx, cancel := context.WithCancel(n.ctx)
+	n.workersCancel = cancel
+
+	// Checkpoint coordinator (WAL flush + manifest checkpoint + segment delete).
+	n.workersWG.Add(1)
+	go func() {
+		defer n.workersWG.Done()
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				n.runCheckpointOnce()
+			}
+		}
+	}()
+
+	// MVCC snapshot registry GC sweeper.
+	snaps := txn.NewSnapshotRegistry()
+	n.workersWG.Add(1)
+	go func() {
+		defer n.workersWG.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				snaps.Sweep()
+			}
+		}
+	}()
+
+	// Vacuum/compaction worker (warm block reclamation).
+	n.workersWG.Add(1)
+	go func() {
+		defer n.workersWG.Done()
+		ticker := time.NewTicker(45 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if names, err := n.Disk.ListCollections(); err == nil {
+					for _, name := range names {
+						_, _ = n.Disk.CompactWarm(name)
+					}
+				}
+			}
+		}
+	}()
+
+	// TTL sweeper across collections with TTL indexes.
+	n.workersWG.Add(1)
+	go func() {
+		defer n.workersWG.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = n.service.ttlSweepOnce(ctx, time.Now().UnixMilli())
+			}
+		}
+	}()
+
+	// Tiering lifecycle worker.
+	heat := storage.NewHeatTracker(60)
+	n.workersWG.Add(1)
+	go func() {
+		defer n.workersWG.Done()
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				names, err := n.Disk.ListCollections()
+				if err != nil {
+					continue
+				}
+				for _, name := range names {
+					job := &storage.TieringJob{
+						Policy:     storage.DefaultTierPolicy(),
+						Collection: name,
+						Store:      n.Disk,
+						Heat:       heat,
+						BatchSize:  64,
+					}
+					_ = job.RunBatch()
+				}
+			}
+		}
+	}()
+}
+
+func (n *Node) runCheckpointOnce() {
+	if n.WAL == nil || n.Disk == nil {
+		return
+	}
+	adapter := checkpointStorageAdapter{disk: n.Disk}
+	coord := wal.NewCoordinator(wal.DefaultCheckpointConfig(), adapter, n.WAL)
+	target := n.WAL.LastLSN()
+	if n.lastLSN > target {
+		target = n.lastLSN
+	}
+	if target <= 0 {
+		return
+	}
+	if _, err := coord.RunOnce(adapter, target); err != nil {
+		log.Printf("mkdocd: checkpoint failed: %v", err)
+	}
 }

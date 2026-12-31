@@ -30,6 +30,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
@@ -42,11 +43,14 @@ type WAL struct {
 	segmentBytes int64
 	segments     []SegmentInfo
 	active       *SegmentWriter
+	metrics      core.Metrics
 }
 
 type Options struct {
 	VFS          storage.VFS
 	SegmentBytes int64
+	// Metrics receives append/sync counters and latency histograms.
+	Metrics core.Metrics
 }
 
 // Open opens the node-level log under dataDir/wal and rebuilds the derived
@@ -61,7 +65,7 @@ func Open(dataDir string, options Options) (*WAL, error) {
 	if options.SegmentBytes < segmentHeaderSize || dataDir == "" {
 		return nil, core.Newf(core.KindValidation, "invalid WAL options")
 	}
-	w := &WAL{dir: filepath.Join(dataDir, "wal"), vfs: options.VFS, segmentBytes: options.SegmentBytes}
+	w := &WAL{dir: filepath.Join(dataDir, "wal"), vfs: options.VFS, segmentBytes: options.SegmentBytes, metrics: options.Metrics}
 	if err := w.vfs.MkdirAll(w.dir, 0700); err != nil {
 		return nil, storage.MapStorageError(err)
 	}
@@ -109,7 +113,23 @@ func Open(dataDir string, options Options) (*WAL, error) {
 	return w, nil
 }
 
-func (w *WAL) Append(r *Record) (core.LSN, error) {
+func (w *WAL) Append(r *Record) (lsn core.LSN, err error) {
+	start := time.Now()
+	if w.metrics != nil {
+		var size uint64
+		if r != nil {
+			size = uint64(FrameHeaderSize + recordCommonHeaderSize + len(r.Payload))
+		}
+		defer func() {
+			outcome := "ok"
+			if err != nil {
+				outcome = "error"
+			}
+			w.metrics.CounterAdd("mkdoc_wal_append_total", []core.Label{{Key: "result", Value: outcome}}, 1)
+			w.metrics.CounterAdd("mkdoc_wal_append_bytes_total", nil, size)
+			w.metrics.HistogramRecord("mkdoc_wal_append_seconds", nil, time.Since(start).Seconds())
+		}()
+	}
 	if w.active == nil {
 		return 0, os.ErrClosed
 	}
@@ -124,9 +144,9 @@ func (w *WAL) Append(r *Record) (core.LSN, error) {
 		if err := w.Sync(); err != nil {
 			return 0, err
 		}
-		next, err := openSegment(w.vfs, w.dir, w.active.ID+1, w.active.nextLSN, true, false)
-		if err != nil {
-			return 0, err
+		next, nerr := openSegment(w.vfs, w.dir, w.active.ID+1, w.active.nextLSN, true, false)
+		if nerr != nil {
+			return 0, nerr
 		}
 		closeErr := w.active.Close()
 		w.active = next
@@ -135,14 +155,25 @@ func (w *WAL) Append(r *Record) (core.LSN, error) {
 			return 0, err
 		}
 	}
-	lsn, err := w.active.Append(r)
+	lsn, err = w.active.Append(r)
 	if err == nil {
 		w.segments[len(w.segments)-1] = w.active.info()
 	}
 	return lsn, err
 }
 
-func (w *WAL) Sync() error {
+func (w *WAL) Sync() (err error) {
+	start := time.Now()
+	if w.metrics != nil {
+		defer func() {
+			outcome := "ok"
+			if err != nil {
+				outcome = "error"
+			}
+			w.metrics.CounterAdd("mkdoc_wal_sync_total", []core.Label{{Key: "result", Value: outcome}}, 1)
+			w.metrics.HistogramRecord("mkdoc_wal_sync_seconds", nil, time.Since(start).Seconds())
+		}()
+	}
 	if w.active == nil {
 		return os.ErrClosed
 	}

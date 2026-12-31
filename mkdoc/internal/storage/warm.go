@@ -46,6 +46,7 @@ type WarmOptions struct {
 	VFS        VFS
 	Cache      *PageCache
 	BlockBytes int
+	Encryption *EncryptionOptions
 }
 
 type warmLocation struct {
@@ -191,7 +192,7 @@ func (w *WarmTier) readBlockIndex(id uint64) (*warmBlock, error) {
 	}
 	count := le.Uint32(header[16:])
 	rawLen, compressedLen, indexLen := le.Uint32(header[24:]), le.Uint32(header[28:]), le.Uint32(header[32:])
-	if rawLen > core.MaxDocumentBytes || count == 0 || count > rawLen/5 || compressedLen == 0 || compressedLen > core.MaxDocumentBytes+(1<<20) || indexLen < warmBloomBytes+5 || indexLen > maxWarmMetadata || count > indexLen/2 {
+	if rawLen > core.MaxDocumentBytes || count == 0 || count > rawLen/5 || compressedLen == 0 || compressedLen > core.MaxDocumentBytes+(1<<20)+256 || indexLen < warmBloomBytes+5 || indexLen > maxWarmMetadata+256 || count > indexLen/2 {
 		return nil, core.Newf(core.KindCorrupt, "invalid warm block sizes")
 	}
 	payloadOffset := int64(warmHeaderSize) + int64(indexLen)
@@ -202,9 +203,16 @@ func (w *WarmTier) readBlockIndex(id uint64) (*warmBlock, error) {
 	if fi.Size() != payloadOffset+int64(compressedLen) {
 		return nil, core.Newf(core.KindCorrupt, "invalid warm block file size")
 	}
-	index := make([]byte, indexLen)
-	if err = warmRead(file, index, warmHeaderSize); err != nil {
+	indexRaw := make([]byte, indexLen)
+	if err = warmRead(file, indexRaw, warmHeaderSize); err != nil {
 		return nil, err
+	}
+	index, err := decryptBytes(w.options.Encryption, indexRaw)
+	if err != nil {
+		return nil, err
+	}
+	if len(index) > maxWarmMetadata {
+		return nil, core.Newf(core.KindCorrupt, "warm block metadata too large")
 	}
 	if le.Uint32(header[36:]) != Checksum(index) {
 		return nil, core.Newf(core.KindCorrupt, "warm block index checksum mismatch")
@@ -328,7 +336,15 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 	if len(index) > maxWarmMetadata {
 		return WarmBlockMeta{}, core.Newf(core.KindValidation, "warm block metadata too large")
 	}
+	indexPayload, err := encryptBytes(w.options.Encryption, index)
+	if err != nil {
+		return WarmBlockMeta{}, err
+	}
 	compressed := w.encoder.EncodeAll(raw, nil)
+	payload, err := encryptBytes(w.options.Encryption, compressed)
+	if err != nil {
+		return WarmBlockMeta{}, err
+	}
 	id := uint64(1)
 	if len(w.blocks) > 0 {
 		last := w.blocks[len(w.blocks)-1].meta.BlockID
@@ -337,8 +353,8 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 		}
 		id = last + 1
 	}
-	block.meta = WarmBlockMeta{id, uint32(len(docs)), uint32(len(compressed)), uint32(len(raw)), uint64(docs[0].Slot), docID}
-	block.dataOffset = int64(warmHeaderSize + len(index))
+	block.meta = WarmBlockMeta{id, uint32(len(docs)), uint32(len(payload)), uint32(len(raw)), uint64(docs[0].Slot), docID}
+	block.dataOffset = int64(warmHeaderSize + len(indexPayload))
 	block.dataCRC = Checksum(compressed)
 	var header [warmHeaderSize]byte
 	copy(header[:], warmMagic)
@@ -348,7 +364,7 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 	header[20], header[21] = byte(EncZstd), 1
 	le.PutUint32(header[24:], block.meta.RawLen)
 	le.PutUint32(header[28:], block.meta.CompressedLen)
-	le.PutUint32(header[32:], uint32(len(index)))
+	le.PutUint32(header[32:], uint32(len(indexPayload)))
 	le.PutUint32(header[36:], Checksum(index))
 	le.PutUint32(header[40:], block.dataCRC)
 	le.PutUint32(header[44:], Checksum(header[:44]))
@@ -361,10 +377,10 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 	defer w.options.VFS.Remove(temp)
 	err = warmWrite(file, header[:], 0)
 	if err == nil {
-		err = warmWrite(file, index, warmHeaderSize)
+		err = warmWrite(file, indexPayload, warmHeaderSize)
 	}
 	if err == nil {
-		err = warmWrite(file, compressed, block.dataOffset)
+		err = warmWrite(file, payload, block.dataOffset)
 	}
 	if err == nil {
 		err = MapStorageError(file.Sync())
@@ -412,10 +428,17 @@ func (w *WarmTier) rawBlock(block *warmBlock) ([]byte, error) {
 		if err = warmRead(file, b, block.dataOffset); err != nil {
 			return nil, err
 		}
-		if Checksum(b) != block.dataCRC {
+		plain, err := decryptBytes(w.options.Encryption, b)
+		if err != nil {
+			return nil, err
+		}
+		if len(plain) > core.MaxDocumentBytes+(1<<20) {
+			return nil, core.Newf(core.KindCorrupt, "warm block payload too large")
+		}
+		if Checksum(plain) != block.dataCRC {
 			return nil, core.Newf(core.KindCorrupt, "warm block payload checksum mismatch")
 		}
-		raw, err := w.decoder.DecodeAll(b, make([]byte, 0, block.meta.RawLen))
+		raw, err := w.decoder.DecodeAll(plain, make([]byte, 0, block.meta.RawLen))
 		if err != nil || len(raw) != int(block.meta.RawLen) {
 			return nil, core.Wrap(core.KindCorrupt, err, "invalid warm block ZSTD payload")
 		}

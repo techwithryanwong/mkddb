@@ -55,6 +55,9 @@ type Session struct {
 	ID        SessionID
 	TxnNumber uint64
 	Cache     map[uint64]CachedReply
+	// Cursors is the per-connection cursor registry so blocking Engines can
+	// register server-side cursors whose ids are served by local getMore.
+	Cursors *CursorRegistry
 }
 
 // AuthConfig configures Mongo wire authentication gating.
@@ -211,7 +214,7 @@ func (s *MongoServer) ServeConnectionContext(ctx context.Context, stream Stream)
 		cursors = NewCursorRegistry(DefaultCursorConfig())
 		ownsCursors = true
 	}
-	session := &Session{Cache: make(map[uint64]CachedReply)}
+	session := &Session{Cache: make(map[uint64]CachedReply), Cursors: cursors}
 	c := &mongoConn{
 		srv:         s,
 		ctx:         ctx,
@@ -384,10 +387,145 @@ func (c *mongoConn) handleOpMsg(msg WireMessage) error {
 	if rerr != nil {
 		return rerr
 	}
-	if msg.Msg.Flags&MsgMoreToCome != 0 && reply == nil {
+	// A request with moreToCome set is fire-and-forget: no reply is sent.
+	if msg.Msg.Flags&MsgMoreToCome != 0 {
 		return nil
 	}
+	if msg.Msg.Flags&MsgExhaustAllowed != 0 && reply != nil {
+		handled, err := c.streamExhaust(msg.Header.RequestID, reply, commandBatchSize(doc))
+		if handled || err != nil {
+			return err
+		}
+	}
 	return c.sendOpMsg(msg.Header.RequestID, reply)
+}
+
+// numericInt64 extracts an integer from a BSON numeric value.
+func numericInt64(v core.Value) (int64, bool) {
+	switch v.Kind {
+	case core.KindInt32:
+		return int64(v.Int32), true
+	case core.KindInt64:
+		return v.Int64, true
+	case core.KindDouble:
+		return int64(v.Double), true
+	default:
+		return 0, false
+	}
+}
+
+func commandBatchSize(doc core.Document) uint32 {
+	if v, ok := codec.Get(doc, "batchSize"); ok {
+		if n, ok := numericInt64(v); ok && n > 0 {
+			if n > int64(^uint32(0)) {
+				n = int64(^uint32(0))
+			}
+			return uint32(n)
+		}
+	}
+	if v, ok := codec.Get(doc, "cursor"); ok && v.Kind == core.KindDocument {
+		if bv, ok := codec.Get(v.Doc, "batchSize"); ok {
+			if n, ok := numericInt64(bv); ok && n > 0 {
+				if n > int64(^uint32(0)) {
+					n = int64(^uint32(0))
+				}
+				return uint32(n)
+			}
+		}
+	}
+	return 0
+}
+
+// streamExhaust drives the server side of exhaust cursors: when a client sends
+// OP_MSG with exhaustAllowed and the command produced a live cursor, the
+// initial reply and all subsequent batches are streamed with the
+// moreToCome flag until the cursor is exhausted (final reply without the flag).
+func (c *mongoConn) streamExhaust(responseTo int32, firstReply WireDoc, batchSize uint32) (bool, error) {
+	if c.cursors == nil || c.dispatcher == nil {
+		return false, nil
+	}
+	replyDoc, err := codec.DecodeBSON(firstReply)
+	if err != nil {
+		return false, nil
+	}
+	cv, ok := codec.Get(replyDoc, "cursor")
+	if !ok || cv.Kind != core.KindDocument {
+		return false, nil
+	}
+	idv, ok := codec.Get(cv.Doc, "id")
+	if !ok {
+		return false, nil
+	}
+	curID, ok := numericInt64(idv)
+	if !ok || curID == 0 || !c.cursors.Contains(CursorID(curID)) {
+		return false, nil
+	}
+	ns := ""
+	if nsv, ok := codec.Get(cv.Doc, "ns"); ok && nsv.Kind == core.KindString {
+		ns = nsv.Str
+	}
+	if err := c.sendOpMsgFlags(responseTo, firstReply, MsgMoreToCome); err != nil {
+		return true, err
+	}
+	for {
+		if err := c.ctx.Err(); err != nil {
+			return true, nil
+		}
+		docs, gerr := c.cursors.GetMoreContext(c.ctx, CursorID(curID), batchSize)
+		if gerr != nil {
+			return true, c.sendOpMsg(responseTo, errorReplyDoc(garrayCursorError(gerr)))
+		}
+		active := c.cursors.Contains(CursorID(curID))
+		next := make([]core.Value, 0, len(docs))
+		for _, raw := range docs {
+			sub, derr := codec.DecodeBSON(raw)
+			if derr != nil {
+				return true, core.Wrap(core.KindCorrupt, derr, "exhaust cursor batch document is malformed")
+			}
+			next = append(next, core.Value{Kind: core.KindDocument, Doc: sub})
+		}
+		var id int64
+		var flags uint32
+		if active {
+			id = curID
+			flags = MsgMoreToCome
+		}
+		cursorDoc := core.Document{
+			{Key: "id", Value: core.Value{Kind: core.KindInt64, Int64: id}},
+			{Key: "ns", Value: core.Value{Kind: core.KindString, Str: ns}},
+			{Key: "nextBatch", Value: core.Value{Kind: core.KindArray, Array: next}},
+		}
+		body := core.Document{
+			{Key: "cursor", Value: core.Value{Kind: core.KindDocument, Doc: cursorDoc}},
+			{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}},
+		}
+		encoded, encErr := codec.EncodeBSON(body)
+		if encErr != nil {
+			return true, encErr
+		}
+		if err := c.sendOpMsgFlags(responseTo, WireDoc(encoded), flags); err != nil {
+			return true, err
+		}
+		if !active {
+			return true, nil
+		}
+		if len(docs) == 0 {
+			timer := time.NewTimer(5 * time.Millisecond)
+			select {
+			case <-c.ctx.Done():
+				timer.Stop()
+				return true, nil
+			case <-timer.C:
+			}
+		}
+	}
+}
+
+func garrayCursorError(err error) error {
+	if core.IsKind(err, core.KindNotFound) || core.IsKind(err, core.KindTimeout) {
+		return NewCodeError(CodeCursorNotFound, err.Error())
+	}
+	return err
 }
 
 func (c *mongoConn) handleOpQuery(msg WireMessage) error {
@@ -611,10 +749,14 @@ func (c *mongoConn) writeFrame(frame []byte) error {
 }
 
 func (c *mongoConn) sendOpMsg(responseTo int32, body WireDoc) error {
+	return c.sendOpMsgFlags(responseTo, body, 0)
+}
+
+func (c *mongoConn) sendOpMsgFlags(responseTo int32, body WireDoc, flags uint32) error {
 	reqID := c.nextRequestID()
 	raw, err := EncodeWire(WireMessage{
 		Header: WireHeader{RequestID: reqID, ResponseTo: responseTo, OpCode: OpMsg},
-		Msg:    &WireMsg{Body: body},
+		Msg:    &WireMsg{Flags: flags, Body: body},
 	})
 	if err != nil {
 		return err

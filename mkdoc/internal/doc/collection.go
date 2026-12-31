@@ -1,8 +1,10 @@
 package doc
 
 import (
+	"strings"
 	"sync"
 
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
 
@@ -16,6 +18,7 @@ type Collection struct {
 	DataDir  string
 	Options  CollectionOptions
 	EpochVal uint64
+	ts       *TimeSeriesCollection
 }
 
 // Name returns the collection name.
@@ -66,10 +69,10 @@ func (o CollectionOptions) Validate() error {
 	if o.StorageMode != StorageHybrid && o.StorageMode != StorageLSM {
 		return core.Newf(core.KindValidation, "invalid storage mode")
 	}
-	// time-series required fields
+	// time-series collection options
 	if o.TimeSeries != nil {
-		if o.TimeSeries.TimeField == "" {
-			return core.Newf(core.KindValidation, "time-series requires timeField")
+		if err := o.TimeSeries.Validate(); err != nil {
+			return err
 		}
 	}
 	// conflict policy
@@ -92,9 +95,73 @@ const (
 )
 
 type TimeSeriesOptions struct {
-	TimeField   string
-	MetaField   string
-	Granularity string
+	TimeField          string
+	MetaField          string
+	Granularity        string
+	BucketSpanSecs     uint64
+	ExpireAfterSeconds *int64
+}
+
+// Validate checks time-series collection options.
+func (o TimeSeriesOptions) Validate() error {
+	if o.TimeField == "" {
+		return core.Newf(core.KindValidation, "time-series requires timeField")
+	}
+	tp, err := codec.ParsePath(o.TimeField)
+	if err != nil || tp.Wildcard || len(tp.Segments) == 0 || hasDollarSegment(tp) {
+		return core.Newf(core.KindValidation, "invalid time-series timeField %q", o.TimeField)
+	}
+	if o.MetaField != "" {
+		mp, err := codec.ParsePath(o.MetaField)
+		if err != nil || mp.Wildcard || len(mp.Segments) == 0 || hasDollarSegment(mp) {
+			return core.Newf(core.KindValidation, "invalid time-series metaField %q", o.MetaField)
+		}
+		if o.MetaField == o.TimeField {
+			return core.Newf(core.KindValidation, "time-series timeField and metaField must differ")
+		}
+	}
+	switch o.Granularity {
+	case "", "seconds", "minutes", "hours":
+	default:
+		return core.Newf(core.KindValidation, "invalid time-series granularity %q", o.Granularity)
+	}
+	if o.BucketSpanSecs > uint64(1<<53/1000) {
+		return core.Newf(core.KindValidation, "time-series bucketSpanSecs too large")
+	}
+	if o.ExpireAfterSeconds != nil && *o.ExpireAfterSeconds < 0 {
+		return core.Newf(core.KindValidation, "time-series expireAfterSeconds must be non-negative")
+	}
+	return nil
+}
+
+func hasDollarSegment(p codec.Path) bool {
+	for _, seg := range p.Segments {
+		if strings.HasPrefix(seg.Raw, "$") {
+			return true
+		}
+	}
+	return false
+}
+
+// TimeSeries returns the time-series runtime for this collection (nil for
+// regular collections).
+func (c *Collection) TimeSeries() *TimeSeriesCollection {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ts
+}
+
+// NewHandle creates a CollectionHandle bound to this collection, enabling
+// transparent time-series insert/find routing when TimeSeries options are set.
+func (c *Collection) NewHandle(store CollectionStore, hooks Hooks) *CollectionHandle {
+	h := NewCollectionHandle(c.Name(), store, hooks)
+	if ts := c.TimeSeries(); ts != nil {
+		h.TimeSeries = ts
+	}
+	return h
 }
 
 type ConflictPolicy string

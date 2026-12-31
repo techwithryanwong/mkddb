@@ -1,0 +1,156 @@
+{
+  "generated_at": "2026-12-31T17:37:36Z",
+  "environment": {
+    "go_version": "go1.26.3",
+    "goarch": "amd64",
+    "gogc": "",
+    "gomaxprocs": "16",
+    "gomemlimit": "",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "num_cpu": "16",
+    "reference_note": "host measurement unless run on the BENCHMARKS.md §1 container"
+  },
+  "results": [
+    {
+      "name": "pull_batch",
+      "n": 1000,
+      "params": {
+        "doc_bytes": 1024,
+        "limit": 1000
+      },
+      "metrics": {
+        "changes": 1000,
+        "p50_ms": 5.451192,
+        "p95_ms": 5.650018,
+        "p99_ms": 5.650018,
+        "response_bytes": 1024000,
+        "rss_bytes": 29026584
+      },
+      "passed": true,
+      "target": "p95 ≤ 300 ms; response/working memory ≤ 8 MiB",
+      "notes": "in-process SyncServer pull of a scoped 1 KB change batch"
+    },
+    {
+      "name": "push_batch",
+      "n": 256,
+      "params": {
+        "batch": 256,
+        "conflict_mix": 0,
+        "doc_bytes": 1024
+      },
+      "metrics": {
+        "applied": 1280,
+        "conflicts": 0,
+        "p50_ms": 3.494142,
+        "p95_ms": 3.496729,
+        "p99_ms": 3.496729,
+        "rss_bytes": 29051160
+      },
+      "passed": true,
+      "target": "p95 ≤ 400 ms (Balanced, 256 × 1 KB)"
+    },
+    {
+      "name": "push_conflict_rebase",
+      "n": 256,
+      "params": {
+        "batch": 256,
+        "conflict_mix": 0.3,
+        "doc_bytes": 1024
+      },
+      "metrics": {
+        "applied": 850,
+        "conflicts": 430,
+        "p50_ms": 1.346984,
+        "p95_ms": 1.453534,
+        "p99_ms": 1.453534,
+        "rss_bytes": 29075736
+      },
+      "passed": true,
+      "target": "p95 ≤ 600 ms; per-op results in request order"
+    },
+    {
+      "name": "bootstrap",
+      "n": 2000,
+      "params": {
+        "doc_bytes": 1024,
+        "full": false,
+        "page_size": 500
+      },
+      "metrics": {
+        "docs": 2000,
+        "docs_per_sec": 158893.27655017274,
+        "elapsed_ms": 12.587065,
+        "first_page_docs": 500,
+        "pages": 4,
+        "resume_page_docs": 500,
+        "rss_bytes": 37734680
+      },
+      "passed": true,
+      "target": "server-side ≥ 2,000 docs/s (full 100k); resume mid-page re-downloads ≤ 1 page"
+    },
+    {
+      "name": "idempotency_replay",
+      "n": 256,
+      "metrics": {
+        "hit_rate": 1,
+        "hits": 256,
+        "p95_ms": 0.052901
+      },
+      "passed": true,
+      "target": "replay of the same (clientId, opId) batch is a full idempotency hit"
+    },
+    {
+      "name": "outbox_flush_cache",
+      "n": 1024,
+      "params": {
+        "batch": 256
+      },
+      "metrics": {
+        "cache_evictions": 24,
+        "flush_ms": 57.566775,
+        "outbox_bytes": 0,
+        "outbox_depth": 1024,
+        "remaining_depth": 0
+      },
+      "passed": true,
+      "target": "10k queued ops flush ≤ 5 s; pending docs never evicted from local cache"
+    },
+    {
+      "name": "sharded_scope_merge",
+      "n": 3000,
+      "params": {
+        "shards": 3
+      },
+      "metrics": {
+        "elapsed_ms": 1.334667,
+        "merged": 3000,
+        "ordered": 1
+      },
+      "passed": true,
+      "target": "sharded scope merge emits (ClusterTime, ShardID, opIndex) order"
+    },
+    {
+      "name": "live_stream",
+      "n": 20,
+      "metrics": {
+        "p50_ms": 0.046709,
+        "p95_ms": 0.079029,
+        "p99_ms": 0.079029,
+        "resyncs": 0
+      },
+      "passed": true,
+      "target": "commit → stream event p95 ≤ 100 ms (loopback / in-process)"
+    }
+  ],
+  "sync": {
+    "outbox_depth": 1024,
+    "conflicts_by_policy": {
+      "reject": 430
+    },
+    "resync_count": 0,
+    "idempotency_hit_rate": 1,
+    "idempotency_hits": 256,
+    "idempotency_lookups": 256
+  }
+}

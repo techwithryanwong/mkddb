@@ -22,6 +22,8 @@ type ExecutionConfig struct {
 	AllowDiskUse      bool
 	Parallel          bool
 	DefaultTimeoutMS  int64
+	// Metrics receives query execution counters/latency histograms.
+	Metrics core.Metrics
 }
 
 func DefaultExecutionConfig() ExecutionConfig {
@@ -144,6 +146,7 @@ func (e *Executor) Execute(plan *LogicalPlan) (Operator, error) {
 var querySequence atomic.Uint64
 
 func (e *Executor) ExecuteContext(ctx context.Context, plan *LogicalPlan, snapshot storage.SnapshotTS) (*QueryCursor, error) {
+	start := time.Now()
 	if e.Store == nil {
 		return nil, core.Newf(core.KindValidation, "query execution requires a document store")
 	}
@@ -171,7 +174,15 @@ func (e *Executor) ExecuteContext(ctx context.Context, plan *LogicalPlan, snapsh
 	root, err := run.build(plan)
 	if err != nil {
 		cancel()
+		if config.Metrics != nil {
+			config.Metrics.CounterAdd("mkdoc_query_plans_total", []core.Label{{Key: "result", Value: "error"}}, 1)
+			config.Metrics.HistogramRecord("mkdoc_query_execute_seconds", nil, time.Since(start).Seconds())
+		}
 		return nil, err
+	}
+	if config.Metrics != nil {
+		config.Metrics.CounterAdd("mkdoc_query_plans_total", []core.Label{{Key: "result", Value: "ok"}}, 1)
+		config.Metrics.HistogramRecord("mkdoc_query_execute_seconds", nil, time.Since(start).Seconds())
 	}
 	return &QueryCursor{run: &run, root: root, cancel: cancel}, nil
 }
@@ -242,6 +253,10 @@ func (q *QueryCursor) NextBatch(maxRows int) (*Batch, error) {
 	}
 	if stats := q.run.executor.Stats; stats != nil {
 		stats.RowsReturned.Add(uint64(b.NumRows))
+	}
+	if q.run.config.Metrics != nil {
+		q.run.config.Metrics.CounterAdd("mkdoc_query_rows_returned_total", nil, uint64(b.NumRows))
+		q.run.config.Metrics.HistogramRecord("mkdoc_query_batch_rows", nil, float64(b.NumRows))
 	}
 	return b, nil
 }

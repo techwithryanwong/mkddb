@@ -35,12 +35,13 @@ const catalogVersion = 1
 
 // Catalog manages databases and collections for a data directory.
 type Catalog struct {
-	mu      sync.RWMutex
-	dataDir string
-	entries map[string]*CatalogEntry // key: db + "\x00" + name
-	dbs     map[string]bool
-	nextID  uint64
-	epoch   uint64
+	mu         sync.RWMutex
+	dataDir    string
+	entries    map[string]*CatalogEntry // key: db + "\x00" + name
+	dbs        map[string]bool
+	nextID     uint64
+	epoch      uint64
+	timeSeries map[string]*TimeSeriesCollection
 }
 
 // OpenCatalog loads or creates a catalog.
@@ -89,6 +90,26 @@ func (c *Catalog) loadAndReconcile() (DDLCrashRecoveryReport, error) {
 func (c *Catalog) path() string { return filepath.Join(c.dataDir, "catalog.json") }
 
 func (c *Catalog) key(db, name string) string { return db + "\x00" + name }
+
+// timeSeriesForLocked returns (creating if needed) the shared time-series
+// runtime for a collection. Caller holds c.mu.
+func (c *Catalog) timeSeriesForLocked(key string, opts CollectionOptions) (*TimeSeriesCollection, error) {
+	if opts.TimeSeries == nil {
+		return nil, nil
+	}
+	if c.timeSeries == nil {
+		c.timeSeries = make(map[string]*TimeSeriesCollection)
+	}
+	if ts := c.timeSeries[key]; ts != nil {
+		return ts, nil
+	}
+	ts, err := newTimeSeriesCollection(opts)
+	if err != nil {
+		return nil, err
+	}
+	c.timeSeries[key] = ts
+	return ts, nil
+}
 
 func (c *Catalog) load() error {
 	b, err := os.ReadFile(c.path())
@@ -236,6 +257,7 @@ func (c *Catalog) DropDatabase(db string) error {
 	for k, e := range c.entries {
 		if e.Database == db {
 			delete(c.entries, k)
+			delete(c.timeSeries, k)
 		}
 	}
 	delete(c.dbs, db)
@@ -284,7 +306,12 @@ func (c *Catalog) CreateCollection(db, coll string, opts CollectionOptions) (*Co
 	if err := c.persist(previous); err != nil {
 		return nil, err
 	}
-	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch}
+	ts, err := c.timeSeriesForLocked(c.key(db, coll), opts)
+	if err != nil {
+		delete(c.entries, c.key(db, coll))
+		return nil, err
+	}
+	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch, ts: ts}
 	return col, nil
 }
 
@@ -298,7 +325,11 @@ func (c *Catalog) CreateSystemCollection(db, coll string, opts CollectionOptions
 	if _, ok := c.entries[c.key(db, coll)]; ok {
 		// return existing
 		e := c.entries[c.key(db, coll)]
-		col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch}
+		ts, terr := c.timeSeriesForLocked(c.key(db, coll), e.Options)
+		if terr != nil {
+			return nil, terr
+		}
+		col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch, ts: ts}
 		return col, nil
 	}
 	id := c.nextID
@@ -308,7 +339,12 @@ func (c *Catalog) CreateSystemCollection(db, coll string, opts CollectionOptions
 	if err := c.persist(previous); err != nil {
 		return nil, err
 	}
-	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch}
+	ts, err := c.timeSeriesForLocked(c.key(db, coll), opts)
+	if err != nil {
+		delete(c.entries, c.key(db, coll))
+		return nil, err
+	}
+	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch, ts: ts}
 	return col, nil
 }
 
@@ -324,6 +360,7 @@ func (c *Catalog) DropCollection(db, coll string) error {
 		return core.Newf(core.KindNotFound, "collection %s.%s not found", db, coll)
 	}
 	delete(c.entries, c.key(db, coll))
+	delete(c.timeSeries, c.key(db, coll))
 	return c.persist(previous)
 }
 
@@ -343,6 +380,10 @@ func (c *Catalog) RenameCollection(db, oldName, newName string) error {
 		return core.Newf(core.KindDuplicateKey, "collection %s.%s already exists", db, newName)
 	}
 	delete(c.entries, c.key(db, oldName))
+	if ts := c.timeSeries[c.key(db, oldName)]; ts != nil {
+		delete(c.timeSeries, c.key(db, oldName))
+		c.timeSeries[c.key(db, newName)] = ts
+	}
 	e.Name = newName
 	e.Options.Name = newName
 	e.Epoch = c.epoch + 1
@@ -367,6 +408,24 @@ func (c *Catalog) CollMod(db, coll string, opts *CollectionOptions) error {
 		if opts.SchemaVersion < e.Options.SchemaVersion {
 			return core.Newf(core.KindValidation, "schema version cannot decrease")
 		}
+		if e.Options.TimeSeries != nil && opts.TimeSeries != nil {
+			if e.Options.TimeSeries.TimeField != opts.TimeSeries.TimeField || e.Options.TimeSeries.MetaField != opts.TimeSeries.MetaField {
+				return core.Newf(core.KindValidation, "time-series timeField/metaField are immutable")
+			}
+		} else if (e.Options.TimeSeries == nil) != (opts.TimeSeries == nil) {
+			return core.Newf(core.KindValidation, "cannot convert a collection between regular and time-series")
+		}
+		if opts.TimeSeries != nil {
+			ts, err := c.timeSeriesForLocked(c.key(db, coll), *opts)
+			if err != nil {
+				return err
+			}
+			if err = ts.Configure(*opts); err != nil {
+				return err
+			}
+		} else {
+			delete(c.timeSeries, c.key(db, coll))
+		}
 		e.Options = *opts
 	}
 	e.Epoch = c.epoch + 1
@@ -375,13 +434,17 @@ func (c *Catalog) CollMod(db, coll string, opts *CollectionOptions) error {
 
 // GetCollection returns a Collection handle.
 func (c *Catalog) GetCollection(db, coll string) (*Collection, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	e, ok := c.entries[c.key(db, coll)]
 	if !ok {
 		return nil, core.Newf(core.KindNotFound, "collection %s.%s not found", db, coll)
 	}
-	col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch}
+	ts, err := c.timeSeriesForLocked(c.key(db, coll), e.Options)
+	if err != nil {
+		return nil, err
+	}
+	col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch, ts: ts}
 	return col, nil
 }
 
@@ -426,7 +489,11 @@ func (c *Catalog) CreateReservedCollection(db, coll string, opts CollectionOptio
 	previous := c.image()
 	c.dbs[db] = true
 	if e, ok := c.entries[c.key(db, coll)]; ok {
-		col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch}
+		ts, terr := c.timeSeriesForLocked(c.key(db, coll), e.Options)
+		if terr != nil {
+			return nil, terr
+		}
+		col := &Collection{ID: e.ID, DB: db, DataDir: c.dataDir, Options: e.Options, EpochVal: e.Epoch, ts: ts}
 		return col, nil
 	}
 	id := c.nextID
@@ -436,6 +503,11 @@ func (c *Catalog) CreateReservedCollection(db, coll string, opts CollectionOptio
 	if err := c.persist(previous); err != nil {
 		return nil, err
 	}
-	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch}
+	ts, err := c.timeSeriesForLocked(c.key(db, coll), opts)
+	if err != nil {
+		delete(c.entries, c.key(db, coll))
+		return nil, err
+	}
+	col := &Collection{ID: id, DB: db, DataDir: c.dataDir, Options: opts, EpochVal: entry.Epoch, ts: ts}
 	return col, nil
 }

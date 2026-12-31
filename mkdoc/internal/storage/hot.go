@@ -93,8 +93,9 @@ func SlotOffset(slot uint64, class SizeClass) uint64 {
 
 // HotTierOptions supplies the filesystem used for data, checksums and bitmap.
 type HotTierOptions struct {
-	VFS   VFS
-	Cache *PageCache
+	VFS        VFS
+	Cache      *PageCache
+	Encryption *EncryptionOptions
 }
 
 var hotCacheNamespace atomic.Uint64
@@ -125,6 +126,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	}
 	h := &HotTier{class: class, path: path}
 	vfs := DefaultVFS
+	var enc *EncryptionOptions
 	if len(options) == 1 {
 		if options[0].VFS != nil {
 			vfs = options[0].VFS
@@ -133,10 +135,23 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 		if h.cache != nil {
 			h.namespace = hotCacheNamespace.Add(1)
 		}
+		enc = options[0].Encryption
 	}
 	h.vfs = vfs
 	var err error
-	if h.data, err = OpenPagedFile(vfs, path); err != nil {
+	openNew := func(pth string) (*PagedFile, error) {
+		if enc != nil && enc.Enabled {
+			return OpenPagedFileEncrypted(vfs, pth, *enc)
+		}
+		return OpenPagedFile(vfs, pth)
+	}
+	openExisting := func(pth string) (*PagedFile, error) {
+		if enc != nil && enc.Enabled {
+			return OpenPagedFileExistingEncrypted(vfs, pth, *enc)
+		}
+		return OpenPagedFileExisting(vfs, pth)
+	}
+	if h.data, err = openNew(path); err != nil {
 		return nil, err
 	}
 	fail := func(err error) (*HotTier, error) { _ = h.Close(); return nil, err }
@@ -146,9 +161,9 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	}
 	crcPath := strings.TrimSuffix(path, ".dat") + ".crc"
 	if size == 0 {
-		h.crc, err = OpenPagedFile(vfs, crcPath)
+		h.crc, err = openNew(crcPath)
 	} else {
-		h.crc, err = OpenPagedFileExisting(vfs, crcPath)
+		h.crc, err = openExisting(crcPath)
 	}
 	if err != nil {
 		if size != 0 && errors.Is(err, os.ErrNotExist) {
@@ -157,7 +172,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 		return fail(err)
 	}
 	bitmapPath := filepath.Join(filepath.Dir(path), fmt.Sprintf("used-%d.bits", class.Width))
-	if h.bitmap, err = OpenPagedFile(vfs, bitmapPath); err != nil {
+	if h.bitmap, err = openNew(bitmapPath); err != nil {
 		return fail(err)
 	}
 	if size == 0 {

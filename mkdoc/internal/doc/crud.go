@@ -78,9 +78,10 @@ type CollectionStore interface {
 // CollectionHandle is shared by callers of a collection. It serializes
 // read-modify-write operations against that collection's primary index.
 type CollectionHandle struct {
-	Name  string
-	Store CollectionStore
-	Hooks Hooks
+	Name       string
+	Store      CollectionStore
+	Hooks      Hooks
+	TimeSeries *TimeSeriesCollection
 	// Commit records the mutation ahead of the store write when configured.
 	Commit  func(DocumentChange, []byte) error
 	mu      sync.RWMutex
@@ -200,6 +201,9 @@ func (h *CollectionHandle) InsertOne(ctx context.Context, d core.Document) (core
 }
 
 func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Value, error) {
+	if h.TimeSeries != nil {
+		return h.TimeSeries.insert(ctx, d)
+	}
 	if err := contextError(ctx); err != nil {
 		return core.Value{}, err
 	}
@@ -323,6 +327,9 @@ func (h *CollectionHandle) notify(change DocumentChange) error {
 }
 
 func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOptions) (Cursor, error) {
+	if h.TimeSeries != nil {
+		return h.TimeSeries.Find(ctx, filter, opts)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.Store == nil {
