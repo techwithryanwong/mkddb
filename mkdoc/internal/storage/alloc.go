@@ -4,7 +4,6 @@ import (
 	"math"
 	"math/bits"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 )
 
@@ -62,7 +61,6 @@ func (a *Arena) Reset() { a.slab, a.used = 0, 0 }
 // bucket per P. Its zero value is ready to use and must not be copied after use.
 type BytePool struct {
 	buckets [21]sync.Pool
-	hits    atomic.Uint64
 }
 
 func (p *BytePool) Acquire(size int) []byte {
@@ -71,8 +69,7 @@ func (p *BytePool) Acquire(size int) []byte {
 	}
 	bucket := bits.Len(uint(size - 1))
 	if entry := p.buckets[bucket].Get(); entry != nil {
-		p.hits.Add(1)
-		return entry.([]byte)
+		return unsafe.Slice(entry.(*byte), 1<<bucket)[:0]
 	}
 	return make([]byte, 0, 1<<bucket)
 }
@@ -81,6 +78,7 @@ func (p *BytePool) Release(buf []byte) {
 	n := cap(buf)
 	if n > 0 && n <= 1<<20 && n&(n-1) == 0 {
 		clear(buf[:n])
-		p.buckets[bits.Len(uint(n))-1].Put(buf[:0])
+		// Store a pointer to the backing array without boxing a slice header.
+		p.buckets[bits.Len(uint(n))-1].Put(unsafe.SliceData(buf))
 	}
 }

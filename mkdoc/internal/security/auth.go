@@ -189,7 +189,7 @@ func validateUserMaterial(u *User) error {
 		return err
 	}
 	u.Source = normalizeSource(u.Source)
-	if len(u.Source) > core.MaxDatabaseNameBytes || strings.ContainsRune(u.Source, 0) {
+	if len(u.Source) > core.MaxDatabaseNameBytes || strings.ContainsAny(u.Source, "/\x00") {
 		return core.Newf(core.KindValidation, "invalid authentication source")
 	}
 	u.ID = u.Source + "/" + u.Username
@@ -265,7 +265,9 @@ func OpenUserStore(path string) (*UserStore, error) {
 	s := &UserStore{path: resolved, users: make(map[string]User), authzEpoch: 1}
 	if fi, statErr := os.Stat(resolved); statErr == nil && !fi.IsDir() {
 		if fi.Mode().Perm() != 0o600 {
-			_ = os.Chmod(resolved, 0o600)
+			if err = os.Chmod(resolved, 0o600); err != nil {
+				return nil, core.Wrap(core.KindIO, err, "protect users store permissions")
+			}
 		}
 	}
 	data, err := os.ReadFile(resolved)
@@ -1473,4 +1475,11 @@ func (s *AuthService) RevokeDevice(cred Credential, device string) error {
 		return wipe(cred, device)
 	}
 	return nil
+}
+
+// SCRAMAttempt returns a connection-scoped attempt hook for wire SCRAM.
+func (s *AuthService) SCRAMAttempt(ip string) func(string, string) (func(bool), error) {
+	return func(username, source string) (func(bool), error) {
+		return s.BeginAttempt(Credential{Username: username, Source: source}, ip, "scram")
+	}
 }

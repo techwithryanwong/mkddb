@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
@@ -541,4 +544,184 @@ func (f *fakeUserCollection) SaveUsers(users []User) error {
 		f.users[i] = cloneUser(users[i])
 	}
 	return nil
+}
+
+func TestCredentialLifecycleAcrossReopen(t *testing.T) {
+	dir := t.TempDir()
+	cred := Credential{Username: "device-owner"}
+	store, err := OpenUserStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.CreateUser(User{Username: cred.Username, CustomData: []byte(`{"team":"one"}`)}, "secret-not-stored"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.GrantRoles(cred, "read", "write", "read"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.RevokeRoles(cred, "write"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(500, 0)
+	wiped := false
+	var events []AuthEvent
+	options := AuthOptions{Now: func() time.Time { return now }, Audit: func(e AuthEvent) { events = append(events, e) }, WipeDevice: func(c Credential, id string) error {
+		wiped = c == cred && id == "device"
+		return nil
+	}}
+	service := NewAuthService(store, options)
+	api, key, err := service.IssueAPIKey(cred, "device")
+	if err != nil || key.Hash != "" {
+		t.Fatalf("API key issued: %v", err)
+	}
+	token, err := service.IssueSession(cred, "device", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiring, err := service.IssueSession(cred, "other", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.Path())
+	if err != nil || strings.Contains(string(raw), api) || strings.Contains(string(raw), token) || strings.Contains(string(raw), "secret-not-stored") || !strings.Contains(string(raw), `"SCRAM-SHA-256"`) {
+		t.Fatal("unexpected persisted authentication material")
+	}
+	reopened, err := OpenUserStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service = NewAuthService(reopened, options)
+	if principal, err := service.AuthenticateAPIKey(api, "127.0.0.1"); err != nil || len(principal.Roles) != 1 || principal.Roles[0] != "read" {
+		t.Fatalf("API auth %+v %v", principal, err)
+	}
+	if p, err := service.AuthenticateSession(token, ""); err != nil || p.Name != cred.Username {
+		t.Fatalf("session auth %+v %v", p, err)
+	}
+	if p, err := service.Authenticate(cred, []byte("secret-not-stored")); err != nil || p.Name != cred.Username {
+		t.Fatalf("SCRAM-backed auth %+v %v", p, err)
+	}
+	now = now.Add(time.Second)
+	if _, err = service.AuthenticateSession(expiring, ""); err == nil {
+		t.Fatal("expired token authenticated")
+	}
+	other, err := service.IssueSession(cred, "other", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.RevokeSession(cred, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.AuthenticateSession(other, ""); err == nil {
+		t.Fatal("revoked session authenticated")
+	}
+	if err = service.RevokeDevice(cred, "device"); err != nil || !wiped {
+		t.Fatalf("wipe %v %v", wiped, err)
+	}
+	if _, err = service.AuthenticateAPIKey(api, ""); err == nil {
+		t.Fatal("revoked device API key authenticated")
+	}
+	if _, err = service.AuthenticateSession(token, ""); err == nil {
+		t.Fatal("revoked device session authenticated")
+	}
+	info, err := reopened.UsersInfo(cred.Username)
+	if err != nil || len(info) != 1 || info[0].APIKeys[0].Hash != "" || info[0].Mechanisms != nil || len(info[0].Sessions) != 0 || info[0].AuthzEpoch <= 1 {
+		t.Fatalf("public user info %+v %v", info, err)
+	}
+	var custom map[string]string
+	if err = json.Unmarshal(info[0].CustomData, &custom); err != nil || custom["team"] != "one" {
+		t.Fatalf("wrong user custom data %q: %v", info[0].CustomData, err)
+	}
+	independent, record, err := service.IssueAPIKey(cred, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.RevokeAPIKey(cred, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.AuthenticateAPIKey(independent, ""); err == nil {
+		t.Fatal("revoked API key authenticated")
+	}
+	if len(events) == 0 {
+		t.Fatal("authentication audit hooks not invoked")
+	}
+}
+
+func TestArgon2idSecretAndBoundedVerifier(t *testing.T) {
+	verifier, err := HashSecret([]byte("non-wire"))
+	if err != nil || VerifySecret([]byte("different"), verifier) || !VerifySecret([]byte("non-wire"), verifier) {
+		t.Fatalf("Argon2id verification failed: %v", err)
+	}
+	if VerifySecret([]byte("non-wire"), strings.Replace(verifier, "65536", "999999999", 1)) {
+		t.Fatal("unbounded verifier accepted")
+	}
+}
+
+func TestAuthThrottlePerUserAndPerIP(t *testing.T) {
+	store, err := OpenUserStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := Credential{Username: "person"}
+	if err = store.CreateUser(User{Username: cred.Username}, "correct"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(500, 0)
+	service := NewAuthService(store, AuthOptions{Now: func() time.Time { return now }})
+	for range 5 {
+		if _, err = service.AuthenticateFromIP(cred, []byte("bad"), "127.0.0.1:1000"); !core.IsKind(err, core.KindValidation) {
+			t.Fatalf("failure %v", err)
+		}
+	}
+	if _, err = service.AuthenticateFromIP(cred, []byte("correct"), "127.0.0.2:443"); !core.IsKind(err, core.KindOverloaded) {
+		t.Fatalf("distributed attack wasn't throttled %v", err)
+	}
+	now = now.Add(time.Second)
+	if _, err = service.Authenticate(cred, []byte("correct")); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		attempt, err := service.BeginAttempt(Credential{Username: fmt.Sprintf("user-%d", i)}, "127.0.0.3:1234", "scram")
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt(false)
+	}
+	if _, err = service.BeginAttempt(Credential{Username: "elsewhere"}, "127.0.0.3:4321", "scram"); !core.IsKind(err, core.KindOverloaded) {
+		t.Fatalf("IP throttle %v", err)
+	}
+}
+
+func TestUserStoreMigratesLegacySCRAMRecord(t *testing.T) {
+	dir := t.TempDir()
+	verifier, err := DeriveSCRAM("legacy-password", []byte("legacy-salt-1234"), DefaultSCRAMIterations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "users.json")
+	legacy := User{Username: "legacy", Source: "admin", Salt: verifier.Salt, Iterations: verifier.Iterations, StoredKey: verifier.StoredKey, ServerKey: verifier.ServerKey}
+	b, err := json.Marshal(userFile{Version: 1, Users: []User{legacy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := Credential{Username: "legacy"}
+	if _, err = NewAuthService(store).Authenticate(cred, []byte("legacy-password")); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.GrantRoles(cred, "read"); err != nil {
+		t.Fatal(err)
+	}
+	store, err = OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := NewAuthService(store).Authenticate(cred, []byte("legacy-password")); err != nil || len(p.Roles) != 1 || p.Roles[0] != "read" {
+		t.Fatalf("migrated user %+v %v", p, err)
+	}
 }

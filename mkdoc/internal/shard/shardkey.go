@@ -1,7 +1,5 @@
 package shard
 
-import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
-
 // ShardKeyStrategy selects hash vs range sharding.
 type ShardKeyStrategy uint8
 
@@ -23,12 +21,4 @@ const (
 type ShardKeySpec struct {
 	Fields   []string
 	Strategy ShardKeyStrategy
-}
-
-// HashKey computes the stable hash of encoded key bytes.
-func (s ShardKeySpec) HashKey(keyBytes []byte) uint64 { panic("TODO(M9): shard key hashing") }
-
-// Extract extracts the shard key from a document and validates it is present.
-func (s ShardKeySpec) Extract(doc core.Document) ([]byte, error) {
-	panic("TODO(M9): shard key extraction")
 }

@@ -2,6 +2,7 @@ package query
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -241,7 +242,7 @@ func (f *SpillFile) writeChunk(plain []byte) (int, error) {
 	m := f.manager
 	b := plain
 	if encrypt := m.config.Encrypt; encrypt != nil {
-		ciphertext, err := encrypt(plain)
+		ciphertext, err := encrypt(bytes.Clone(plain))
 		if err != nil {
 			return 0, err
 		}

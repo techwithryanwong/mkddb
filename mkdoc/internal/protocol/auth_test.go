@@ -422,3 +422,53 @@ func FuzzScramPayloads(f *testing.F) {
 		_, _ = AuthenticatePlain(data, AuthTransport{TLS: true}, func(u, p string) (bool, error) { return u == "alice", nil })
 	})
 }
+
+func TestManagedSCRAMUsesStoredCredentialsAndThrottle(t *testing.T) {
+	store, err := security.OpenUserStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.CreateUser(security.User{Username: "user"}, "password"); err != nil {
+		t.Fatal(err)
+	}
+	service := security.NewAuthService(store)
+	lookup := func(username, source string) (SCRAMCredential, bool, error) {
+		credential, ok, err := store.GetSCRAM(username, source)
+		return SCRAMCredential{Salt: credential.Salt, Iterations: credential.Iterations, StoredKey: credential.StoredKey, ServerKey: credential.ServerKey}, ok, err
+	}
+	newConversation := func() *ScramServer {
+		server := NewScramServer(lookup)
+		server.BeginAttempt = service.SCRAMAttempt("127.0.0.1")
+		return server
+	}
+	clientFirst := "n=user,r=clientNonce123"
+	server := newConversation()
+	challenge, err := server.Start(MechScramSHA256, []byte("n,,"+clientFirst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := parseSCRAMAttrs(string(challenge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, err := base64.StdEncoding.DecodeString(fields["s"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutProof := "c=biws,r=" + fields["r"]
+	proof, _, _ := clientProof("password", salt, security.DefaultSCRAMIterations, clientFirst+","+string(challenge)+","+withoutProof)
+	if _, err = server.ContinueSASL([]byte(withoutProof + ",p=" + proof)); err != nil || !server.Authenticated() {
+		t.Fatalf("managed SCRAM proof failed %v", err)
+	}
+	for range 5 {
+		server = newConversation()
+		if _, err = server.Start(MechScramSHA256, []byte("n,,"+clientFirst)); err != nil {
+			t.Fatal(err)
+		}
+		server.Abort()
+	}
+	server = newConversation()
+	if _, err = server.Start(MechScramSHA256, []byte("n,,"+clientFirst)); !core.IsKind(err, core.KindOverloaded) {
+		t.Fatalf("expected SCRAM lockout: %v", err)
+	}
+}

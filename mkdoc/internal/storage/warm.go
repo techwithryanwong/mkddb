@@ -264,6 +264,7 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 	var zoneDoc core.Document
 	block := &warmBlock{zones: make(map[string]warmZone)}
 	unsafeZones := make(map[string]bool)
+	zonesClosed := false
 	var docID, off uint64
 	var offsets []byte
 	limit := w.options.BlockBytes
@@ -294,11 +295,14 @@ func (w *WarmTier) WriteBlock(docs []SlotDoc) (WarmBlockMeta, error) {
 				if _, ok := block.zones[f.Key]; ok || len(unsafeZones) < 4096 {
 					unsafeZones[f.Key] = true
 					delete(block.zones, f.Key)
+				} else {
+					zonesClosed = true
 				}
 				continue
 			}
 			z, exists := block.zones[f.Key]
-			if !exists && (len(block.zones) >= 256 || len(unsafeZones) >= 4096) {
+			if !exists && (zonesClosed || len(block.zones) >= 256 || len(unsafeZones) >= 4096) {
+				zonesClosed = true
 				continue
 			}
 			if !exists || core.CompareBSON(value, z.min) < 0 {
@@ -418,7 +422,7 @@ func (w *WarmTier) rawBlock(block *warmBlock) ([]byte, error) {
 		return raw, nil
 	}
 	if cache := w.options.Cache; cache != nil {
-		return cache.GetOrLoad(PageKey{FileID: w.namespace, PageNo: block.meta.BlockID}, load)
+		return cache.GetOrLoad(PageKey{Collection: math.MaxUint64, FileID: w.namespace, PageNo: block.meta.BlockID}, load)
 	}
 	return load()
 }
@@ -466,6 +470,9 @@ func (p WarmPrune) skip(b *warmBlock) bool {
 		return false
 	}
 	if p.Equal != nil {
+		if p.Equal.Kind == core.KindNull {
+			return false
+		}
 		return core.CompareBSON(*p.Equal, z.min) < 0 || core.CompareBSON(*p.Equal, z.max) > 0 || !warmBloomMaybe(&b.bloom, warmFieldHash(p.Field, *p.Equal))
 	}
 	return (p.Min != nil && core.CompareBSON(*p.Min, z.max) > 0) || (p.Max != nil && core.CompareBSON(*p.Max, z.min) < 0)
@@ -477,70 +484,121 @@ type WarmBatch struct {
 	Documents []core.Document
 }
 
-// Scan decodes batches from surviving blocks. A concurrent write may become
-// visible to point reads but cannot change the batch snapshot.
-func (w *WarmTier) Scan(prune WarmPrune, batchSize int, visit func(WarmBatch) error) (WarmScanStats, error) {
-	var stats WarmScanStats
-	if visit == nil || batchSize <= 0 || batchSize > core.MaxWriteBatchSize {
-		return stats, core.Newf(core.KindValidation, "invalid warm batch scan")
+// WarmCursor decodes a snapshot of surviving blocks in bounded batches.
+type WarmCursor struct {
+	tier      *WarmTier
+	prune     WarmPrune
+	batchSize int
+	blocks    []*warmBlock
+	live      map[uint64]*warmBlock
+	block     *warmBlock
+	raw       []byte
+	entry     int
+	stats     WarmScanStats
+}
+
+func (w *WarmTier) Cursor(prune WarmPrune, batchSize int) (*WarmCursor, error) {
+	if batchSize <= 0 || batchSize > core.MaxWriteBatchSize {
+		return nil, core.Newf(core.KindValidation, "invalid warm cursor batch size")
 	}
 	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.closed {
-		w.mu.RUnlock()
-		return stats, os.ErrClosed
+		return nil, os.ErrClosed
 	}
-	blocks := append([]*warmBlock(nil), w.blocks...)
-	// Compute visibility at the scan's start so updates do not cause partial scans.
 	live := make(map[uint64]*warmBlock, len(w.docs))
-	for id, loc := range w.docs {
-		live[id] = loc.block
+	for id, location := range w.docs {
+		live[id] = location.block
 	}
-	w.mu.RUnlock()
-	for _, block := range blocks {
-		if prune.skip(block) {
-			stats.BlocksPruned++
-			continue
-		}
-		w.mu.RLock()
-		if w.closed {
-			w.mu.RUnlock()
-			return stats, os.ErrClosed
-		}
-		raw, err := w.rawBlock(block)
-		w.mu.RUnlock()
-		if err != nil {
-			return stats, err
-		}
-		stats.BlocksRead++
-		batch := WarmBatch{}
-		for i, entry := range block.entries {
-			if live[entry.id] != block {
+	return &WarmCursor{tier: w, prune: prune, batchSize: batchSize, blocks: append([]*warmBlock(nil), w.blocks...), live: live}, nil
+}
+
+func (c *WarmCursor) Stats() WarmScanStats { return c.stats }
+
+// Next returns io.EOF when all surviving documents have been visited.
+func (c *WarmCursor) Next() (WarmBatch, error) {
+	batch := WarmBatch{}
+	for len(batch.DocIDs) < c.batchSize {
+		if c.block == nil || c.entry == len(c.block.entries) {
+			if len(batch.DocIDs) > 0 {
+				return batch, nil
+			}
+			if len(c.blocks) == 0 {
+				c.Close()
+				return WarmBatch{}, io.EOF
+			}
+			block := c.blocks[0]
+			c.blocks = c.blocks[1:]
+			if c.prune.skip(block) {
+				c.stats.BlocksPruned++
 				continue
 			}
-			data, err := block.doc(raw, i)
+			c.tier.mu.RLock()
+			if c.tier.closed {
+				c.tier.mu.RUnlock()
+				c.Close()
+				return WarmBatch{}, os.ErrClosed
+			}
+			raw, err := c.tier.rawBlock(block)
+			c.tier.mu.RUnlock()
 			if err != nil {
-				return stats, err
+				c.Close()
+				return WarmBatch{}, err
 			}
-			doc, err := codec.DecodeBSON(data)
-			if err != nil {
-				return stats, core.Wrap(core.KindCorrupt, err, "invalid warm document")
-			}
-			batch.DocIDs = append(batch.DocIDs, entry.id)
-			batch.Documents = append(batch.Documents, doc)
-			if len(batch.DocIDs) == batchSize {
-				if err = visit(batch); err != nil {
-					return stats, err
-				}
-				batch = WarmBatch{}
-			}
+			c.block, c.raw, c.entry = block, raw, 0
+			c.stats.BlocksRead++
 		}
-		if len(batch.DocIDs) > 0 {
-			if err = visit(batch); err != nil {
-				return stats, err
-			}
+		i := c.entry
+		c.entry++
+		id := c.block.entries[i].id
+		if c.live[id] != c.block {
+			continue
+		}
+		data, err := c.block.doc(c.raw, i)
+		if err != nil {
+			c.Close()
+			return WarmBatch{}, err
+		}
+		doc, err := codec.DecodeBSON(data)
+		if err != nil {
+			c.Close()
+			return WarmBatch{}, core.Wrap(core.KindCorrupt, err, "invalid warm document")
+		}
+		batch.DocIDs = append(batch.DocIDs, id)
+		batch.Documents = append(batch.Documents, doc)
+	}
+	return batch, nil
+}
+
+func (c *WarmCursor) Close() {
+	c.blocks = nil
+	c.live = nil
+	c.block = nil
+	c.raw = nil
+}
+
+// Scan applies a visitor to each batch produced by the warm cursor.
+func (w *WarmTier) Scan(prune WarmPrune, batchSize int, visit func(WarmBatch) error) (WarmScanStats, error) {
+	if visit == nil {
+		return WarmScanStats{}, core.Newf(core.KindValidation, "invalid warm batch visitor")
+	}
+	cursor, err := w.Cursor(prune, batchSize)
+	if err != nil {
+		return WarmScanStats{}, err
+	}
+	defer cursor.Close()
+	for {
+		batch, err := cursor.Next()
+		if err == io.EOF {
+			return cursor.Stats(), nil
+		}
+		if err != nil {
+			return cursor.Stats(), err
+		}
+		if err = visit(batch); err != nil {
+			return cursor.Stats(), err
 		}
 	}
-	return stats, nil
 }
 
 func (w *WarmTier) Close() error {

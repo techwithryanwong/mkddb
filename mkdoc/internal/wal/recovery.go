@@ -1,13 +1,7 @@
 package wal
 
 import (
-	"encoding/binary"
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
@@ -29,127 +23,53 @@ type RecoveryReport struct {
 func Recover(walDir string, sinceLSN core.LSN, apply func(*Record) error) (RecoveryReport, error) {
 	report := RecoveryReport{}
 	vfs := storage.DefaultVFS
-	if err := vfs.MkdirAll(walDir, 0700); err != nil {
-		// allow nonexistent
-	}
-
 	ids, err := listSegments(vfs, walDir)
 	if err != nil {
 		return report, err
 	}
-	// If no segments found, also scan files named wal.* directly.
-	if len(ids) == 0 {
-		entries, _ := os.ReadDir(walDir)
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasPrefix(e.Name(), "wal.") {
-				continue
-			}
-			id, perr := strconv.ParseUint(strings.TrimPrefix(e.Name(), "wal."), 10, 64)
-			if perr == nil {
-				ids = append(ids, SegmentID(id))
-			}
+	openTxns := make(map[core.TxnID][]*Record)
+	var committed, standalone []*Record
+	visit := func(rec *Record) {
+		if rec.LSN <= sinceLSN {
+			return
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		if report.FirstLSN == 0 {
+			report.FirstLSN = rec.LSN
+		}
+		report.LastLSN = rec.LSN
+		if !rec.HasTxn {
+			standalone = append(standalone, rec)
+			return
+		}
+		switch rec.Type {
+		case RecTxCommit:
+			committed = append(committed, openTxns[rec.TxnID]...)
+			delete(openTxns, rec.TxnID)
+			report.ReplayedTxns++
+		case RecTxAbort:
+			delete(openTxns, rec.TxnID)
+		default:
+			openTxns[rec.TxnID] = append(openTxns[rec.TxnID], rec)
+		}
 	}
-
-	openTxns := map[core.TxnID][]*Record{}
-	var committed []*Record
-	var standalone []*Record
-	truncated := false
-
-	for _, id := range ids {
-		path := segmentPath(walDir, id)
-		file, err := vfs.Open(path, os.O_RDWR, 0600)
+	var next core.LSN
+	for i, id := range ids {
+		if i > 0 && id != ids[i-1]+1 {
+			return report, core.Newf(core.KindCorrupt, "nonconsecutive WAL segments")
+		}
+		last := i == len(ids)-1
+		seg, err := scanSegment(vfs, walDir, id, next, false, last, visit)
 		if err != nil {
-			return report, core.Wrap(core.KindIO, err, "opening WAL segment")
+			return report, err
 		}
-		fi, err := file.Stat()
-		if err != nil {
-			file.Close()
-			return report, storage.MapStorageError(err)
+		next = seg.nextLSN
+		report.TruncatedTailBytes += seg.truncatedTail
+		if err = seg.Close(); err != nil {
+			return report, err
 		}
-		end := fi.Size()
-		// read header
-		var header [segmentHeaderSize]byte
-		off := int64(0)
-		if end >= segmentHeaderSize {
-			if _, err := file.ReadAt(header[:], 0); err != nil {
-				file.Close()
-				return report, core.Wrap(core.KindIO, err, "reading WAL header")
-			}
-			if string(header[:8]) == segmentMagic {
-				off = segmentHeaderSize
-			}
+		if !last && seg.nextLSN == seg.baseLSN {
+			return report, core.Newf(core.KindCorrupt, "empty sealed WAL segment")
 		}
-		if off == 0 {
-			// no valid header; treat entire file? skip
-			file.Close()
-			continue
-		}
-		// validate base LSN from header
-		baseLSN := core.LSN(binary.LittleEndian.Uint64(header[20:]))
-		_ = baseLSN
-
-		consumed := off
-		for consumed < end {
-			rec, n, rerr := readSegmentFrame(file, consumed, end)
-			if rerr != nil {
-				file.Close()
-				return report, rerr
-			}
-			if rec == nil && n == 0 {
-				// torn tail
-				if !truncated {
-					if terr := file.Truncate(consumed); terr == nil {
-						_ = file.Sync()
-					}
-					report.TruncatedTailBytes += end - consumed
-					truncated = true
-				}
-				break
-			}
-			if rec == nil {
-				// incomplete
-				if !truncated {
-					_ = file.Truncate(consumed)
-					_ = file.Sync()
-					report.TruncatedTailBytes += end - consumed
-					truncated = true
-				}
-				break
-			}
-			// process
-			if uint64(rec.LSN) <= uint64(sinceLSN) {
-				consumed += n
-				continue
-			}
-			if report.FirstLSN == 0 || uint64(rec.LSN) < uint64(report.FirstLSN) {
-				report.FirstLSN = rec.LSN
-			}
-			if uint64(rec.LSN) > uint64(report.LastLSN) {
-				report.LastLSN = rec.LSN
-			}
-
-			if !rec.HasTxn {
-				standalone = append(standalone, rec)
-			} else {
-				switch rec.Type {
-				case RecTxBegin:
-					openTxns[rec.TxnID] = append(openTxns[rec.TxnID], rec)
-				case RecTxCommit:
-					buf := openTxns[rec.TxnID]
-					committed = append(committed, buf...)
-					delete(openTxns, rec.TxnID)
-					report.ReplayedTxns++
-				case RecTxAbort:
-					delete(openTxns, rec.TxnID)
-				default:
-					openTxns[rec.TxnID] = append(openTxns[rec.TxnID], rec)
-				}
-			}
-			consumed += n
-		}
-		file.Close()
 	}
 
 	all := append([]*Record{}, standalone...)
@@ -211,8 +131,3 @@ func RecoverParallel(dirs []string, sinceLSN core.LSN, apply func(*Record) error
 	}
 	return reports, nil
 }
-
-var _ = fmt.Sprintf
-var _ = os.ReadFile
-var _ = filepath.Join
-var _ = strings.HasPrefix

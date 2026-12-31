@@ -111,6 +111,9 @@ func (e *keyEncoder) value(v core.Value, depth int) error {
 		if len(v.Str) > core.MaxDocumentBytes || !utf8.ValidString(v.Str) {
 			return core.Newf(core.KindValidation, "invalid index string")
 		}
+		if e.collation.IsSimple() && len(v.Str) > core.MaxIndexKeyBytes {
+			return core.ValidateIndexKeySize(len(v.Str))
+		}
 		return e.text(e.collation.SortKey(v.Str))
 	case core.KindDocument:
 		for _, f := range v.Doc {
@@ -436,7 +439,7 @@ func (r *keyReader) number() (core.Value, error) {
 		return core.Value{}, invalidKey()
 	}
 	exponent := int(binary.BigEndian.Uint16(exp)) - 32768
-	if exponent < -6176 || exponent > 6144 {
+	if exponent < -6176 || exponent > 6145 {
 		return core.Value{}, invalidKey()
 	}
 	sign := ""
@@ -453,6 +456,28 @@ func (r *keyReader) number() (core.Value, error) {
 			return v, invalidKey()
 		}
 		v = core.Value{Kind: core.KindDecimal128, Decimal: n}
+	} else if len(digits) == 35 {
+		// Raw BSON can carry coefficients occupying all 113 bits, including
+		// coefficients outside the range accepted by the decimal string parser.
+		coefficient, _ := new(big.Int).SetString(string(digits), 10)
+		scale := exponent - len(digits) + 1
+		if coefficient.BitLen() <= 113 && scale >= -6176 && scale <= 6111 {
+			var decimal core.Decimal128
+			high := new(big.Int).Rsh(new(big.Int).Set(coefficient), 64).Uint64()
+			high |= uint64(scale+6176) << 49
+			if class == 2 {
+				high |= 1 << 63
+			}
+			binary.LittleEndian.PutUint64(decimal[:], coefficient.Uint64())
+			binary.LittleEndian.PutUint64(decimal[8:], high)
+			v = core.Value{Kind: core.KindDecimal128, Decimal: decimal}
+		} else {
+			n, e := strconv.ParseFloat(decimal, 64)
+			if e != nil {
+				return v, invalidKey()
+			}
+			v = core.Value{Kind: core.KindDouble, Double: n}
+		}
 	} else {
 		n, e := strconv.ParseFloat(decimal, 64)
 		if e != nil {
@@ -460,6 +485,7 @@ func (r *keyReader) number() (core.Value, error) {
 		}
 		v = core.Value{Kind: core.KindDouble, Double: n}
 	}
+
 	// Reject noncanonical or rounded numbers in malformed index keys.
 	encoded := keyEncoder{}
 	encoded.number(v)

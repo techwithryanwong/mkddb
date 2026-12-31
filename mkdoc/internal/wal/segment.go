@@ -30,6 +30,7 @@ type SegmentInfo struct {
 }
 
 type SegmentWriter struct {
+	truncatedTail    int64
 	ID               SegmentID
 	file             storage.File
 	baseLSN, nextLSN core.LSN
@@ -48,6 +49,10 @@ func OpenSegment(dir string, id SegmentID, baseLSN core.LSN) (*SegmentWriter, er
 // openSegment scans existing frames and optionally truncates an incomplete
 // final frame. A correctly sized frame with a bad checksum is corruption.
 func openSegment(vfs storage.VFS, dir string, id SegmentID, baseLSN core.LSN, create, repairTail bool) (*SegmentWriter, error) {
+	return scanSegment(vfs, dir, id, baseLSN, create, repairTail, nil)
+}
+
+func scanSegment(vfs storage.VFS, dir string, id SegmentID, baseLSN core.LSN, create, repairTail bool, visit func(*Record)) (*SegmentWriter, error) {
 	path := segmentPath(dir, id)
 	file, err := vfs.Open(path, os.O_RDWR, 0600)
 	created := false
@@ -117,6 +122,7 @@ func openSegment(vfs storage.VFS, dir string, id SegmentID, baseLSN core.LSN, cr
 			if !repairTail {
 				return nil, core.Newf(core.KindCorrupt, "incomplete frame in sealed WAL segment %d", id)
 			}
+			w.truncatedTail = fi.Size() - w.size
 			if err = file.Truncate(w.size); err != nil {
 				return nil, storage.MapStorageError(err)
 			}
@@ -127,6 +133,9 @@ func openSegment(vfs storage.VFS, dir string, id SegmentID, baseLSN core.LSN, cr
 		}
 		if record.LSN != w.nextLSN || record.LSN == math.MaxUint64 {
 			return nil, core.Newf(core.KindCorrupt, "nonconsecutive WAL LSN %d", record.LSN)
+		}
+		if visit != nil {
+			visit(record)
 		}
 		w.nextLSN++
 		w.size += n

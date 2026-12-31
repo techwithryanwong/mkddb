@@ -112,8 +112,10 @@ func authFailed() error {
 type ScramServer struct {
 	// Lookup resolves credentials; must be set before Start.
 	Lookup SCRAMLookup
-	// Source is the authentication database/source (default "admin").
-	Source string
+	// BeginAttempt optionally reserves a throttled attempt before lookup.
+	// An auth service can provide this callback with the connection's source IP.
+	BeginAttempt func(username, source string) (func(bool), error) // Source is the authentication database/source (default "admin").
+	Source       string
 	// ServerNonceFunc, when set, generates the server nonce (tests use a fixed
 	// value to reproduce RFC vectors). Default is 18 random bytes base64-encoded.
 	ServerNonceFunc func() (string, error)
@@ -129,6 +131,7 @@ type ScramServer struct {
 	serverFirst     string
 	combinedNonce   string
 	cred            SCRAMCredential
+	finishAttempt   func(bool)
 }
 
 // NewScramServer creates a SCRAM server using lookup and the default admin source.
@@ -142,7 +145,7 @@ func NewScramServerForSource(lookup SCRAMLookup, source string) *ScramServer {
 }
 
 // Start processes a saslStart payload and returns the server-first message.
-func (s *ScramServer) Start(mechanism Mechanism, payload []byte) ([]byte, error) {
+func (s *ScramServer) Start(mechanism Mechanism, payload []byte) (_ []byte, resultErr error) {
 	if s == nil {
 		return nil, authFailed()
 	}
@@ -230,6 +233,19 @@ func (s *ScramServer) Start(mechanism Mechanism, payload []byte) ([]byte, error)
 	if source == "" {
 		source = defaultSCRAMSource
 	}
+	if s.BeginAttempt != nil {
+		finish, err := s.BeginAttempt(username, source)
+		if err != nil {
+			s.failed = true
+			return nil, err
+		}
+		s.finishAttempt = finish
+		defer func() {
+			if resultErr != nil {
+				s.completeAttempt(false)
+			}
+		}()
+	}
 	cred, found, lerr := s.Lookup(username, source)
 	if lerr != nil {
 		s.failed = true
@@ -281,13 +297,14 @@ func (s *ScramServer) makeServerNonce() (string, error) {
 
 // ContinueSASL processes saslContinue, verifies the client proof in constant
 // time, and returns the server-final message.
-func (s *ScramServer) ContinueSASL(payload []byte) ([]byte, error) {
+func (s *ScramServer) ContinueSASL(payload []byte) (_ []byte, resultErr error) {
 	if s == nil {
 		return nil, authFailed()
 	}
 	if !s.started || !s.awaitingFinal || s.failed {
 		return nil, core.Newf(core.KindValidation, "SCRAM conversation is not in progress")
 	}
+	defer func() { s.completeAttempt(resultErr == nil) }()
 	if len(payload) == 0 || len(payload) > maxSCRAMFieldLength*4 {
 		s.failed = true
 		return nil, authFailed()
@@ -348,10 +365,31 @@ func (s *ScramServer) ContinueSASL(payload []byte) ([]byte, error) {
 		s.failed = true
 		return nil, authFailed()
 	}
+	if s.finishAttempt != nil {
+		current, ok, err := s.Lookup(s.username, s.userSource)
+		if err != nil || !ok || subtle.ConstantTimeCompare(current.StoredKey, s.cred.StoredKey) != 1 {
+			s.failed = true
+			return nil, authFailed()
+		}
+	}
 	serverSig := hmacSHA256Bytes(s.cred.ServerKey, []byte(authMessage))
 	s.awaitingFinal = false
 	s.authenticated = true
 	return []byte("v=" + base64.StdEncoding.EncodeToString(serverSig)), nil
+}
+
+// Abort ends an unfinished conversation, including its audit attempt.
+func (s *ScramServer) Abort() {
+	if s != nil && !s.authenticated {
+		s.failed = true
+		s.completeAttempt(false)
+	}
+}
+func (s *ScramServer) completeAttempt(success bool) {
+	if finish := s.finishAttempt; finish != nil {
+		s.finishAttempt = nil
+		finish(success)
+	}
 }
 
 // Done reports whether the handshake has completed successfully.

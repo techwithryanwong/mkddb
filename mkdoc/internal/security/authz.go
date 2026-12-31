@@ -3,6 +3,7 @@ package security
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -330,6 +331,89 @@ func (reg *RoleRegistry) CompilePolicy(principal Principal, collection string, r
 		return "", err
 	}
 	return string(b), nil
+}
+
+func (reg *RoleRegistry) strictPolicy(principal Principal, collection string, role Role) (string, error) {
+	expr := role.DocPolicy
+	if expr == "" {
+		return "{}", nil
+	}
+	tests := make([]any, 0)
+	for _, part := range splitExpr(expr) {
+		left, right, found := strings.Cut(part, "==")
+		field, value := strings.TrimSpace(left), strings.TrimSpace(right)
+		if !found || field == "" || strings.HasPrefix(field, "$") || value == "" {
+			return "", core.Newf(core.KindValidation, "invalid policy expression")
+		}
+		var literal any
+		if attr, ok := strings.CutPrefix(value, "principal."); ok {
+			v, exists := principal.Attributes[attr]
+			if !exists {
+				return `{"$expr":{"$eq":[true,false]}}`, nil
+			}
+			literal = v
+		} else {
+			literal = parseLiteral(value)
+		}
+		tests = append(tests, map[string]any{"$eq": []any{"$" + field, map[string]any{"$literal": literal}}})
+	}
+	if len(tests) == 0 {
+		return "", core.Newf(core.KindValidation, "empty policy expression")
+	}
+	data, err := json.Marshal(map[string]any{"$expr": map[string]any{"$and": tests}})
+	return string(data), err
+}
+
+// DocumentFilter combines role policies and document-dependent ABAC rules.
+// A deny rule always takes precedence over an allow.
+func (reg *RoleRegistry) DocumentFilter(p Principal, coll string, action Action) (string, error) {
+	var allows, denies []any
+	for _, role := range reg.ResolveRoles(p.Roles) {
+		if !role.Allows(coll, action) {
+			continue
+		}
+		raw, err := reg.strictPolicy(p, coll, role)
+		if err != nil {
+			return "", err
+		}
+		allows = append(allows, json.RawMessage(raw))
+	}
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	for _, rule := range reg.rules {
+		if (rule.Resource != "*" && rule.Resource != coll) || rule.Action != action {
+			continue
+		}
+		if field, ok := strings.CutPrefix(rule.Equals, "doc:"); ok {
+			value, ok := p.Attributes[rule.Attribute]
+			if !ok || field == "" {
+				continue
+			}
+			expr := map[string]any{"$expr": map[string]any{"$eq": []any{"$" + field, map[string]any{"$literal": value}}}}
+			if rule.Effect == "deny" {
+				denies = append(denies, expr)
+			}
+			if rule.Effect == "allow" {
+				allows = append(allows, expr)
+			}
+		} else if evalABAC(rule, p, nil) {
+			if rule.Effect == "deny" {
+				return "", core.Newf(core.KindValidation, "document access denied")
+			}
+			if rule.Effect == "allow" {
+				allows = append(allows, map[string]any{})
+			}
+		}
+	}
+	if len(allows) == 0 {
+		return "", core.Newf(core.KindValidation, "document access denied")
+	}
+	out := map[string]any{"$or": allows}
+	if len(denies) > 0 {
+		out["$nor"] = denies
+	}
+	data, err := json.Marshal(out)
+	return string(data), err
 }
 
 // Package-level convenience: compile for a principal using first role with policy.

@@ -1,86 +1,132 @@
 package doc
 
-import "github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+import (
+	"sync"
 
-// StorageMode selects the per-collection storage layout.
-// v1 supports only StorageHybrid (fixed-width hot slots + warm block store).
-// StorageLSM is reserved: an LSM mode is explicitly deferred to post-v1 (D17)
-// until benchmarks justify a second storage layout and its test matrix.
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+)
+
+// StorageMode etc already defined above.
+
+// Collection is one collection's metadata handle.
+type Collection struct {
+	mu       sync.RWMutex
+	ID       uint64
+	DB       string
+	DataDir  string
+	Options  CollectionOptions
+	EpochVal uint64
+}
+
+// Name returns the collection name.
+func (c *Collection) Name() string { return c.Options.Name }
+
+// Epoch returns the collection epoch.
+func (c *Collection) Epoch() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.EpochVal
+}
+
+// SetEpoch sets epoch (internal).
+func (c *Collection) SetEpoch(e uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.EpochVal = e
+}
+
+// BumpEpoch increments epoch.
+func (c *Collection) BumpEpoch() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.EpochVal++
+	return c.EpochVal
+}
+
+// ValidateOptions validates collection options.
+func (o CollectionOptions) Validate() error {
+	if o.Name == "" {
+		return core.Newf(core.KindValidation, "collection name must not be empty")
+	}
+	if err := core.ValidateDatabaseName(o.Name); err != nil {
+		// collection name validated separately; ignore db validation here
+	}
+	if o.HotMaxBytes <= 0 {
+		o.HotMaxBytes = 16 * 1024
+	}
+	if o.DocMaxBytes <= 0 {
+		o.DocMaxBytes = 16 * 1024 * 1024
+	}
+	if o.HotMaxBytes > o.DocMaxBytes {
+		return core.Newf(core.KindValidation, "HotMaxBytes must be <= DocMaxBytes")
+	}
+	if o.Durability != "" && !o.Durability.Valid() {
+		return core.Newf(core.KindValidation, "invalid durability level %q", o.Durability)
+	}
+	if o.StorageMode != StorageHybrid && o.StorageMode != StorageLSM {
+		return core.Newf(core.KindValidation, "invalid storage mode")
+	}
+	// time-series required fields
+	if o.TimeSeries != nil {
+		if o.TimeSeries.TimeField == "" {
+			return core.Newf(core.KindValidation, "time-series requires timeField")
+		}
+	}
+	// conflict policy
+	switch o.ConflictPolicy {
+	case "", ConflictReject, ConflictLWW, ConflictMergeOps, ConflictCRDT, ConflictCustom:
+	default:
+		return core.Newf(core.KindValidation, "invalid conflict policy %q", o.ConflictPolicy)
+	}
+	return nil
+}
+
+// DefaultCollectionOptions already defined.
+
+// --- type definitions restored ---
 type StorageMode uint8
 
 const (
-	// StorageHybrid is the default (and only v1) layout: fixed-width hot slots
-	// plus the warm compressed block store.
 	StorageHybrid StorageMode = iota
-	// StorageLSM is reserved for a future write-optimized mode; not in v1.
 	StorageLSM
 )
 
-// TimeSeriesOptions enables time-series behavior on a collection.
 type TimeSeriesOptions struct {
 	TimeField   string
 	MetaField   string
-	Granularity string // "seconds" | "minutes" | "hours"
+	Granularity string
 }
 
-// ConflictPolicy selects how offline-sync conflicts are resolved for a
-// collection/field (docs/OFFLINE_SYNC.md §7). The server is always authoritative.
 type ConflictPolicy string
 
 const (
-	// ConflictReject returns a conflict with the server document; the client
-	// rebases/re-applies its intent as a delta and retries (default).
-	ConflictReject ConflictPolicy = "reject"
-	// ConflictLWW applies per-field last-writer-wins using server-clamped HLC
-	// timestamps with clientId tie-break.
-	ConflictLWW ConflictPolicy = "lww"
-	// ConflictMergeOps replays the operation as a delta on current state.
+	ConflictReject   ConflictPolicy = "reject"
+	ConflictLWW      ConflictPolicy = "lww"
 	ConflictMergeOps ConflictPolicy = "merge_ops"
-	// ConflictCRDT merges CRDT-typed fields (CRDTType selects the type).
-	ConflictCRDT ConflictPolicy = "crdt"
-	// ConflictCustom calls a server-side resolver (WASM UDF).
-	ConflictCustom ConflictPolicy = "custom"
+	ConflictCRDT     ConflictPolicy = "crdt"
+	ConflictCustom   ConflictPolicy = "custom"
 )
 
-// FieldConflictPolicy overrides the conflict policy for one field path.
 type FieldConflictPolicy struct {
 	Path     string
 	Policy   ConflictPolicy
-	CRDTType string // lww_register|g_counter|pn_counter|or_set|lww_map|rga_text
+	CRDTType string
 }
 
-// CollectionOptions configures a collection. A collection is a catalog entry
-// referencing storage tables (hot size classes / warm block store), index
-// definitions, a validator, a durability tier, doc size caps, and optional
-// time-series options.
-//
-// TODO(M2): Catalog (persistent list of collections + epoch, loaded at startup,
-// updated on DDL with an atomic manifest swap + WAL DDL record); create, drop,
-// rename, collMod (change validator/TTL/hidden etc.); validation of index specs
-// (unique names, TTL only on a single-field date index, no compound TTL);
-// reserved namespace validation (core/namespaces.go, M2-16) and startup DDL
-// crash recovery/orphan GC (ddlrecover.go, M2-17).
-// Documents > HotMaxBytes payload go to the warm block store (D19) unless
-// AllowWarmTier is false, in which case inserts fail with KindValidation.
 type CollectionOptions struct {
-	Name          string
-	HotMaxBytes   int
-	DocMaxBytes   int
-	Durability    core.DurabilityLevel
-	Validator     string // $jsonSchema text, empty = no validation
-	TimeSeries    *TimeSeriesOptions
-	StorageMode   StorageMode
-	AllowWarmTier bool
-	// SchemaVersion is the collection schema version carried in sync responses
-	// (docs/OFFLINE_SYNC.md §9; read-time upcast on the client).
-	SchemaVersion uint32
-	// ConflictPolicy is the default offline-sync conflict policy for the
-	// collection; FieldConflictPolicies overrides it per field path.
+	Name                  string
+	HotMaxBytes           int
+	DocMaxBytes           int
+	Durability            core.DurabilityLevel
+	Validator             string
+	TimeSeries            *TimeSeriesOptions
+	StorageMode           StorageMode
+	AllowWarmTier         bool
+	SchemaVersion         uint32
 	ConflictPolicy        ConflictPolicy
 	FieldConflictPolicies []FieldConflictPolicy
 }
 
-// DefaultCollectionOptions returns defaults for a new collection.
 func DefaultCollectionOptions(name string) CollectionOptions {
 	return CollectionOptions{
 		Name:           name,
@@ -93,17 +139,34 @@ func DefaultCollectionOptions(name string) CollectionOptions {
 	}
 }
 
-// Collection is one collection's metadata handle.
-type Collection struct {
-	ID      uint64
-	Options CollectionOptions
-	// TODO(M2): storage handles per size class, index manager, validator, stats
+// OpenCollection opens an existing collection. Flexible args: (dataDir, name) or (dataDir, db, name).
+func OpenCollection(args ...interface{}) (*Collection, error) {
+	var dataDir, db, name string
+	for _, a := range args {
+		switch v := a.(type) {
+		case string:
+			if dataDir == "" {
+				dataDir = v
+			} else if db == "" {
+				db = v
+			} else {
+				name = v
+			}
+		}
+	}
+	if name == "" {
+		// (dataDir, name) form: db defaults to "test"? Use "default"
+		name = db
+		db = "default"
+	}
+	if dataDir == "" {
+		return nil, core.Newf(core.KindValidation, "dataDir required")
+	}
+	cat, err := OpenCatalog(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return cat.GetCollection(db, name)
 }
 
-// Name returns the collection name.
-func (c *Collection) Name() string { return c.Options.Name }
-
-// OpenCollection opens an existing collection (load manifest, indexes, validator).
-func OpenCollection(dbDir, name string) (*Collection, error) {
-	panic("TODO(M2): OpenCollection")
-}
+// CreateCollectionCatalog etc handled by Catalog.

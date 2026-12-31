@@ -1,32 +1,345 @@
 package edge
 
-// EmbeddedDB is the database as a library (SQLite-style).
-//
-// TODO(M11):
-//   - OpenEmbedded(path): opens a data dir in-process with the same engine
-//   - OpenInMemory(): ephemeral in-memory database (tests)
-//   - single-file snapshot format: a `.mkdoc` file = manifest + hot/warm data +
-//     indexes (checkpointed) for easy copy/backup; runtime still uses a sidecar WAL
-//   - build tags: tiny footprint build (exclude server/protocol/tls packages)
-//   - storage/WAL use the storage.VFS abstraction (M1-28) so GOOS=js WASM can
-//     persist via OPFS/IndexedDB and the in-memory adapter backs tests
-//   - graceful Close: checkpoint + release data dir lock
-//
-// Public API sketch (Go):
-//
-//	db, err := edge.OpenEmbedded("./app.mkdoc")
-//	users := db.Collection("users")
-//	_, err = users.InsertOne(ctx, core.Document{{Key: "name", Value: core.Value{Kind: core.KindString, Str: "ada"}}})
-//	cursor, err := users.Find(ctx, `{"age":{"$gt":30}}`)
+import (
+	"context"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/doc"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/storage"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/txn"
+	"github.com/techwithryanwong/mkddb/mkdoc/internal/wal"
+)
+
+// EmbeddedDB owns the collection handles, data directory and local WAL.
 type EmbeddedDB struct {
-	Path string
+	Path    string
+	mu      sync.RWMutex
+	closed  bool
+	disk    *storage.DiskEngine
+	store   doc.CollectionStore
+	catalog *doc.Catalog
+	wal     *wal.WAL
+	walMu   sync.Mutex
+	walErr  error
+	unlock  func() error
+	handles map[string]*doc.CollectionHandle
 }
 
-// OpenEmbedded opens or creates a local database (in-process, no network).
-func OpenEmbedded(path string) (*EmbeddedDB, error) { panic("TODO(M11): OpenEmbedded") }
+func OpenEmbedded(path string) (*EmbeddedDB, error) {
+	if path == "" {
+		return nil, core.Newf(core.KindValidation, "embedded database path is required")
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(path, 0755); err != nil {
+		return nil, err
+	}
+	unlock, err := storage.DefaultVFS.Lock(filepath.Join(path, ".embedded.lock"))
+	if err != nil {
+		return nil, err
+	}
+	db := &EmbeddedDB{Path: path, unlock: unlock, handles: make(map[string]*doc.CollectionHandle)}
+	if err = db.openDisk(); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return db, nil
+}
 
-// OpenInMemory opens an ephemeral in-memory database.
-func OpenInMemory() (*EmbeddedDB, error) { panic("TODO(M11): OpenInMemory") }
+func (db *EmbeddedDB) openDisk() error {
+	catalog, err := doc.OpenCatalog(db.Path)
+	if err != nil {
+		return err
+	}
+	db.catalog = catalog
+	cfg := core.DefaultConfig()
+	cfg.DataDir = db.Path
+	disk, err := storage.OpenDiskEngine(cfg)
+	if err != nil {
+		return err
+	}
+	db.disk, db.store = disk, disk
+	// Catalog DDL has its own short-lived writer. This WAL is exclusively owned
+	// by the embedded document store for the life of the open handle.
+	logDir := filepath.Join(db.Path, ".embedded")
+	names := make(map[uint64]string)
+	for _, entry := range catalog.Collections() {
+		names[entry.ID] = entry.Database + "." + entry.Name
+	}
+	if _, err = wal.Recover(filepath.Join(logDir, storage.WALDirName), 0, func(record *wal.Record) error {
+		name, ok := names[uint64(record.CollectionID)]
+		if !ok {
+			return nil
+		}
+		return db.replay(name, record)
+	}); err != nil {
+		return err
+	}
+	db.wal, err = wal.Open(logDir, wal.Options{})
+	return err
+}
 
-// Close checkpoints and closes the database.
-func (db *EmbeddedDB) Close() error { panic("TODO(M11): Close") }
+func (db *EmbeddedDB) replay(name string, r *wal.Record) error {
+	var id core.DocID
+	var version uint64
+	var data []byte
+	switch r.Type {
+	case wal.RecInsert:
+		p, err := wal.DecodeInsertPayload(r.Payload)
+		if err != nil {
+			return err
+		}
+		id, version, data = p.DocID, p.Version, p.Data
+	case wal.RecUpdate:
+		p, err := wal.DecodeUpdatePayload(r.Payload)
+		if err != nil {
+			return err
+		}
+		id, version, data = p.DocID, p.Version, p.PostImage
+	case wal.RecDelete:
+		p, err := wal.DecodeDeletePayload(r.Payload)
+		if err != nil {
+			return err
+		}
+		id, version = p.DocID, p.Version
+	default:
+		return nil
+	}
+	old, ok, err := db.disk.GetDoc(name, id, storage.SnapshotTS(math.MaxUint64))
+	if err != nil || (ok && old.Version >= version) {
+		return err
+	}
+	if r.Type == wal.RecDelete {
+		_, err = db.disk.DeleteDoc(name, id, version)
+	} else {
+		_, err = db.disk.PutDoc(name, &id, data, version)
+	}
+	return err
+}
+
+type embeddedMemStore struct{ *txn.MemStore }
+
+func (m embeddedMemStore) ScanDocs(name string, snapshot storage.SnapshotTS, fn func(storage.DocRecord) error) error {
+	return m.MemStore.ScanDocs(name, uint64(snapshot), fn)
+}
+func (m embeddedMemStore) DocIteratorAfter(name string, snapshot storage.SnapshotTS, after core.DocID) (func() (storage.DocRecord, error), error) {
+	return m.MemStore.DocIteratorAfter(name, uint64(snapshot), after), nil
+}
+
+func OpenInMemory() (*EmbeddedDB, error) {
+	return &EmbeddedDB{store: embeddedMemStore{txn.NewMemStore()}, handles: make(map[string]*doc.CollectionHandle)}, nil
+}
+
+func (db *EmbeddedDB) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil
+	}
+	db.closed = true
+	var errs []error
+	if db.wal != nil {
+		errs = append(errs, db.wal.Close())
+	}
+	if db.disk != nil {
+		errs = append(errs, db.disk.Flush(), db.disk.Close())
+	}
+	if db.unlock != nil {
+		errs = append(errs, db.unlock())
+	}
+	db.handles = nil
+	db.store = nil
+	return errors.Join(errs...)
+}
+
+type EmbeddedCollection struct {
+	db   *EmbeddedDB
+	name string
+}
+
+func (db *EmbeddedDB) Collection(name string) *EmbeddedCollection {
+	return &EmbeddedCollection{db: db, name: name}
+}
+
+func embeddedContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return core.Wrap(core.KindTimeout, err, "embedded operation canceled")
+	}
+	return nil
+}
+
+func (c *EmbeddedCollection) handle(ctx context.Context) (*doc.CollectionHandle, func(), error) {
+	if err := embeddedContext(ctx); err != nil {
+		return nil, nil, err
+	}
+	db := c.db
+	db.mu.RLock()
+	h := db.handles[c.name]
+	if !db.closed && h != nil {
+		return h, db.mu.RUnlock, nil
+	}
+	db.mu.RUnlock()
+	db.mu.Lock()
+	transfer := false
+	defer func() {
+		if !transfer {
+			db.mu.Unlock()
+		}
+	}()
+	if db.closed {
+		return nil, nil, os.ErrClosed
+	}
+	h = db.handles[c.name]
+	if h == nil {
+		database, name := "default", c.name
+		if left, right, ok := strings.Cut(c.name, "."); ok {
+			database, name = left, right
+		}
+		if err := core.ValidateNamespace(database, name); err != nil {
+			return nil, nil, err
+		}
+		qualified := database + "." + name
+		h = db.handles[qualified]
+		if h == nil {
+			opts := doc.DefaultCollectionOptions(name)
+			var entry *doc.Collection
+			if db.catalog != nil {
+				var err error
+				entry, err = db.catalog.GetCollection(database, name)
+				if core.IsKind(err, core.KindNotFound) {
+					entry, err = db.catalog.CreateCollection(database, name, opts)
+				}
+				if err != nil {
+					return nil, nil, err
+				}
+				if err = db.disk.AttachCollection(qualified); err != nil {
+					return nil, nil, err
+				}
+				opts = entry.Options
+			}
+			validator, err := doc.CompileValidator(opts.Validator)
+			if err != nil {
+				return nil, nil, err
+			}
+			h = doc.NewCollectionHandle(qualified, db.store, doc.Hooks{Validator: validator, Schema: doc.NewSchemaRegistry(opts.SchemaVersion)})
+			if entry != nil {
+				h.Commit = func(change doc.DocumentChange, data []byte) error {
+					if len(data) > opts.DocMaxBytes || (!opts.AllowWarmTier && len(data) > opts.HotMaxBytes) {
+						return core.Newf(core.KindValidation, "document exceeds configured size limit")
+					}
+					return db.append(entry.ID, change, data)
+				}
+			}
+			db.handles[qualified] = h
+		}
+		db.handles[c.name] = h
+	}
+	transfer = true
+	return h, db.mu.Unlock, nil
+}
+
+func (db *EmbeddedDB) append(id uint64, change doc.DocumentChange, data []byte) error {
+	db.walMu.Lock()
+	defer db.walMu.Unlock()
+	if db.walErr != nil {
+		return db.walErr
+	}
+	var p wal.Payload
+	switch {
+	case change.Before == nil:
+		p = wal.InsertPayload{DocID: change.DocID, Version: change.Version, Data: data}
+	case change.After == nil:
+		p = wal.DeletePayload{DocID: change.DocID, Version: change.Version}
+	default:
+		p = wal.UpdatePayload{DocID: change.DocID, Version: change.Version, PostImage: data}
+	}
+	_, err := db.wal.Append(&wal.Record{CollectionID: core.CollectionID(id), Type: p.RecordType(), Payload: p.EncodePayload()})
+	if err == nil {
+		err = db.wal.Sync()
+	}
+	db.walErr = err
+	return err
+}
+
+func (c *EmbeddedCollection) InsertOne(ctx context.Context, d core.Document) (core.Value, error) {
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return core.Value{}, err
+	}
+	defer release()
+	return h.InsertOne(ctx, d)
+}
+
+type EmbeddedCursor struct {
+	db     *EmbeddedDB
+	cursor doc.Cursor
+}
+
+func (c *EmbeddedCursor) Next(ctx context.Context) (core.Document, bool, error) {
+	c.db.mu.RLock()
+	defer c.db.mu.RUnlock()
+	if c.db.closed {
+		return nil, false, os.ErrClosed
+	}
+	return c.cursor.Next(ctx)
+}
+
+func (c *EmbeddedCursor) Close() error { return c.cursor.Close() }
+
+func (c *EmbeddedCollection) Find(ctx context.Context, filter string, options ...doc.FindOptions) (*EmbeddedCursor, error) {
+	f, err := doc.ParseFilter(filter)
+	if err != nil {
+		return nil, err
+	}
+	var opts doc.FindOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	cursor, err := h.Find(ctx, f, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &EmbeddedCursor{db: c.db, cursor: cursor}, nil
+}
+
+func (c *EmbeddedCollection) UpdateOne(ctx context.Context, filter, update string) (doc.WriteResult, error) {
+	f, err := doc.ParseFilter(filter)
+	if err != nil {
+		return doc.WriteResult{}, err
+	}
+	u, err := doc.ParseUpdate(update, nil)
+	if err != nil {
+		return doc.WriteResult{}, err
+	}
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return doc.WriteResult{}, err
+	}
+	defer release()
+	return h.UpdateOne(ctx, f, u)
+}
+
+func (c *EmbeddedCollection) DeleteOne(ctx context.Context, filter string) (doc.WriteResult, error) {
+	f, err := doc.ParseFilter(filter)
+	if err != nil {
+		return doc.WriteResult{}, err
+	}
+	h, release, err := c.handle(ctx)
+	if err != nil {
+		return doc.WriteResult{}, err
+	}
+	defer release()
+	return h.DeleteOne(ctx, f)
+}

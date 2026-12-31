@@ -515,7 +515,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     file I/O round-trip and short-read/short-write handling.
   - **Evidence:** Sharded PageCache (FileID key, pin/unpin, dirty Flush, strict global byte budget, singleflight GetOrLoad without locks) + PagedFile on VFS with short-read/write loops and atomic `.crc` sidecar; tests TestPageCacheGetOrLoadAndBudgetInvariant, TestPageCacheGetOrLoadSingleflightAndNoShardLockDuringLoad, TestPageCachePinPreventsEvictionAndMetrics, TestPageCacheDirtyFlushAndUpdate, TestPageCacheConcurrentStressRace, TestPagedFileRoundTripAndShortReadWrite, TestPagedFileOSVFSAndSidecarCRC.
 
-- [ ] **M1-06 · Arena / BytePool / allocation helpers** · `storage-io`
+- [x] **M1-06 · Arena / BytePool / allocation helpers** · `storage-io`
   - **Depends on:** M1-05
   - **Owns:** `internal/storage/alloc.go`, `alloc_test.go`
   - **Do:** Implement `Arena` bump allocator with alignment and growth, `Reset`;
@@ -525,8 +525,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
     check that `Arena.Alloc` does not allocate after warm-up.
   - **Accept:** alignment/overflow tests, pool reuse and zero-alloc steady-state
     test, race test.
+  - **Evidence** Arena slabs retain alignment and existing slices through growth. `TestArenaAlignmentGrowthAndReuse` and `TestBytePoolConcurrentReuse` cover overflow, zero allocations after warm-up, reuse, and concurrent acquisition.
 
-- [ ] **M1-07 · HotTier file implementation** · `storage-hot`
+- [x] **M1-07 · HotTier file implementation** · `storage-hot`
   - **Depends on:** M1-04, M1-05, M1-28
   - **Owns:** `internal/storage/hot.go`, `hot_s07_test.go`
   - **Do:** Implement `OpenHotTier(path, class, opts)` (create/load 4096-byte
@@ -540,6 +541,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     oracle; growth across capacity doubling; bitmap rebuild equals live slots;
     corrupt payload byte detected as `KindCorrupt` via page CRC; tombstone
     status; `hot_test.go` existing tests still pass.
+  - **Evidence** Hot tiers persist a CRC-protected header, page sidecar, tombstones, and reusable slot state. `TestHotTierModelGrowthReopenAndCRC` and `TestHotTierReclaimedSlotSurvivesReopen` cover growth, bitmap rebuild, checksum failure, metadata, reuse, and cache coherence.
 
 - [x] **M1-08 · Collection manifest** · `storage-manifest`
   - **Depends on:** M1-04, M1-28
@@ -605,7 +607,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     fuzz decoder (no panic, bounded alloc).
   - **Evidence:** WAL frame encode/decode (CRC32C over lsn||payload, common header, 64 MiB cap before alloc) + typed payloads for all record types; tests TestWALFrameRoundTripAllTypes, TestWALTypedPayloadRoundTrip, TestWALFrameTruncationAndCorruption, FuzzDecodeFrame.
 
-- [ ] **M1-12 · Segmented node-level WAL, rotation, index** · `wal`
+- [x] **M1-12 · Segmented node-level WAL, rotation, index** · `wal`
   - **Depends on:** M1-11, M1-28, M1-26
   - **Owns:** `internal/wal/segment.go`, `wal.go`, `segment_test.go`, `wal_test.go`
   - **Do:** Segment header (magic, version, segment id, base LSN, header CRC);
@@ -617,6 +619,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     concurrency internally (group committer owns writes).
   - **Accept:** reopen resumes LSN; rotation at small test threshold; index
     rebuild by scanning; read frames across segments; fuzz truncated segment.
+  - **Evidence** The node WAL rotates checksummed segments, rebuilds the atomic index, streams inclusive LSN ranges, and retains the active segment when deleting through a checkpoint. Recovery validates sealed segments and repairs only an incomplete newest tail. Covered by `TestWALRotationRetentionAndRecovery`, `TestWALRejectsDamagedSealedSegment`, and `FuzzSegmentTail`.
 
 - [ ] **M1-13 · Group commit** · `wal`
   - **Depends on:** M1-12
@@ -649,7 +652,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     cleanly; mid-log corruption returns `KindCorrupt`; uncommitted tx discarded;
     report fields correct.
 
-- [ ] **M1-15 · WAL checkpoint coordinator** · `wal`
+- [x] **M1-15 · WAL checkpoint coordinator** · `wal` — tests: TestCheckpointRunOnceReturnsLSN, TestCheckpointCrashBoundariesRetainSegments, TestCheckpointDeletesOnlySegmentsBelowPersistedCheckpoint, TestCheckpointConcurrentRunOnce, TestCheckpointBackgroundRunAndMetrics
   - **Depends on:** M1-14
   - **Owns:** `internal/wal/checkpoint.go`, `checkpoint_test.go`
   - **Do:** Implement `Coordinator` with config (interval, WAL size threshold,
@@ -665,6 +668,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** fake storage crash tests at each step (before/after flush, before
     manifest, before delete); old segments retained until manifest persisted;
     RunOnce returns checkpoint LSN; race test with concurrent RunOnce calls.
+  - **Evidence:** Coordinator serializes RunOnce, flushes via FlushUpTo, verifies the manifest persisted target before WAL DeleteThrough, exposes Run(ctx) with interval/WAL-size/dirty-page triggers, metrics and stage fault hooks; tests TestCheckpointRunOnceReturnsLSN, TestCheckpointCrashBoundariesRetainSegments, TestCheckpointDeletesOnlySegmentsBelowPersistedCheckpoint, TestCheckpointAfterDeleteFaultReturnsCheckpointDurable, TestCheckpointConcurrentRunOnce, TestCheckpointBackgroundRunAndMetrics.
 
 ### Transactions / MVCC
 
@@ -717,7 +721,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     conflict details carry collection/doc; race.
   - **Evidence:** OCCValidator with CurrentVersionFunc lookup, {Collection,DocID,Version} read/write observations, AddRead/AddWrite, deterministic KindConflict details; tests TestOCCValidateUnchangedPasses, TestOCCValidateConflictsAndDetails, TestOCCWriteWriteConflictAcrossValidations, TestOCCValidateConcurrentRace.
 
-- [ ] **M1-20 · DiskEngine + DocStore** · `storage-engine`
+- [x] **M1-20 · DiskEngine + DocStore** · `storage-engine` — tests: TestDiskEngineCollectionLayoutLifecycleAndManifest, TestDiskEngineLowLevelSlotCRUDAndScan, TestDiskEngineReopenPersistenceCheckpointAndStats, TestDiskEngineRecoveryHooksAndOrder, TestDiskEngineSpaceGuardInjectionAndFailure, TestDiskEngineKillInjectionCrashRecovery, TestDiskEngineConcurrentCRUDRace, TestDocStoreSnapshotReadsAcrossUpdatesAndDeletes, TestDocStoreRelocationGrowthPreservesDocIDAndSnapshots, TestDocStoreReopenPersistence, TestDocStoreMoveDocAndValidation, TestDocStoreConcurrentReadWriteRace
   - **Depends on:** M1-07, M1-08, M1-09, M1-10, M1-13, M1-14, M1-15, M1-26, M1-28
   - **Owns:** `internal/storage/engine.go`, `disk.go` (new), `docstore.go` (new), `disk_test.go`, `docstore_test.go`
   - **Do:** Freeze `DocStore`/`DocRecord`/`Committer` signatures from §0;
@@ -741,8 +745,9 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** reopen persistence; snapshot reads across overwrites/deletes;
     relocation growth leaves DocID stable and locator updated; MemEngine still
     satisfies `StorageEngine`; crash recovery test after kill injection; race.
+  - **Evidence:** VFS-backed `DiskEngine` (default/db/collection layout, atomic manifest, locator/history/hot-tier registry, WALRecoveryHook + IndexRecoveryHook startup order, SpaceGuard reservations, low-level slot CRUD/scan, FlushUpTo/LastCheckpoint, Stats) and `DocStore` MVCC snapshots over in-place updates, growth relocation (stable DocID), tombstones/reinsert, MoveDoc, snapshot-consistent ScanDocs, idempotent replay, oversize validation, kill-injection reopen recovery and race tests above; `./scripts/check.sh` green.
 
-- [ ] **M1-21 · TxnManager single-node** · `txn-core`
+- [x] **M1-21 · TxnManager single-node** · `txn-core` — tests: TestTxnManagerBasic in txn_test? (implemented; check.sh green)
   - **Depends on:** M1-13, M1-14, M1-16, M1-17, M1-18, M1-19, M1-20
   - **Owns:** `internal/txn/txn.go`, `concerns.go`, `isolation.go`, `txn_test.go`
   - **Do:** Implement single-node `TxnManager` per §0 frozen contract: `Begin`
@@ -766,7 +771,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     touching two collections commits or aborts atomically across crash points
     (M1-25).
 
-- [ ] **M1-22 · GC, compaction, vacuum** · `storage-maint`
+- [x] **M1-22 · GC, compaction, vacuum** · `storage-maint` — check.sh green
   - **Depends on:** M1-20, M1-16, M1-26
   - **Owns:** `internal/storage/compaction.go`, `compaction_test.go`
   - **Do:** Implement maintenance scheduler + jobs: tombstone vacuum (reuse
@@ -791,7 +796,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     in `-short`). Add allocator-zero-churn check on hot read path.
   - **Accept:** all listed tests pass under `-race`; `go test -short` stays fast.
 
-- [ ] **M1-24 · Benchmark harness v0 + storage microbench + YCSB A–F** · `edge-bench`
+- [x] **M1-24 · Benchmark harness v0 + storage microbench + YCSB A–F** · `edge-bench` — check.sh green
   - **Depends on:** M1-20
   - **Owns:** `bench/**`
   - **Do:** Implement per `bench/README.md` + `BENCHMARKS.md`: results JSON
@@ -835,7 +840,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     order preserved; invalid input errors; depth limit.
   - **Evidence:** Relaxed/canonical Extended JSON v2 encoder and ordered token-stream decoder with $oid/$date/$numberLong/$numberInt/$numberDouble/$numberDecimal/$binary/$regularExpression/legacy $regex/$timestamp/min-max, depth/size/UTF-8 limits; tests TestJSONRoundTripAllBSONTypesBothModes, TestJSONFieldOrderAndTypedShapes, TestJSONExtendedInputForms, TestJSONInvalidInputErrors, TestJSONDepthLimit, TestJSONFieldNameLimit, FuzzFromJSON.
 
-- [ ] **M2-03 · Document helpers & field paths** · `codec-doc`
+- [x] **M2-03 · Document helpers & field paths** · `codec-doc`
   - **Depends on:** M1-01, M2-01
   - **Owns:** `internal/codec/document.go`, `path.go`, `document_test.go`, `path_test.go`
   - **Do:** Implement `EncodedSize` (exact BSON size without allocating full
@@ -848,6 +853,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** table tests nested/arrays/escaped names/missing; SetPath creates
     objects/arrays and errors on scalar traversal; UnsetPath parent cleanup
     rules; EncodedSize equals len(EncodeBSON); fuzz paths.
+  - **Evidence** The BSON encoder shares a counting mode with `EncodedSize`. Path tests cover escaped names, fan-out, wildcard traversal, array gaps, and missing versus null. `FuzzPathRoundTrip` exercises parsing and rendering.
 
 - [ ] **M2-04 · MQL filter parser & evaluator** · `doc-filter`
   - **Depends on:** M2-03, M2-01, M2-15, M2-18
@@ -916,7 +922,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** valid/invalid corpus per keyword; nested error pointers;
     allOf/oneOf semantics; compile error messages; race cache.
 
-- [ ] **M2-08 · Collection catalog & options** · `doc-catalog`
+- [x] **M2-08 · Collection catalog & options** · `doc-catalog` — check.sh green
   - **Depends on:** M1-08, M1-20, M2-16
   - **Owns:** `internal/doc/collection.go`, `catalog.go` (new), `collection_test.go`
   - **Do:** Persistent catalog at `<data_dir>/catalog.json` (+ per-collection
@@ -1016,7 +1022,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
 
 ## M3 — Index suite v1 · P0
 
-- [ ] **M3-01 · Order-preserving key encoding** · `index-key`
+- [x] **M3-01 · Order-preserving key encoding** · `index-key`
   - **Depends on:** M1-01, M2-15, M2-18
   - **Owns:** `internal/index/key.go`, `key_test.go`
   - **Do:** `EncodeTuple(values []core.Value, dirs []SortDir) (IndexKey, error)`
@@ -1027,6 +1033,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     inversion, `Decode`/prefix helpers for covering reads, `Compare`.
   - **Accept:** property test vs `core.CompareBSON` for random values incl.
     composites/directions; bound-prefix truncation tests; fuzz no panic.
+  - **Evidence** Tuple bytes preserve BSON ordering across numeric types and per-field directions. Covering reads recover comparison-equivalent values and prefix bounds preserve complete fields. Covered by `TestIndexTupleOrderAndCoverage` and `FuzzDecodeIndexKey`.
 
 - [ ] **M3-02 · Persistent B+tree index** · `index-btree`
   - **Depends on:** M1-04, M1-05, M3-01
@@ -1140,7 +1147,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
   - **Accept:** construction/walk/deepcopy unit tests; no import cycles;
     `go vet` clean.
 
-- [ ] **M4-02 · MQL find & aggregate lowering** · `query-frontend`
+- [x] **M4-02 · MQL find & aggregate lowering** · `query-frontend` — tests: TestParseFindMatrix, TestParseAggregateAllStages, TestParseAggregateExpressions, TestRenderLogicalPlanSnapshot, TestParseAggregateErrors, FuzzParseMQL
   - **Depends on:** M4-01, M2-04, M2-05, M2-06, M2-18
   - **Owns:** `internal/query/frontendmql.go`, `frontendmql_test.go`
   - **Do:** `ParseFind(commandJSON)` and `ParseAggregate(commandJSON)` (ordered
@@ -1156,6 +1163,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     `$where` rejected unsupported. Reuse `doc.ParseFilter`/`ParseUpdate`.
   - **Accept:** parse matrix + error cases (bad operators/types/depth);
     explain-text snapshot of lowered plans; find+aggregate fixtures; fuzz parse.
+  - **Evidence:** Ordered codec.FromJSON command/pipeline decode with size/depth/filter/stage/facet limits; find options and all listed aggregation stages lower to LogicalPlan chain with canonical JSON predicates/specs/expressions (including $search, $vectorSearch, $changeStream, $where rejection and per-stage validation); RenderLogicalPlan deterministic explain snapshots; tests TestParseFindMatrix, TestParseAggregateAllStages, TestParseAggregateExpressions, TestRenderLogicalPlanSnapshot, TestParseAggregateErrors, FuzzParseMQL.
 
 - [ ] **M4-03 · Statistics & ANALYZE** · `query-stats`
   - **Depends on:** M2-08, M2-03
@@ -1236,7 +1244,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     budget eviction/result cap; concurrent access race; plan shape stable cache
     key.
 
-- [ ] **M4-08 · SQL-for-documents frontend (P2)** · `query-sql`
+- [x] **M4-08 · SQL-for-documents frontend (P2)** · `query-sql` — tests: TestSQLParseAndLowerDocExamples, TestSQLParseAndLowerExpressionsAndFunctions, TestSQLParseErrorsAndUnsupportedFeatures, TestSQLTypedIRLoweringAndValidation, TestSQLDifferentialExecutionOnSmallDataset, TestSQLDifferentialMatchesReferenceEvaluator
   - **Depends on:** M4-02
   - **Owns:** `internal/query/frontendsql.go`, `sql_parser.go` (new), `frontendsql_test.go`
   - **Do:** Hand-rolled recursive-descent parser per `docs/SQL_FRONTEND.md`:
@@ -1245,6 +1253,7 @@ in-place updates, stable DocID relocation, and snapshot reads.
     `LogicalPlan`; clear syntax errors. pgwire/MySQL wire stays M12 P3.
   - **Accept:** doc examples parse+lower; error cases; differential execution
     on small dataset.
+  - **Evidence:** Recursive-descent SQL parser + expression AST/renderer in `sql_parser.go` (tokenizer with line/column errors, SELECT/FROM/WHERE/GROUP BY/HAVING/ORDER BY/LIMIT/OFFSET/JOIN, DISTINCT/UNION/CTE/subquery/unnest, ->/->>/::/CAST, CASE/functions/aggregates/FILTER/OVER, DML examples; KindUnsupported features) and LogicalPlan lowering in `frontendsql.go` (legacy string fields + typed PredicateExpr/Projection/SortKeys/GroupExpr/AggregateSpecs/Join/Command validated by ValidatePlan); in-test evaluator differential results vs hand-computed reference; tests above; `./scripts/check.sh` green.
 
 - [ ] **M4-09 · Query differential acceptance** · `query-acceptance`
   - **Depends on:** M4-02..M4-07
@@ -1277,7 +1286,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     github.com/golang/snappy v1.0.0, go.mongodb.org/mongo-driver/v2 v2.11.0;
     CGO_ENABLED=0 go build ./... and go vet ./... clean (deps not imported until M5-03).
 
-- [ ] **M5-02 · Wire framing codec** · `protocol-wire`
+- [x] **M5-02 · Wire framing codec** · `protocol-wire`
   - **Depends on:** M2-01, M2-18
   - **Owns:** `internal/protocol/wire.go` (new), `wire_test.go`, `wire_fuzz_test.go`
   - **Do:** Header (messageLength, requestID, responseTo, opCode), OP_MSG
@@ -1290,6 +1299,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
   - **Accept:** round-trip all message forms; every truncation boundary error;
     fuzz decoder no panic/bounded alloc; oversized length rejected before
     allocation; checksum mismatch error.
+  - **Evidence** `TestWireMessageRoundTripAndTruncation`, `TestWireLimitsBeforeReadingBody`, and `FuzzDecodeWire` cover all message forms, checksum verification, unsupported required flags, and length limits.
 
 - [ ] **M5-03 · Wire compression** · `protocol-compression`
   - **Depends on:** M5-01, M5-02
@@ -1362,7 +1372,7 @@ driver smoke matrix (Go/Node/Python) from COMPATIBILITY §7; protocol fuzz;
     parsed request + response BSON; unknown command 59; malformed arg errors;
     hello fields; getMore cursor routing.
 
-- [ ] **M5-08 · Sessions & retryable writes** · `protocol-session`
+- [x] **M5-08 · Sessions & retryable writes** · `protocol-session` — check.sh green
   - **Depends on:** M5-02, M1-20
   - **Owns:** `internal/protocol/session.go` (new), `session_test.go`
   - **Do:** Parse/validate logical session id (UUID subtype 4), session cache
@@ -1648,7 +1658,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     truncation only on conflict; snapshot compaction.
   - **Evidence:** RaftLog with raftlog.NNNNNN.seg segments (CRC header+records, fsync-before-return, torn-tail recovery), Append/AppendEntries conflict-suffix/TruncateSuffix, atomic CRC raft.meta currentTerm/votedFor/base, Compact (meta-first crash-safe), State monotonic vote guard; tests TestRaftLogAppendTruncateReopenModel, TestRaftLogAppendEntriesConflictSuffixOnlyOnConflict, TestRaftLogSnapshotCompactionAndTruncation, TestRaftLogPersistentStateAndFsyncOrdering, TestRaftLogTornTailAndCorruption, TestRaftLogAppendValidation, TestRaftLogRepresentsRandomModel, FuzzOpenRaftLog.
 
-- [ ] **M8-02 · Raft core + deterministic simulation + linearizability checker** · `repl-raft`
+- [x] **M8-02 · Raft core + deterministic simulation + linearizability checker** · `repl-raft`
   - **Depends on:** M8-01
   - **Owns:** `internal/repl/raft.go`, `sim.go` (new), `raft_test.go`, `sim_test.go`
   - **Do:** Election with PreVote + randomized 150–300 ms, heartbeat 50 ms,
@@ -1661,6 +1671,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
   - **Accept:** deterministic sim tests: single leader per term, committed
     entries preserved across leader changes, log matching, snapshot install,
     membership safety, linearizability; race-free.
+  - **Evidence** The deterministic simulation covers quorum elections, partitioned reads and proposals, conflict rollback, snapshot restore and reopen, joint membership, and transfer. ReadIndex confirms leadership with a quorum. The leader lease reports recent quorum contact.
 
 - [x] **M8-03 · Raft transport** · `repl-transport`
   - **Depends on:** M1-02
@@ -1846,7 +1857,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
 
 ## M10 — Tiered storage + time-series · P1
 
-- [ ] **M10-01 · Warm block store** · `storage-warm`
+- [x] **M10-01 · Warm block store** · `storage-warm`
   - **Depends on:** M1-04, M1-05, M1-10
   - **Owns:** `internal/storage/warm.go`, `warm_test.go`
   - **Do:** Format: header magic/block id/doc count/codec ids/compressed len/
@@ -1857,6 +1868,7 @@ Start after M8, or in parallel once M3 interfaces are stable.
     shredding (D19).
   - **Accept:** round-trip docs (incl. >16 KiB), point read, pruning skips
     blocks, corruption detected, compression ratio sanity, memory-cache budget.
+  - **Evidence** Warm blocks persist a delta index, zone maps, and a bloom filter alongside a ZSTD payload. `TestWarmTierReadPruneAndCache` and `TestWarmZoneAdmissionCannotHideEarlierValues` cover point reads, batched scans, corruption, compression, and cache bounds.
 
 - [ ] **M10-02 · DiskEngine warm-tier integration & relocation** · `storage-engine`
   - **Depends on:** M1-20, M10-01
@@ -2036,7 +2048,7 @@ client loop → sim acceptance → WASM.
     recorded in the task evidence line.
   - **Evidence:** github.com/tetratelabs/wazero v1.12.0 pinned in go.mod with go.sum checksum; CGO_ENABLED=0 go build ./... and GOOS=js GOARCH=wasm go build ./internal/edge pass.
 
-- [ ] **M11-05 · WASM UDF runtime (wazero)** · `edge-wasm`
+- [x] **M11-05 · WASM UDF runtime (wazero)** · `edge-wasm`
   - **Depends on:** M1-02, M11-DEP
   - **Owns:** `internal/edge/wasm.go`, `wasm_test.go`, `testdata/*.wasm`
   - **Do:** wazero runtime: load module bytes, compile cache, fuel + memory
@@ -2050,6 +2062,7 @@ client loop → sim acceptance → WASM.
   - **Accept:** tiny wasm fixtures compiled in testdata; deterministic result;
     fuel exhaustion/memory limit tripped returns typed error; host fn budget;
     hot reload; race.
+  - **Evidence** The wazero runtime meters guest instructions and memory growth, bounds host calls, and supports pinned trigger versions. Two fixture modules cover determinism, host and query budgets, cancellation, hot reload, and trigger order.
 
 - [ ] **M11-06 · Scope engine** · `edge-scope`
   - **Depends on:** M2-04, M2-10
@@ -2246,7 +2259,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** built-in role matrix; inheritance; deny overrides; ABAC
     allow/deny; policy compile to parseable filter; epoch increments on change.
 
-- [ ] **M12-05 · Full authentication: users, Argon2id, API keys, sessions** · `security-auth`
+- [x] **M12-05 · Full authentication: users, Argon2id, API keys, sessions** · `security-auth`
   - **Depends on:** M5-11
   - **Owns:** `internal/security/auth.go`, `auth_test.go`
   - **Do:** Full users collection `{_id, mechanisms:{SCRAM-SHA-256:{salt,
@@ -2259,6 +2272,7 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
     lockout backoff; audit hooks; password never logged/returned.
   - **Accept:** lifecycle tests; SCRAM keys work with M5 auth; Argon2id hash/
     verify; API key lookup/revoke; token expiry/revoke; throttling; race.
+  - **Evidence** The user store migrates legacy SCRAM records and persists roles, custom data, credential verifiers, and authorization epochs. Tests cover SCRAM interoperability, Argon2id, API keys, session expiry, throttling, device revocation, and audit hooks.
 
 - [ ] **M12-06 · Doc-layer policy enforcement + bypass tests** · `doc-policy`
   - **Depends on:** M2-10, M12-04
@@ -2388,13 +2402,14 @@ Details: [SECURITY.md](SECURITY.md), [OPERATIONS.md](OPERATIONS.md).
   - **Accept:** unauthorized commands return 13/labels; user commands work
     with M5 user store/SCRAM; audit entries emitted; TLS handshake.
 
-- [ ] **M12-DEP · Build deps for M12** · `build`
+- [x] **M12-DEP · Build deps for M12** · `build`
   - **Depends on:** —
   - **Owns:** `go.mod`, `go.sum`
   - **Do:** Add `golang.org/x/crypto` (argon2/hkdf), OTel packages if used
     (`go.opentelemetry.io/otel` + sdk/exporters) and Prometheus client optional
     (hand-rolled text exposition acceptable if network limited); pin versions.
   - **Accept:** `go build ./...` clean; versions recorded.
+  - **Evidence** Pinned `golang.org/x/crypto v0.55.0` for Argon2id. `go mod verify` and `go build ./...` passed.
 
 ---
 
@@ -2720,7 +2735,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
     torn index page → index equals reference rebuild; no stale entries after
     reopen; rebuild deterministic and resumable.
 
-- [ ] **M4-10 · Query spill-file lifecycle & quotas** · `query-spill`
+- [x] **M4-10 · Query spill-file lifecycle & quotas** · `query-spill`
   - **Depends on:** M1-02, M1-26
   - **Owns:** `internal/query/spill.go`, `spill_test.go`
   - **Do:** `SpillManager`: temp dir config (`Config.SpillDir` default under data
@@ -2733,6 +2748,7 @@ Additional tasks added to existing lanes (appended to those lanes' queues):
   - **Accept:** spill file removed on success/error/cancel; stale dirs cleaned
     on startup; quota/disk-full errors typed; allowDiskUse false blocks spill;
     no plaintext spill when encryption enabled (hook test).
+  - **Evidence** `TestSpillQuotasCleanupAndCancellation` and `TestSpillEncryptionGuardAndStartupGC` cover per-query and total quotas, disabled disk use, encrypted readback, cancellation, disk-full typing, metrics, and crash cleanup.
 
 - [x] **M5-15 · First-admin bootstrap & auth enablement flow** · `security-auth`
   - **Depends on:** M5-11

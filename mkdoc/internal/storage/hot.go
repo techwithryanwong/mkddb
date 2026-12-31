@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 
 	"github.com/techwithryanwong/mkddb/mkdoc/internal/core"
 )
@@ -89,12 +91,19 @@ func SlotOffset(slot uint64, class SizeClass) uint64 {
 }
 
 // HotTierOptions supplies the filesystem used for data, checksums and bitmap.
-type HotTierOptions struct{ VFS VFS }
+type HotTierOptions struct {
+	VFS   VFS
+	Cache *PageCache
+}
+
+var hotCacheNamespace atomic.Uint64
 
 // HotTier owns one size class. All calls, including reads, must be serialized
 // by the caller. Tombstones become reusable only after ReclaimSlot.
 type HotTier struct {
 	class                   SizeClass
+	cache                   *PageCache
+	namespace               uint64
 	data, crc, bitmap       *PagedFile
 	capacity, cursor, epoch uint64
 	free                    []uint64
@@ -106,14 +115,20 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	for _, width := range SizeClasses {
 		valid = valid || class.Width == width
 	}
-	if !valid || len(options) > 1 {
+	if !valid || path == "" || len(options) > 1 {
 		return nil, core.Newf(core.KindValidation, "invalid hot-tier class or options")
 	}
-	vfs := DefaultVFS
-	if len(options) == 1 && options[0].VFS != nil {
-		vfs = options[0].VFS
-	}
 	h := &HotTier{class: class}
+	vfs := DefaultVFS
+	if len(options) == 1 {
+		if options[0].VFS != nil {
+			vfs = options[0].VFS
+		}
+		h.cache = options[0].Cache
+		if h.cache != nil {
+			h.namespace = hotCacheNamespace.Add(1)
+		}
+	}
 	var err error
 	if h.data, err = OpenPagedFile(vfs, path); err != nil {
 		return nil, err
@@ -123,10 +138,11 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	if err != nil {
 		return fail(err)
 	}
+	crcPath := strings.TrimSuffix(path, ".dat") + ".crc"
 	if size == 0 {
-		h.crc, err = OpenPagedFile(vfs, path+".crc")
+		h.crc, err = OpenPagedFile(vfs, crcPath)
 	} else {
-		h.crc, err = OpenPagedFileExisting(vfs, path+".crc")
+		h.crc, err = OpenPagedFileExisting(vfs, crcPath)
 	}
 	if err != nil {
 		if size != 0 && errors.Is(err, os.ErrNotExist) {
@@ -239,13 +255,32 @@ func (h *HotTier) grow() error {
 	return h.header()
 }
 
+func (h *HotTier) cacheKey(offset int64) PageKey {
+	return PageKey{Collection: math.MaxUint64 - 1, FileID: h.namespace, PageNo: uint64(offset / PageSize)}
+}
+
+func (h *HotTier) readSlotPage(off int64, dst []byte) error {
+	if h.cache == nil {
+		return h.readPage(off, dst, true)
+	}
+	page, err := h.cache.GetOrLoad(h.cacheKey(off), func() ([]byte, error) {
+		b := make([]byte, PageSize)
+		return b, h.readPage(off, b, true)
+	})
+	if err != nil {
+		return err
+	}
+	copy(dst, page)
+	return nil
+}
+
 func (h *HotTier) slotBytes(slot uint64) ([]byte, error) {
 	off := int64(SlotOffset(slot, h.class))
 	first := off / PageSize * PageSize
 	end := int64(SlotOffset(slot+1, h.class))
 	pages := make([]byte, (end-first+PageSize-1)/PageSize*PageSize)
 	for i := 0; i < len(pages); i += PageSize {
-		if err := h.readPage(first+int64(i), pages[i:i+PageSize], true); err != nil {
+		if err := h.readSlotPage(first+int64(i), pages[i:i+PageSize]); err != nil {
 			return nil, err
 		}
 	}
@@ -369,6 +404,9 @@ func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err err
 	for i := 0; i < len(pages); i += PageSize {
 		if err := h.sealPage(first+int64(i), pages[i:i+PageSize]); err != nil {
 			return err
+		}
+		if h.cache != nil {
+			h.cache.Insert(h.cacheKey(first+int64(i)), pages[i:i+PageSize])
 		}
 	}
 	var bits [1]byte

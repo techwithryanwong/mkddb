@@ -10,6 +10,16 @@ import (
 // avoid an import cycle).
 type SnapshotTS uint64
 
+// DocRecord is one versioned document record used by the transactional store
+// seam (frozen by M1-21). Bytes is the encoded document; Deleted marks a
+// tombstone.
+type DocRecord struct {
+	DocID   core.DocID
+	Version uint64
+	Bytes   []byte
+	Deleted bool
+}
+
 // SlotID is a physical slot within a collection.
 type SlotID uint64
 
@@ -56,8 +66,9 @@ type EngineStats struct {
 // query, sync) use DocStore (stable DocID), which resolves DocID -> Locator
 // through LocatorTable and reads/writes MVCC history.dat.
 //
-// TODO(M1): finalize signatures with writer transaction/visibility parameters
-// (snapshot ts, txn id); currently simplified for the skeleton.
+// The low-level slot methods operate on the current slot state; MVCC snapshot
+// resolution is implemented by DocStore (DiskEngine), which owns the
+// LocatorTable + HistoryLog.
 type StorageEngine interface {
 	CreateCollection(opts CollectionOptions) error
 	DropCollection(name string) error
@@ -83,22 +94,34 @@ type StorageEngine interface {
 	Stats() EngineStats
 }
 
-// DocStore is the stable-identity document interface (D14). DocID never changes
-// for the life of a document; relocation (size-class growth, warm promotion,
-// compaction) updates only the LocatorTable and is invisible here.
-// TODO(M1): DiskEngine implements DocStore over StorageEngine + LocatorTable +
-// HistoryLog; MemEngine may implement it for tests.
+// DocStore is the stable-identity document interface (D14; frozen by M1-20
+// per IMPLEMENTATION_PLAN §0). DocID never changes for the life of a document;
+// relocation (size-class growth, warm promotion, compaction) updates only the
+// LocatorTable and is invisible here.
 type DocStore interface {
-	// GetDoc returns the document bytes visible at snapshot.
-	GetDoc(coll string, id core.DocID, snapshot SnapshotTS) ([]byte, bool, error)
-	// PutDoc inserts (id == nil -> allocate) or replaces a document; returns DocID.
-	PutDoc(coll string, id *core.DocID, bytes []byte) (core.DocID, error)
-	// DeleteDoc deletes a document, returning whether it existed at the latest version.
-	DeleteDoc(coll string, id core.DocID) (bool, error)
+	// GetDoc returns the version of id visible at snapshot. ok is false when
+	// no version of the document exists at snapshot; a tombstone visible at
+	// snapshot is returned with ok=true and Deleted=true.
+	GetDoc(coll string, id core.DocID, snapshot SnapshotTS) (DocRecord, bool, error)
+	// PutDoc inserts (id == nil -> allocate) or replaces a document at the
+	// explicit commit version; it returns the stable DocID.
+	PutDoc(coll string, id *core.DocID, data []byte, version uint64) (core.DocID, error)
+	// DeleteDoc writes a tombstone at version, returning whether a live
+	// document existed at the latest version.
+	DeleteDoc(coll string, id core.DocID, version uint64) (bool, error)
 	// DocLocator returns the current physical locator for id.
 	DocLocator(coll string, id core.DocID) (Locator, bool, error)
 	// MoveDoc updates the locator after a relocation/tier change.
 	MoveDoc(coll string, id core.DocID, loc Locator) error
+	// ScanDocs visits every live document visible at snapshot in DocID order.
+	ScanDocs(coll string, snapshot SnapshotTS, fn func(DocRecord) error) error
+}
+
+// Committer is the storage-facing WAL commit seam frozen by M1-20.
+// TxnManager drives the node-level WAL through it; DocStore itself never
+// writes WAL records.
+type Committer interface {
+	Commit(payload []byte, level core.DurabilityLevel) (core.LSN, error)
 }
 
 // MemEngine is an in-memory StorageEngine used for embedded ephemeral mode and
@@ -223,22 +246,6 @@ func (m *MemEngine) Stats() EngineStats {
 		}
 	}
 	return EngineStats{Collections: uint64(len(m.collections)), Docs: docs, HotBytes: bytes}
-}
-
-// DiskEngine is the durable engine over hot/warm/cold tiers + WAL.
-// TODO(M1): fields: data dir, catalog, hot tier registry, WAL handle, checkpoint
-// state, dirty-page tracker. WAL is node-level (<data_dir>/wal, D27) with
-// CollectionID-tagged records so multi-collection transactions are atomic
-// (M1-25); all file I/O goes through the VFS abstraction (M1-28) and writes
-// respect SpaceGuard headroom (M1-26).
-type DiskEngine struct {
-	config core.Config
-}
-
-// OpenDiskEngine opens or creates the data directory, runs WAL recovery, and
-// loads collection manifests. TODO(M1): implement.
-func OpenDiskEngine(cfg core.Config) (*DiskEngine, error) {
-	panic("TODO(M1): OpenDiskEngine")
 }
 
 // Compile-time assertion that MemEngine satisfies StorageEngine.
