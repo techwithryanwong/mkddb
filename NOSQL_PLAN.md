@@ -28,8 +28,8 @@ simultaneously (1) OLTP-fast on small documents, (2) analytically capable withou
 separate warehouse, (3) natively vector + full-text + geo + time-series, (4)
 edge/embeddable with offline sync, (5) durable by default with tunable latency, (6)
 multi-model (doc + KV + graph + TS), and (7) economical to operate (small RSS, compact
-on-disk footprint). That is the target — see `mkdoc/docs/WHY_US.md` for the positive
-case and `mkdoc/docs/ARCHITECTURE.md` for the normative design.
+on-disk footprint). That is the target — see `mkdocument/docs/WHY_US.md` for the positive
+case and `mkdocument/docs/ARCHITECTURE.md` for the normative design.
 
 ---
 
@@ -173,7 +173,7 @@ Online index builds, resumable, with progress and commit quorum in clusters.
 - No separate time-series collection type hacks — any collection can be
   time-series by declaring a time field.
 
-### A.8 Edge / embedded / sync (offline-first; full spec in mkdoc/docs/OFFLINE_SYNC.md)
+### A.8 Edge / embedded / sync (offline-first; full spec in mkdocument/docs/OFFLINE_SYNC.md)
 
 - Embeddable library (like SQLite) with the same engine, single file; local
   queries/indexes work offline.
@@ -212,7 +212,7 @@ Online index builds, resumable, with progress and commit quorum in clusters.
 ## Part B — What we can uniquely integrate (opportunities)
 
 This is our answer to "what can we integrate that others don't combine yet?" Each is
-a concrete integration opportunity where mkdoc can offer something distinctive.
+a concrete integration opportunity where mkdocument can offer something distinctive.
 
 ### B.1 Vector search as a core index, not a bolt-on
 MongoDB Atlas Vector Search, Couchbase, and Pinecone are separate services/engines.
@@ -346,7 +346,7 @@ query, edge replicas near users. Embeddable + sync makes this trivial.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Language: **Go only** (Go 1.26, module `github.com/techwithryanwong/mkddb/mkdoc`).
+Language: **Go only** (Go 1.26, module `github.com/techwithryanwong/mkddb/mkdocument`).
 The entire engine — storage, WAL, txn, indexes, query engine, protocols,
 replication, sharding, timeseries, edge/sync, security, server, CLI — is Go, with
 no Rust and no cgo on hot paths (`CGO_ENABLED=0` core build). Go gives a single
@@ -354,7 +354,7 @@ static binary, a strong stdlib (`net`, `crypto/*`, `encoding/*`, `testing`, `ppr
 goroutines/channels + netpoller for concurrency, and fast team iteration. Hot
 kernels get algorithmic wins first; Go assembly/build-tagged SIMD only if
 profiling proves it is worth it. The concrete Go skeleton (18 internal packages + 2 commands,
-zero external deps, compiles and tests clean) and the full plan live in `mkdoc/`:
+zero external deps, compiles and tests clean) and the full plan live in `mkdocument/`:
 `docs/ARCHITECTURE.md` (normative), `docs/IMPLEMENTATION_PLAN.md` (M0–M13 + optional M11b),
 `docs/BENCHMARKS.md` (single source of targets), `docs/COMPATIBILITY.md`,
 `docs/SECURITY.md`, `docs/DECISIONS.md`.
@@ -363,7 +363,7 @@ zero external deps, compiles and tests clean) and the full plan live in `mkdoc/`
 
 ## Part D — Phased roadmap (greenfield, Go)
 
-The detailed, task-level plan is in `mkdoc/docs/IMPLEMENTATION_PLAN.md` (milestones
+The detailed, task-level plan is in `mkdocument/docs/IMPLEMENTATION_PLAN.md` (milestones
 M0–M12, with per-task checkboxes, owning packages, acceptance criteria and benchmark
 gates). Summary:
 
@@ -384,7 +384,7 @@ M8: Replication — dedicated Raft log + multi-raft, replica sets, oplog, change
 M9: Sharding — router, shard keys, chunks/migration/balancer, online resharding, zones.
 M10: Tiered storage (warm block store, cold object) + time-series + continuous aggregates. (No LSM in v1.)
 M11: Edge/embedded, scoped offline sync (checkpoints, durable outbox, idempotent push/pull,
-     CRDTs/conflict policies — spec in mkdoc/docs/OFFLINE_SYNC.md), WASM UDFs (wazero).
+     CRDTs/conflict policies — spec in mkdocument/docs/OFFLINE_SYNC.md), WASM UDFs (wazero).
 M11b (optional): CouchDB/PouchDB replication compatibility frontend (reuse PouchDB client).
 M12: Security (TLS, encryption, RBAC/ABAC, audit), observability (metrics/OTel/slow log/pprof),
      admin API + UI, opt-in AI features.
@@ -398,7 +398,7 @@ M13: Backup, PITR, restore verification, format versions/rolling upgrades, opera
   recall@10, QPS), hybrid search, time-series ingest+query.
 - All numeric targets, baseline MongoDB config, dataset sizes, durability tiers,
   fsync assumptions, and methodology live in ONE place:
-  [`mkdoc/docs/BENCHMARKS.md`](mkdoc/docs/BENCHMARKS.md). Do not duplicate numbers
+  [`mkdocument/docs/BENCHMARKS.md`](mkdocument/docs/BENCHMARKS.md). Do not duplicate numbers
   in other docs (D23). Headline: on the 1 vCPU / 1 GiB Linux NVMe container,
   ≥ 2.5× MongoDB QPS on YCSB C (stretch 3.5×), ≥ 2× on YCSB A/F, ≤ 200 MiB
   process RSS at 1M×1KB, on-disk ≤ 50% of MongoDB, cold start ≤ 30 ms, with
@@ -428,7 +428,7 @@ M13: Backup, PITR, restore verification, format versions/rolling upgrades, opera
 
 ## Appendix A — Where things live
 
-The Go skeleton is in `mkdoc/` (18 packages under `internal/`, 2 binaries in `cmd/`):
+The Go skeleton is in `mkdocument/` (18 packages under `internal/`, 2 binaries in `cmd/`):
 
 - `internal/core`, `codec` — shared types, BSON/JSON, paths
 - `internal/storage`, `wal`, `txn`, `index` — engine primitives (DocID/Locator,
@@ -438,15 +438,15 @@ The Go skeleton is in `mkdoc/` (18 packages under `internal/`, 2 binaries in `cm
 - `internal/repl`, `shard`, `timeseries`, `backup` — distributed, sharding, time-series, backup/PITR
 - `internal/edge`, `security`, `observe` — edge/sync/WASM, security, observability/AI
 
-Normative docs: `mkdoc/docs/ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md` (M0–M13 + optional M11b),
+Normative docs: `mkdocument/docs/ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md` (M0–M13 + optional M11b),
 `BENCHMARKS.md`, `COMPATIBILITY.md`, `SECURITY.md`, `OFFLINE_SYNC.md`, `WHY_US.md`,
 `OPERATIONS.md`, `REST_API.md`, `SQL_FRONTEND.md`, `DECISIONS.md`. Clients: MongoDB drivers primary; offline = embedded engine +
 `/sync/v1` or optional PouchDB via CouchDB replication compatibility (D24).
 
 Each package has stub types/interfaces and `TODO(Mx):` comments for the work to be
-done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.
+done; the detailed task list is `mkdocument/docs/IMPLEMENTATION_PLAN.md`.
 
-## Appendix B — Decisions already taken (see `mkdoc/docs/DECISIONS.md`)
+## Appendix B — Decisions already taken (see `mkdocument/docs/DECISIONS.md`)
 
 1. Language: **Go only** — no Rust, no cgo on hot paths.
 2. Backend: build the storage engine greenfield (no reuse of mkddb code).
@@ -455,4 +455,4 @@ done; the detailed task list is `mkdoc/docs/IMPLEMENTATION_PLAN.md`.
 5. Storage: fixed slots + warm block store only in v1 (LSM deferred); pread + bounded
    PageCache (no mmap default); MVCC history log + stable DocID/Locator.
 6. Security: loopback default; non-loopback requires auth+TLS; AI features opt-in.
-7. Targets: `mkdoc/docs/BENCHMARKS.md` is the single source of truth.
+7. Targets: `mkdocument/docs/BENCHMARKS.md` is the single source of truth.

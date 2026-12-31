@@ -1,0 +1,94 @@
+{
+  "generated_at": "2026-12-31T20:04:43Z",
+  "environment": {
+    "cpus": "16",
+    "go_version": "go1.26.3",
+    "goarch": "amd64",
+    "gogc": "",
+    "gomaxprocs": "16",
+    "gomemlimit": "",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "note": "Host measurement; reference target is 1 vCPU / 1 GiB Linux NVMe container.",
+    "reference_container": ""
+  },
+  "results": [
+    {
+      "name": "cold_download",
+      "category": "cold",
+      "n": 32,
+      "metrics": {
+        "blocks_per_sec": 2504.5012540116045,
+        "mb_per_sec": 156.53132837572528
+      },
+      "passed": true,
+      "notes": "cold tier Download (cached)"
+    },
+    {
+      "name": "cold_upload",
+      "category": "cold",
+      "n": 32,
+      "metrics": {
+        "blocks_per_sec": 9.300577459455814,
+        "mb_per_sec": 0.5812860912159884
+      },
+      "passed": true,
+      "notes": "cold tier Upload (checksummed object store)"
+    },
+    {
+      "name": "ts_ingest",
+      "category": "ts",
+      "n": 10000,
+      "metrics": {
+        "p50_us": 3.4677811000000003,
+        "points_per_sec": 288368.83619903226
+      },
+      "passed": true,
+      "notes": "time-series point insert into BucketStore via collection handle"
+    },
+    {
+      "name": "ts_range_query",
+      "category": "ts",
+      "n": 10000,
+      "metrics": {
+        "points_per_sec": 193447.619607696,
+        "queries_per_sec": 38.6895239215392
+      },
+      "passed": true,
+      "notes": "time-range Find over bucket store"
+    },
+    {
+      "name": "ts_retention_proof",
+      "category": "retention",
+      "n": 1,
+      "metrics": {
+        "buckets_dropped": 1,
+        "kept_recent": 1,
+        "rows_remaining": 10001
+      },
+      "passed": true,
+      "notes": "expired buckets dropped by metadata; kept buckets/payloads untouched (no full rewrite)"
+    },
+    {
+      "name": "warm_block_read",
+      "category": "warm",
+      "n": 1000,
+      "metrics": {
+        "docs_per_sec": 7010.120609265285
+      },
+      "passed": true,
+      "notes": "warm tier ReadDoc point lookups"
+    },
+    {
+      "name": "warm_block_write",
+      "category": "warm",
+      "n": 1000,
+      "metrics": {
+        "docs_per_sec": 269.2671781301215,
+        "mb_per_sec": 8.414599316566298
+      },
+      "passed": true,
+      "notes": "warm tier WriteBlock (zstd compressed blocks)"
+    }
+  ]
+}

@@ -60,6 +60,7 @@ SQLite database) using native connectors.
 - [install.md](install.md) - build/install, CLI reference, SQL/wire-server options, maintenance commands, and tests.
 - [ADMIN.md](ADMIN.md) - `mkadmin` desktop/web modes, flags, HTTP API, security, and architecture.
 - [WHY_US.md](WHY_US.md) - memory, size, and performance advantages vs MySQL, complete CLI reference, and two-engine/Redis drop-in story.
+- [WHY_US_NOSQL.md](WHY_US_NOSQL.md) - strengths of the NoSQL engine (mkdocument): advantages, differentiation, promises, and capacity on 1 GB CPU / 1 GB RAM.
 - [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) - practical guide: how to run and use mkadmin desktop and web UI, credentials, feature tour, and memory/server footprint.
 - [HOW_IT_WORKS.md](HOW_IT_WORKS.md) - engine internals, fixed-width storage, WAL/history, error codes, and memory/disk measurements.
 - [KV_ENGINE.md](KV_ENGINE.md) - Redis-compatible KV engine.

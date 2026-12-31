@@ -29,5 +29,5 @@ __pycache__/
 !/bench/baseline/suites/
 !/bench/baseline/suites/**
 
-# Go build outputs (mkdoc)
-/mkdoc/bin/
+# Go build outputs (mkdocument)
+/mkdocument/bin/

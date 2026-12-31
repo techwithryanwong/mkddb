@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-12-31T00:02:00Z",
+  "environment": {
+    "go_version": "go1.26.0",
+    "goos": "linux",
+    "goarch": "amd64",
+    "gomaxprocs": "1",
+    "gogc": "100",
+    "gomemlimit": "850MiB",
+    "hostname": "fixture"
+  },
+  "results": [
+    {
+      "name": "ycsb_c_read",
+      "n": 1000,
+      "metrics": {
+        "qps": 1008,
+        "p99_ms": 10.15,
+        "p50_ms": 4.0600000000000005
+      },
+      "passed": true
+    },
+    {
+      "name": "nested_update",
+      "n": 1000,
+      "metrics": {
+        "ops_per_sec": 806.4000000000001,
+        "p99_us": 1015.0
+      },
+      "passed": true
+    }
+  ]
+}

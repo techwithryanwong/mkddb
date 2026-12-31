@@ -1,0 +1,11 @@
+{
+  "name": "mkdocument-conformance-node",
+  "private": true,
+  "description": "Node.js driver smoke test for mkdocumentd (task M5-14)",
+  "dependencies": {
+    "mongodb": "^6.0.0"
+  },
+  "scripts": {
+    "smoke": "node smoke.js"
+  }
+}
