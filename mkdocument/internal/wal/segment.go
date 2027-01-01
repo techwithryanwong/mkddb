@@ -12,10 +12,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/storage"
 )
+
+// repairCorruptTail enables discarding a corrupt active-segment tail during
+// WAL.Open (server startup). Recover() keeps strict corruption reporting.
+var repairCorruptTail atomic.Bool
 
 type SegmentID uint64
 
@@ -115,7 +120,7 @@ func scanSegment(vfs storage.VFS, dir string, id SegmentID, baseLSN core.LSN, cr
 	w := &SegmentWriter{ID: id, file: file, baseLSN: baseLSN, nextLSN: baseLSN, size: segmentHeaderSize}
 	for w.size < fi.Size() {
 		record, n, err := readSegmentFrame(file, w.size, fi.Size())
-		if err != nil && repairTail && core.IsKind(err, core.KindCorrupt) {
+		if err != nil && repairTail && repairCorruptTail.Load() && core.IsKind(err, core.KindCorrupt) {
 			// A torn or partially overwritten tail frame on the active segment
 			// is discarded so recovery can continue from the last valid LSN.
 			w.truncatedTail = fi.Size() - w.size

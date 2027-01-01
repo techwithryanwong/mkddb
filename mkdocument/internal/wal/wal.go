@@ -77,6 +77,8 @@ func Open(dataDir string, options Options) (*WAL, error) {
 	if err := w.vfs.SyncDir(dataDir); err != nil {
 		return nil, storage.MapStorageError(err)
 	}
+	prevRepair := repairCorruptTail.Swap(true)
+	defer repairCorruptTail.Store(prevRepair)
 	ids, err := listSegments(w.vfs, w.dir)
 	if err != nil {
 		return nil, err
