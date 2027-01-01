@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -128,12 +129,37 @@ func (m *MongoConn) CreateCollection(ctx context.Context, name string, opts map[
 // CreateIndex creates one index. Returns nil on duplicate.
 func (m *MongoConn) CreateIndex(ctx context.Context, coll string, idx Index) error {
 	keys := bson.D{}
-	for k, v := range idx.Key {
+	ordered := append([]string{}, idx.KeyOrder...)
+	seen := map[string]bool{}
+	for _, k := range ordered {
+		v, ok := idx.Key[k]
+		if !ok || seen[k] {
+			continue
+		}
+		seen[k] = true
 		if s, ok := v.(string); ok {
 			keys = append(keys, bson.E{Key: k, Value: s})
 		} else {
 			iv, _ := toInt32(v)
 			keys = append(keys, bson.E{Key: k, Value: iv})
+		}
+	}
+	if len(keys) < len(idx.Key) {
+		rest := make([]string, 0, len(idx.Key)-len(keys))
+		for k := range idx.Key {
+			if !seen[k] {
+				rest = append(rest, k)
+			}
+		}
+		sort.Strings(rest)
+		for _, k := range rest {
+			v := idx.Key[k]
+			if s, ok := v.(string); ok {
+				keys = append(keys, bson.E{Key: k, Value: s})
+			} else {
+				iv, _ := toInt32(v)
+				keys = append(keys, bson.E{Key: k, Value: iv})
+			}
 		}
 	}
 	iopts := options.Index()

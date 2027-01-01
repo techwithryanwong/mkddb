@@ -6,6 +6,7 @@
 package workloads
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ type Workload struct {
 	Deployments        map[string]json.RawMessage    `json:"deployments"`
 	Collections        []Collection                  `json:"collections"`
 	Indexes            []Index                       `json:"indexes"`
+	IndexKeyOrder      map[string][]string           `json:"-"`
 	Operations         []Operation                   `json:"operations"`
 	WorkloadMixes      map[string]map[string]float64 `json:"workloadMixes"`
 	DurabilityVariants []DurabilityVariant           `json:"durabilityVariants"`
@@ -54,6 +56,7 @@ type Index struct {
 	Collection string                     `json:"collection"`
 	Name       string                     `json:"name"`
 	Key        map[string]any             `json:"key"`
+	KeyOrder   []string                   `json:"-"`
 	Options    map[string]json.RawMessage `json:"options,omitempty"`
 }
 
@@ -106,7 +109,68 @@ func Parse(data []byte) (*Workload, error) {
 	if err := w.Validate(); err != nil {
 		return nil, err
 	}
+	w.IndexKeyOrder = parseIndexKeyOrder(data)
+	for i := range w.Indexes {
+		w.Indexes[i].KeyOrder = w.IndexKeyOrder[w.Indexes[i].Name]
+	}
 	return &w, nil
+}
+
+// parseIndexKeyOrder extracts the declared key field order for every index
+// from raw spec JSON (map decoding loses key order).
+func parseIndexKeyOrder(data []byte) map[string][]string {
+	out := map[string][]string{}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return out
+	}
+	raw, ok := top["indexes"]
+	if !ok {
+		return out
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return out
+	}
+	for _, item := range arr {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(item, &obj); err != nil {
+			continue
+		}
+		var name string
+		if err := json.Unmarshal(obj["name"], &name); err != nil || name == "" {
+			continue
+		}
+		out[name] = orderedJSONKeys(obj["key"])
+	}
+	return out
+}
+
+func orderedJSONKeys(raw json.RawMessage) []string {
+	var keys []string
+	if len(raw) == 0 {
+		return keys
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return keys
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return keys
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if k, ok := t.(string); ok {
+			keys = append(keys, k)
+			var v any
+			_ = dec.Decode(&v)
+		}
+	}
+	return keys
 }
 
 // Validate checks required fields and structural invariants.
