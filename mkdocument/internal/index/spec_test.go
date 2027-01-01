@@ -660,8 +660,8 @@ func TestManagerRejectsInvalidSpecsWithoutCatalogMutation(t *testing.T) {
 			return s
 		}(), wantKind: core.KindValidation},
 		{name: "valid spec of unsupported managed kind", spec: func() IndexSpec {
-			s := SimpleIndexSpec("text_idx", "a")
-			s.Kind = KindText
+			s := SimpleIndexSpec("functional_idx", "a")
+			s.Kind = KindFunctional
 			return s
 		}(), wantKind: core.KindUnsupported},
 	}

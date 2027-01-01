@@ -145,7 +145,7 @@ var commandTable = map[string]string{
 	"count": "count", "distinct": "distinct", "aggregate": "aggregate",
 	"createindexes": "createIndexes", "dropindexes": "dropIndexes", "listindexes": "listIndexes",
 	"listcollections": "listCollections", "listdatabases": "listDatabases",
-	"drop": "drop", "create": "create", "collmod": "collMod",
+	"drop": "drop", "create": "create", "collmod": "collMod", "dropdatabase": "dropDatabase",
 	"renamecollection": "renameCollection", "bulkwrite": "bulkWrite",
 	"endsessions": "endSessions", "refreshsessions": "refreshSessions",
 	"committransaction": "commitTransaction", "aborttransaction": "abortTransaction",
@@ -228,8 +228,17 @@ func parseEnvelopeReadConcern(v core.Value) (*ReadConcern, error) {
 			}
 			rc.Level = s
 		case "afterClusterTime":
-			n, err := wantNonNegativeInt64("readConcern.afterClusterTime", f.Value)
-			if err != nil {
+			var n int64
+			var err error
+			if f.Value.Kind == core.KindTimestamp {
+				n = int64(f.Value.Timestamp)
+			} else {
+				n, err = wantNonNegativeInt64("readConcern.afterClusterTime", f.Value)
+			}
+			if err != nil || n < 0 {
+				if err == nil {
+					err = badValuef("BSON field 'readConcern.afterClusterTime' must be non-negative")
+				}
 				return nil, err
 			}
 			u := uint64(n)

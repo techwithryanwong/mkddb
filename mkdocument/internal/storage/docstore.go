@@ -153,6 +153,7 @@ func docHistory(cp *diskCollection, id core.DocID, snapshot SnapshotTS) (DocReco
 // PutDoc inserts (id == nil -> allocate next DocID) or replaces a document at
 // the explicit commit version.
 func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version uint64) (core.DocID, error) {
+	d.markDirty(coll)
 	start := time.Now()
 	if d.metrics != nil {
 		defer func() {
@@ -386,6 +387,7 @@ func (d *DiskEngine) relocatePutLocked(cp *diskCollection, docID core.DocID, dat
 // DeleteDoc writes a tombstone at version, returning whether a live document
 // existed at the latest version.
 func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool, error) {
+	d.markDirty(coll)
 	start := time.Now()
 	if d.metrics != nil {
 		defer func() {

@@ -13,18 +13,15 @@ stated otherwise. Numeric targets and methodology live in
 | Offline sync | `bench/sync` | Runnable | `bench/results/sync-baseline.json` |
 | Tiered storage / time-series | `bench/ts` | Runnable | `bench/results/ts-baseline.json` |
 | Regression gate | `bench/results` + `scripts/bench-compare.sh` | Runnable | fixture tests |
-| Application-shaped workloads (`cms`, `reddit`, `logging_analytics`) | `bench/workloads` | **Specs + loader/runner contract only** | none yet |
+| Application-shaped workloads (`cms`, `reddit`, `logging_analytics`) | `bench/workloads/cmd/workloadbench` | Runnable (seed + executor + CLI) | `bench/results/*-*-*.json` |
 | YCSB | `bench/ycsb` | Smoke loop only (not engine-backed) | none |
 | Cluster / crash | `bench/cluster`, `bench/crash` | Smoke tests only | none |
 
-> **Important for the three application-shaped scenarios:** `cms.json`,
-> `reddit.json`, and `logging_analytics.json` currently have deterministic
-> workload specs, a loader, parameter-substitution helpers, weighted-mix
-> selection, and a `Runner` interface. There is **no dataset seeder or
-> operation executor / CLI yet**, so they cannot yet be executed against
-> mkdocument or MongoDB. The runnable checks today are the contract tests
-> described in §3. The rest of §6 defines the commands/flow these scenarios
-> will use once the execution adapter lands.
+> The three application-shaped scenarios (`cms`, `reddit`,
+> `logging_analytics`) are executable via `bench/workloads/cmd/workloadbench`
+> against both mkdocument and MongoDB (single Go mongo-driver client). See
+> §6 for the exact commands. `retention_expiry_sweep` is reported as skipped
+> with a reason (no engine-backed retention sweeper yet).
 
 ## 2. Prerequisites
 
@@ -173,53 +170,50 @@ in-process suite instead of a wire server, use the suite's own harness and
 record `reference_container=1` / `GOMEMLIMIT` in the JSON environment block as
 described in `bench/results/README.md`.
 
-## 6. Running the three application-shaped workloads (planned executor)
+## 6. Running the three application-shaped workloads
 
-`bench/workloads/README.md` lists the required runner behavior. Until the
-engine adapter/CLI is implemented, use §3 for validation only. The runner must
-provide:
-
-1. Deterministic seeding of every collection in `collections[]` from the spec's
-   `seed.distributions` and `deployments.<env>` counts; create indexes from
-   `indexes[]` with the same keys/options on both engines.
-2. Placeholder resolution for `{{name}}` using `parameterSources` (Zipf/lookup/
-   sample/relative-time) and a fixed run clock for `now`.
-3. Execution of operation bodies: `find` (projection/sort/limit), `aggregate`,
-   `insert` (including `documentsGenerator` batches), `update`/`updates`,
-   `findAndModify`, `bulkWrite`, `steps`, and `transaction` (atomic, retries
-   counted separately), preserving operation weights and `workloadMixes`.
-4. Warmup ≥2 passes, then 5 measured runs at concurrency `c=1/16/64`; report
-   per-operation throughput, p50/p95/p99, rows examined, RSS, disk bytes,
-   error/retry counts, and correctness-check failures separately.
-5. JSON output matching `bench/results/README.md` (`generated_at`,
-   `environment.go_version`, `results[].name/metrics`); write one JSON per run
-   per engine, e.g. `bench/results/<date>-cms-mkdocument.json` and
-   `bench/results/<date>-cms-mongodb.json`.
-
-Once the runner CLI exists, the intended invocation is the same for both
-engines, changing only the URI:
+Build the CLI once:
 
 ```bash
-# Example shape of the planned command (not implemented yet — see status above)
-go run ./bench/workloads/cmd/... \
-  --workload cms --deployment container --mix balanced \
-  --seed 42 --concurrency 16 --warmup 2 --runs 5 \
-  --uri mongodb://127.0.0.1:27018/ \
-  --out bench/results/2026-12-31-cms-mkdocument.json
-
-go run ./bench/workloads/cmd/... \
-  --workload cms --deployment container --mix balanced \
-  --seed 42 --concurrency 16 --warmup 2 --runs 5 \
-  --uri mongodb://127.0.0.1:27017/ \
-  --out bench/results/2026-12-31-cms-mongodb.json
+go build -o /tmp/wb ./bench/workloads/cmd/workloadbench
 ```
 
-Repeat for `reddit` and `logging_analytics`, and for each mix in the spec
-(`cms`: `read_heavy`, `balanced`, `editorial_write`; `reddit`:
-`browse_read_heavy`, `mixed_session`, `vote_storm`; `logging_analytics`:
-`ingest_heavy`, `query_heavy_dashboard`, `balanced_observability`), plus any
-`durabilityVariants` rows you want to report. Keep the same seed, deployment
-size, concurrency, and index set across engines.
+For a 1 vCPU / 1 GiB container, use `--scale 0.04` on both engines (same seed,
+same deployment profile, same index set, same durability tier). Start mkdocument
+with `--durability fast --background-maintenance=false` and MongoDB with
+`wiredTigerCacheSizeGB=0.25`; use `--durability fast` on the CLI to match
+MongoDB `w:1, j:false`.
+
+```bash
+# Seed once per engine (all 3 workloads)
+for w in cms reddit logging_analytics; do
+  /tmp/wb --workload $w --deployment container --scale 0.04 --seed-only \
+    --seed 42 --durability fast \
+    --uri mongodb://127.0.0.1:27018/ --db final_${w}
+  /tmp/wb --workload $w --deployment container --scale 0.04 --seed-only \
+    --seed 42 --durability fast \
+    --uri mongodb://127.0.0.1:27017/ --db final_${w}
+done
+
+# Run any mix, optionally with --skip-seed (lookup state is reconstructed
+# deterministically from the seeded database).
+for c in 1 16; do
+  /tmp/wb --workload cms --deployment container --mix balanced \
+    --seed 42 --concurrency $c --warmup 50 --runs 1000 --skip-seed \
+    --durability fast --uri mongodb://127.0.0.1:27018/ \
+    --db final_cms --out /tmp/cmp/cms-mkdocument-c${c}.json
+  /tmp/wb --workload cms --deployment container --mix balanced \
+    --seed 42 --concurrency $c --warmup 50 --runs 1000 --skip-seed \
+    --durability fast --uri mongodb://127.0.0.1:27017/ \
+    --db final_cms --out /tmp/cmp/cms-mongodb-c${c}.json
+done
+```
+
+Repeat for `reddit` (`mixed_session`, `browse_read_heavy`, `vote_storm`) and
+`logging_analytics` (`balanced_observability`, `ingest_heavy`,
+`query_heavy_dashboard`). Unsupported operations are emitted with
+`skipped: true` and `skip_reason`, never silently dropped. Results match the
+`bench/results/README.md` schema so §7B can aggregate a directory of runs.
 
 ## 7. Comparing results
 
@@ -327,5 +321,4 @@ go test ./bench/doc ./bench/search ./bench/sync ./bench/ts ./bench/results ./ben
 
 Existing committed baselines live in `bench/results/{doc,search,sync,ts}-baseline.json`;
 human-readable summaries live in `bench/RESULTS.md`. The application-shaped
-suite and the MongoDB comparison remain blocked on the workload executor/seeder
-described in §6.
+suite and MongoDB comparison are runnable via §6.

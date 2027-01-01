@@ -121,10 +121,14 @@ type HotTier struct {
 	batchActive      bool
 	batchStartCursor uint64
 	batchOld         map[int64][]byte
+	dirty            atomic.Bool
+	noSync           *atomic.Bool
 }
 
 const hotUndoMagic = "MKDUND01"
 const hotBatchUndoMagic = "MKDUBAT1"
+
+func (h *HotTier) skipSync() bool { return h.noSync != nil && h.noSync.Load() }
 
 func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotTier, error) {
 	valid := false
@@ -134,7 +138,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	if !valid || path == "" || len(options) > 1 {
 		return nil, core.Newf(core.KindValidation, "invalid hot-tier class or options")
 	}
-	h := &HotTier{class: class, path: path}
+	h := &HotTier{class: class, path: path, noSync: &atomic.Bool{}}
 	vfs := DefaultVFS
 	var enc *EncryptionOptions
 	if len(options) == 1 {
@@ -439,6 +443,7 @@ func (h *HotTier) WriteSlotWithHeader(slot *uint64, header SlotHeader, b []byte)
 			return 0, err
 		}
 	}
+	h.dirty.Store(true)
 	return target, nil
 }
 
@@ -673,7 +678,7 @@ func (h *HotTier) persistBatchUndo() error {
 		return MapStorageError(err)
 	}
 	_, err = f.WriteAt(buf, 0)
-	if err == nil {
+	if err == nil && !h.skipSync() {
 		err = f.Sync()
 	}
 	return MapStorageError(errors.Join(err, f.Close()))
@@ -702,7 +707,7 @@ func (h *HotTier) persistUndo(offsets []int64) error {
 		return MapStorageError(err)
 	}
 	_, err = f.WriteAt(buf, 0)
-	if err == nil {
+	if err == nil && !h.skipSync() {
 		err = f.Sync()
 	}
 	return MapStorageError(errors.Join(err, f.Close()))
@@ -829,6 +834,9 @@ func (h *HotTier) repairBatchTail(forceTail bool) error {
 func (h *HotTier) Sync() error {
 	if h.failed != nil {
 		return h.failed
+	}
+	if h.skipSync() {
+		return nil
 	}
 	return errors.Join(h.data.Sync(), h.crc.Sync(), h.bitmap.Sync())
 }

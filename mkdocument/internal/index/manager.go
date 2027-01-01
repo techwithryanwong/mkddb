@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/collation"
@@ -39,6 +40,7 @@ type Manager struct {
 	collection, path string
 	source           IndexSource
 	indexes          map[string]*managedIndex
+	texts            map[string]*InvertedIndex
 	// WALCommit can commit index deltas and the document mutation in one WAL
 	// transaction. It owns invoking the document's commit closure exactly once.
 	WALCommit      func(doc.DocumentChange, []wal.IndexOpPayload, func() error) error
@@ -57,6 +59,8 @@ type managedIndex struct {
 	pending   []string
 	entries   map[string][]indexVersion
 	stats     IndexStats
+	lookups   atomic.Uint64
+	rangeScans atomic.Uint64
 	floor     uint64
 }
 
@@ -66,7 +70,7 @@ type indexVersion struct {
 }
 
 func OpenManager(collection, dir string, source IndexSource) (*Manager, error) {
-	m := &Manager{collection: collection, source: source, indexes: make(map[string]*managedIndex)}
+	m := &Manager{collection: collection, source: source, indexes: make(map[string]*managedIndex), texts: make(map[string]*InvertedIndex)}
 	if dir == "" {
 		return m, nil
 	}
@@ -137,6 +141,36 @@ func (m *Manager) CreateIndex(spec IndexSpec) error {
 func (m *Manager) create(spec IndexSpec, persist bool) error {
 	if err := spec.Validate(m.list()...); err != nil {
 		return err
+	}
+	if spec.Kind == KindText {
+		ti, err := NewInvertedIndex(spec)
+		if err != nil {
+			return err
+		}
+		if !persist && m.path != "" {
+			// Snapshot loading relies on ApplyChange replay; text indexes rebuild
+			// from the document source below.
+		}
+		if m.source != nil {
+			err = m.source.ScanDocs(m.collection, storage.SnapshotTS(math.MaxUint64), func(r storage.DocRecord) error {
+				document, derr := codec.DecodeBSON(r.Bytes)
+				if derr != nil {
+					return derr
+				}
+				return ti.AddDocument(DocRef{DocID: uint64(r.DocID), Version: r.Version}, document)
+			})
+			if err != nil {
+				return err
+			}
+		}
+		m.texts[spec.Name] = ti
+		if persist {
+			if err := m.persist(); err != nil {
+				delete(m.texts, spec.Name)
+				return err
+			}
+		}
+		return nil
 	}
 	if spec.Kind != KindBTree && spec.Kind != KindMultikey && spec.Kind != KindHash && spec.Kind != KindBitmap {
 		return core.Newf(core.KindUnsupported, "managed index type %d is unavailable", spec.Kind)
@@ -219,6 +253,10 @@ func (m *Manager) create(spec IndexSpec, persist bool) error {
 func (m *Manager) DropIndex(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := m.texts[name]; ok {
+		delete(m.texts, name)
+		return m.persist()
+	}
 	i := m.indexes[name]
 	if i == nil {
 		return core.Newf(core.KindNotFound, "index %q does not exist", name)
@@ -241,9 +279,12 @@ func (m *Manager) ListIndexes() []IndexSpec {
 }
 
 func (m *Manager) list() []IndexSpec {
-	out := make([]IndexSpec, 0, len(m.indexes))
+	out := make([]IndexSpec, 0, len(m.indexes)+len(m.texts))
 	for _, i := range m.indexes {
 		out = append(out, cloneSpec(i.spec))
+	}
+	for _, t := range m.texts {
+		out = append(out, cloneSpec(*t.Spec()))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -252,11 +293,32 @@ func (m *Manager) list() []IndexSpec {
 func (m *Manager) GetIndex(name string) (Index, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	i, ok := m.indexes[name]
-	if !ok {
-		return nil, false
+	if i, ok := m.indexes[name]; ok {
+		return i, true
 	}
-	return i, true
+	if t, ok := m.texts[name]; ok {
+		return t, true
+	}
+	return nil, false
+}
+
+// TextIndex returns the named inverted full-text index, if present.
+func (m *Manager) TextIndex(name string) (*InvertedIndex, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t, ok := m.texts[name]
+	return t, ok
+}
+
+// TextIndexes returns all full-text indexes owned by this manager.
+func (m *Manager) TextIndexes() []*InvertedIndex {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*InvertedIndex, 0, len(m.texts))
+	for _, t := range m.texts {
+		out = append(out, t)
+	}
+	return out
 }
 
 func (m *Manager) TTLIndexes() []IndexSpec {
@@ -499,6 +561,16 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 			delta.index.add(key, ref, true)
 		}
 	}
+	for _, ti := range m.texts {
+		if change.Before != nil {
+			ti.Delete(ref)
+		}
+		if change.After != nil {
+			if terr := ti.AddDocument(ref, change.After); terr != nil {
+				return terr
+			}
+		}
+	}
 	return nil
 }
 
@@ -555,7 +627,10 @@ func (i *managedIndex) Spec() *IndexSpec { s := cloneSpec(i.spec); return &s }
 func (i *managedIndex) Stats() IndexStats {
 	i.owner.mu.RLock()
 	defer i.owner.mu.RUnlock()
-	return i.stats
+	st := i.stats
+	st.Lookups = i.lookups.Load()
+	st.RangeScans = i.rangeScans.Load()
+	return st
 }
 func (i *managedIndex) Insert(k IndexKey, ref DocRef) error {
 	i.owner.mu.Lock()
@@ -588,27 +663,30 @@ func (i *managedIndex) ScanRangeAt(lo, hi *IndexKey, reverse bool, snapshot uint
 }
 
 func (i *managedIndex) scan(lo, hi *IndexKey, reverse bool, snapshot uint64, visit func(IndexKey, DocRef) error) error {
-	i.owner.mu.Lock()
-	if lo != nil && hi != nil && Compare(*lo, *hi) == 0 {
-		i.stats.Lookups++
-	} else {
-		i.stats.RangeScans++
-	}
-	if i.spec.Kind != KindHash {
-		i.mergePending()
-	}
-	i.owner.mu.Unlock()
-	for {
-		i.owner.mu.RLock()
-		if i.spec.Kind == KindHash || len(i.pending) == 0 {
-			break
+	i.owner.mu.RLock()
+	if i.spec.Kind == KindHash || len(i.pending) == 0 {
+		// Fast path: no pending merge needed. Take stats counters under the
+		// read lock so concurrent readers do not serialize on a write lock.
+		if lo != nil && hi != nil && Compare(*lo, *hi) == 0 {
+			i.lookups.Add(1)
+		} else {
+			i.rangeScans.Add(1)
 		}
+		defer i.owner.mu.RUnlock()
+	} else {
 		i.owner.mu.RUnlock()
-		i.owner.mu.Lock()
-		i.mergePending()
-		i.owner.mu.Unlock()
+		for {
+			i.owner.mu.RLock()
+			if i.spec.Kind == KindHash || len(i.pending) == 0 {
+				break
+			}
+			i.owner.mu.RUnlock()
+			i.owner.mu.Lock()
+			i.mergePending()
+			i.owner.mu.Unlock()
+		}
+		defer i.owner.mu.RUnlock()
 	}
-	defer i.owner.mu.RUnlock()
 	if snapshot < i.floor {
 		return core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", i.spec.Name)
 	}

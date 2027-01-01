@@ -26,15 +26,19 @@ package wal
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/storage"
 )
+
+var walIndexCounter atomic.Uint64
 
 // WAL is a node-level log. Its owner serializes appends, syncs and retention.
 type WAL struct {
@@ -44,6 +48,7 @@ type WAL struct {
 	segments     []SegmentInfo
 	active       *SegmentWriter
 	metrics      core.Metrics
+	indexDirty   atomic.Bool
 }
 
 type Options struct {
@@ -151,9 +156,11 @@ func (w *WAL) Append(r *Record) (lsn core.LSN, err error) {
 		closeErr := w.active.Close()
 		w.active = next
 		w.segments = append(w.segments, next.info())
+		w.indexDirty.Store(true)
 		if err = errors.Join(closeErr, w.writeIndex()); err != nil {
 			return 0, err
 		}
+		w.indexDirty.Store(false)
 	}
 	lsn, err = w.active.Append(r)
 	if err == nil {
@@ -180,7 +187,10 @@ func (w *WAL) Sync() (err error) {
 	if err := w.active.Sync(); err != nil {
 		return err
 	}
-	return w.writeIndex()
+	if w.indexDirty.Swap(false) {
+		return w.writeIndex()
+	}
+	return nil
 }
 
 func (w *WAL) Close() error {
@@ -194,7 +204,7 @@ func (w *WAL) Close() error {
 
 func (w *WAL) writeIndex() error {
 	path := filepath.Join(w.dir, "wal.index")
-	temp := path + ".tmp"
+	temp := filepath.Join(w.dir, fmt.Sprintf("wal.index.tmp.%d", walIndexCounter.Add(1)))
 	b, err := json.Marshal(w.segments)
 	if err != nil {
 		return err
@@ -229,6 +239,10 @@ func (w *WAL) DeleteThrough(checkpoint core.LSN) error {
 			break
 		}
 		w.segments = w.segments[1:]
+		w.indexDirty.Store(true)
+	}
+	if !w.indexDirty.Swap(false) {
+		return storage.MapStorageError(err)
 	}
 	return errors.Join(storage.MapStorageError(err), w.writeIndex())
 }

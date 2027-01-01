@@ -127,7 +127,27 @@ type DiskEngine struct {
 	maintMu             sync.Mutex
 	maintScheduler      *MaintenanceScheduler
 
-	batchDepth atomic.Int32
+	batchDepth    atomic.Int32
+	batchMu       sync.Mutex
+	dirtyCols     map[string]bool
+	colBatchDepth map[string]int
+	fastDurability atomic.Bool
+}
+
+// SetFastDurability controls whether hot-tier page writes skip fsyncs
+// (durability=fast/ephemeral: OS page cache only).
+func (d *DiskEngine) SetFastDurability(v bool) { d.fastDurability.Store(v) }
+
+func (d *DiskEngine) markDirty(coll string) {
+	if d.batchDepth.Load() <= 0 {
+		return
+	}
+	d.batchMu.Lock()
+	if d.dirtyCols == nil {
+		d.dirtyCols = make(map[string]bool)
+	}
+	d.dirtyCols[coll] = true
+	d.batchMu.Unlock()
 }
 
 type diskCollection struct {
@@ -210,6 +230,7 @@ func OpenDiskEngineWithOptions(cfg core.Config, opts DiskEngineOptions) (*DiskEn
 		safeGCTs:            opts.SafeGCTs,
 		maintenanceThrottle: opts.MaintenanceThrottle,
 		collections:         make(map[string]*diskCollection),
+		colBatchDepth:       make(map[string]int),
 	}
 	if err := engine.loadCollections(); err != nil {
 		engine.closeAllLocked()
@@ -354,6 +375,9 @@ func (d *DiskEngine) newDiskCollection(m *Manifest, opts CollectionOptions, dir 
 	}
 	cp.locator = locator
 	history, err := OpenHistoryLogWithVFS(d.vfs, dir)
+	if err == nil {
+		history.noSync = &d.fastDurability
+	}
 	if err != nil {
 		_ = locator.Close()
 		return nil, err
@@ -387,6 +411,7 @@ func (d *DiskEngine) newDiskCollection(m *Manifest, opts CollectionOptions, dir 
 			cp.closeHandlesLocked()
 			return nil, err
 		}
+		t.noSync = &d.fastDurability
 		cp.hot[width] = t
 	}
 	if err := cp.resumeCompactionLocked(); err != nil {
@@ -489,6 +514,7 @@ func (d *DiskEngine) hotTierLocked(cp *diskCollection, width int, create bool) (
 	if err != nil {
 		return nil, err
 	}
+	t.noSync = &d.fastDurability
 	if d.batchDepth.Load() > 0 {
 		t.beginBatch()
 	}
@@ -979,6 +1005,64 @@ func (d *DiskEngine) manifestFilesLocked(cp *diskCollection) []ManifestFile {
 
 // Flush syncs every collection's tiers/locator/history and persists its
 // manifest (file inventory + history start version).
+// BeginWriteBatchFor starts a batched mutation window scoped to one collection.
+// Different collections can run write batches concurrently.
+func (d *DiskEngine) BeginWriteBatchFor(name string) {
+	d.batchMu.Lock()
+	d.colBatchDepth[name]++
+	first := d.colBatchDepth[name] == 1
+	d.batchMu.Unlock()
+	if !first {
+		return
+	}
+	cp, err := d.getCollection(name)
+	if err != nil {
+		return
+	}
+	cp.mu.Lock()
+	for _, t := range cp.hot {
+		t.beginBatch()
+	}
+	cp.mu.Unlock()
+}
+
+// EndWriteBatchFor finishes a one-collection write batch. When noSync is true
+// (durability=fast), file syncs are skipped while undo state is cleared.
+func (d *DiskEngine) EndWriteBatchFor(name string, noSync bool) error {
+	d.batchMu.Lock()
+	if d.colBatchDepth[name] <= 0 {
+		d.batchMu.Unlock()
+		return core.Newf(core.KindInternal, "EndWriteBatchFor called without BeginWriteBatchFor")
+	}
+	d.colBatchDepth[name]--
+	last := d.colBatchDepth[name] == 0
+	d.batchMu.Unlock()
+	if !last {
+		return nil
+	}
+	cp, err := d.getCollection(name)
+	if err != nil {
+		return nil
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	var errs error
+	touched := false
+	for _, t := range cp.hot {
+		if t.dirty.Swap(false) {
+			touched = true
+			if !noSync {
+				errs = errors.Join(errs, t.Sync())
+			}
+		}
+		errs = errors.Join(errs, t.endBatch())
+	}
+	if touched && !noSync && cp.locator != nil {
+		errs = errors.Join(errs, cp.locator.Sync())
+	}
+	return errs
+}
+
 // BeginWriteBatch starts a batched mutation window. Hot-tier page images are
 // journaled once per touched pre-existing page for the whole window instead of
 // once per document, which removes per-document undo fsyncs from bulk inserts.
@@ -987,6 +1071,9 @@ func (d *DiskEngine) BeginWriteBatch() {
 	if d.batchDepth.Add(1) > 1 {
 		return
 	}
+	d.batchMu.Lock()
+	d.dirtyCols = make(map[string]bool)
+	d.batchMu.Unlock()
 	d.mu.RLock()
 	cps := make([]*diskCollection, 0, len(d.collections))
 	for _, cp := range d.collections {
@@ -1002,8 +1089,9 @@ func (d *DiskEngine) BeginWriteBatch() {
 	}
 }
 
-// EndWriteBatch finishes the outermost batch started by BeginWriteBatch.
-func (d *DiskEngine) EndWriteBatch() error {
+// EndWriteBatchNoSync finishes the outermost batch without syncing files to
+// stable storage (durability=fast / ephemeral: OS page cache only).
+func (d *DiskEngine) EndWriteBatchNoSync() error {
 	depth := d.batchDepth.Add(-1)
 	if depth > 0 {
 		return nil
@@ -1012,6 +1100,9 @@ func (d *DiskEngine) EndWriteBatch() error {
 		d.batchDepth.Store(0)
 		return core.Newf(core.KindInternal, "EndWriteBatch called without BeginWriteBatch")
 	}
+	d.batchMu.Lock()
+	d.dirtyCols = make(map[string]bool)
+	d.batchMu.Unlock()
 	d.mu.RLock()
 	cps := make([]*diskCollection, 0, len(d.collections))
 	for _, cp := range d.collections {
@@ -1022,9 +1113,48 @@ func (d *DiskEngine) EndWriteBatch() error {
 	for _, cp := range cps {
 		cp.mu.Lock()
 		for _, t := range cp.hot {
-			err = errors.Join(err, t.Sync())
+			t.dirty.Store(false)
+			err = errors.Join(err, t.endBatch())
 		}
-		if cp.locator != nil {
+		cp.mu.Unlock()
+	}
+	return err
+}
+
+// EndWriteBatch finishes the outermost batch started by BeginWriteBatch.
+func (d *DiskEngine) EndWriteBatch() error {
+	depth := d.batchDepth.Add(-1)
+	if depth > 0 {
+		return nil
+	}
+	if depth < 0 {
+		d.batchDepth.Store(0)
+		return core.Newf(core.KindInternal, "EndWriteBatch called without BeginWriteBatch")
+	}
+	d.batchMu.Lock()
+	dirty := d.dirtyCols
+	d.dirtyCols = make(map[string]bool)
+	d.batchMu.Unlock()
+	d.mu.RLock()
+	cps := make([]*diskCollection, 0, len(d.collections))
+	for _, cp := range d.collections {
+		cps = append(cps, cp)
+	}
+	d.mu.RUnlock()
+	var err error
+	for _, cp := range cps {
+		if !dirty[cp.name] {
+			continue
+		}
+		cp.mu.Lock()
+		touched := false
+		for _, t := range cp.hot {
+			if t.dirty.Swap(false) {
+				touched = true
+				err = errors.Join(err, t.Sync())
+			}
+		}
+		if touched && cp.locator != nil {
 			err = errors.Join(err, cp.locator.Sync())
 		}
 		for _, t := range cp.hot {

@@ -550,6 +550,15 @@ func parseCursorDoc(field string, v core.Value) (core.Document, error) {
 	return d, nil
 }
 
+func isTextScoreMeta(d core.Document) bool {
+	for _, f := range d {
+		if f.Key == "$meta" && f.Value.Kind == core.KindString && f.Value.Str == "textScore" {
+			return true
+		}
+	}
+	return false
+}
+
 func parseFindRequest(r *argReader, env *CommandEnvelope) (*FindRequest, error) {
 	v, err := r.require("find")
 	if err != nil {
@@ -585,7 +594,7 @@ func parseFindRequest(r *argReader, env *CommandEnvelope) (*FindRequest, error) 
 		if len(d) == 0 {
 			return nil, badValuef("BSON field 'find.sort' must not be empty")
 		}
-		for _, f := range d {
+		for idx, f := range d {
 			if f.Value.Kind == core.KindInt32 {
 				if f.Value.Int32 != 1 && f.Value.Int32 != -1 {
 					return nil, badValuef("BSON field 'find.sort.%s' must be 1 or -1", f.Key)
@@ -598,6 +607,9 @@ func parseFindRequest(r *argReader, env *CommandEnvelope) (*FindRequest, error) 
 				if f.Value.Double != 1 && f.Value.Double != -1 {
 					return nil, badValuef("BSON field 'find.sort.%s' must be 1 or -1", f.Key)
 				}
+			} else if f.Value.Kind == core.KindDocument && isTextScoreMeta(f.Value.Doc) {
+				// $meta textScore sorts descending by BM25 relevance.
+				d[idx].Value = core.Value{Kind: core.KindInt32, Int32: -1}
 			} else {
 				return nil, typeErr("find.sort."+f.Key, "number", f.Value)
 			}

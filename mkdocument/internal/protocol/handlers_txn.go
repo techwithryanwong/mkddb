@@ -191,6 +191,8 @@ func txnValueInt64(v core.Value) (int64, error) {
 		if float64(int64(v.Double)) == v.Double {
 			return int64(v.Double), nil
 		}
+	case core.KindTimestamp:
+		return int64(v.Timestamp), nil
 	}
 	return 0, core.Newf(core.KindValidation, "expected an integer")
 }
@@ -502,7 +504,7 @@ func (h *TransactionHandler) continueTransaction(c *mongoConn, db string, info p
 	if !ok || rec.State != TxnStateInProgress {
 		return noSuchTransaction("transaction not found for session/txnNumber")
 	}
-	if rec.DB != db {
+	if rec.DB != db && db != "admin" {
 		return core.Newf(core.KindValidation, "transaction database %q does not match command database %q", rec.DB, db)
 	}
 	if h.expired(rec, h.now()) {
@@ -548,7 +550,7 @@ func (h *TransactionHandler) commitTransaction(c *mongoConn, db string, doc core
 		h.mu.Unlock()
 		return true, nil, noSuchTransaction("transaction was aborted")
 	}
-	if rec.DB != db {
+	if rec.DB != db && db != "admin" {
 		h.mu.Unlock()
 		return true, nil, core.Newf(core.KindValidation, "transaction database %q does not match commit database %q", rec.DB, db)
 	}
@@ -629,7 +631,7 @@ func (h *TransactionHandler) abortTransaction(c *mongoConn, db string, doc core.
 		h.mu.Unlock()
 		return true, nil, noSuchTransaction("transaction already committed")
 	}
-	if rec.DB != db {
+	if rec.DB != db && db != "admin" {
 		h.mu.Unlock()
 		return true, nil, core.Newf(core.KindValidation, "transaction database %q does not match abort database %q", rec.DB, db)
 	}

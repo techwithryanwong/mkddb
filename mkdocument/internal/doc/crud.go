@@ -28,6 +28,9 @@ type FindOptions struct {
 	SingleBatch  bool
 	AllowDiskUse bool
 	MaxTimeMS    uint64
+	// FilterDoc is the raw decoded filter used for secondary index selection.
+	// Residual filtering with the compiled Filter still applies to every row.
+	FilterDoc *core.Document
 }
 
 type WriteResult struct {
@@ -62,6 +65,7 @@ type OplogHook interface{ OnCommit([]DocumentChange) error }
 
 type Hooks struct {
 	Index     IndexHook
+	IndexRead SecondaryIndexReader
 	Policy    PolicyHook
 	Validator *Validator
 	Schema    *SchemaRegistry
@@ -308,6 +312,87 @@ func (h *CollectionHandle) indexLookupReader(id core.Value, snapshot storage.Sna
 	return singleRecordReader(rec), nil
 }
 
+// secondaryLookupReader resolves a conjunctive filter prefix through a
+// secondary index and returns a single-pass reader over the matching records.
+// Residual filtering in findCursor still evaluates the complete filter.
+func (h *CollectionHandle) secondaryLookupReader(reader SecondaryIndexReader, filterDoc core.Document, snapshot storage.SnapshotTS, limit int) (func() (storage.DocRecord, error), error) {
+	if query, ok := textSearchQuery(filterDoc); ok {
+		// Fetch a small multiple of the requested limit so residual filters can
+		// discard non-matching candidates without scanning the whole text index.
+		textLimit := max(limit*4, 101)
+		refs, err := reader.SecondaryTextSearch(query, textLimit)
+		if err != nil {
+			return nil, err
+		}
+		return h.refsToRecordReaderPreserveOrder(refs, snapshot)
+	}
+	preds := extractFieldPredicates(filterDoc)
+	plan := chooseSecondaryIndex(reader.SecondaryIndexes(), preds)
+	if plan == nil {
+		return nil, nil
+	}
+	var refs []SecondaryDocRef
+	var err error
+	switch {
+	case len(plan.InValues) > 0:
+		for _, tuple := range plan.InValues {
+			var hits []SecondaryDocRef
+			hits, err = reader.SecondaryLookupEq(plan.Index.Name, tuple)
+			if err != nil {
+				return nil, err
+			}
+			refs = append(refs, hits...)
+		}
+	case plan.Range:
+		refs, err = reader.SecondaryLookupRange(plan.Index.Name, plan.Lo, plan.Hi)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		refs, err = reader.SecondaryLookupEq(plan.Index.Name, plan.Values)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return h.refsToRecordReader(refs, snapshot)
+}
+
+func (h *CollectionHandle) refsToRecordReaderPreserveOrder(refs []SecondaryDocRef, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
+	seen := make(map[core.DocID]struct{}, len(refs))
+	recs := make([]storage.DocRecord, 0, len(refs))
+	for _, r := range refs {
+		if _, ok := seen[r.DocID]; ok {
+			continue
+		}
+		seen[r.DocID] = struct{}{}
+		rec, found, err := h.Store.GetDoc(h.Name, r.DocID, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if !found || rec.Deleted {
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	return sliceRecordReader(recs), nil
+}
+
+func (h *CollectionHandle) refsToRecordReader(refs []SecondaryDocRef, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
+	refs = dedupDocRefs(refs)
+	recs := make([]storage.DocRecord, 0, len(refs))
+	for _, r := range refs {
+		rec, found, gerr := h.Store.GetDoc(h.Name, r.DocID, snapshot)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if !found || rec.Deleted {
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	return sliceRecordReader(recs), nil
+}
+
 func (h *CollectionHandle) InsertOne(ctx context.Context, d core.Document) (core.Value, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -477,8 +562,18 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if h.TimeSeries != nil {
 		return h.TimeSeries.Find(ctx, filter, opts)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	// Reads that do not need to initialize the primary index take a read lock
+	// so concurrent queries on the same collection can proceed in parallel.
+	h.mu.RLock()
+	ready := h.ready && h.Store != nil
+	h.mu.RUnlock()
+	if ready {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+	} else {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+	}
 	if h.Store == nil {
 		return nil, core.Newf(core.KindValidation, "collection has no document store")
 	}
@@ -506,8 +601,19 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 		return nil, err
 	}
 	var next func() (storage.DocRecord, error)
-	if id, ok := filterID(userFilter); ok {
+	id, hasID := filterID(userFilter)
+	if !hasID && userFilter != nil && userFilter.FilterDoc != nil {
+		if preds := extractFieldPredicates(*userFilter.FilterDoc); preds["_id"] != nil && len(preds["_id"].Eq) == 1 {
+			id, hasID = preds["_id"].Eq[0], true
+		}
+	}
+	if hasID {
 		next, err = h.indexLookupReader(id, storage.SnapshotTS(h.version))
+	} else if reader := h.Hooks.IndexRead; reader != nil && opts.FilterDoc != nil {
+		next, err = h.secondaryLookupReader(reader, *opts.FilterDoc, storage.SnapshotTS(h.version), int(opts.Limit))
+		if err == nil && next == nil {
+			next, err = h.recordsAfter(storage.SnapshotTS(h.version), 0)
+		}
 	} else {
 		next, err = h.recordsAfter(storage.SnapshotTS(h.version), 0)
 	}
@@ -569,7 +675,13 @@ func (h *CollectionHandle) first(ctx context.Context, filter *Filter, action sec
 	if err != nil {
 		return storage.DocRecord{}, nil, err
 	}
-	if id, ok := filterID(userFilter); ok {
+	id, hasID := filterID(userFilter)
+	if !hasID && userFilter != nil && userFilter.FilterDoc != nil {
+		if preds := extractFieldPredicates(*userFilter.FilterDoc); preds["_id"] != nil && len(preds["_id"].Eq) == 1 {
+			id, hasID = preds["_id"].Eq[0], true
+		}
+	}
+	if hasID {
 		docID, found := h.lookupPrimary(id)
 		if found {
 			record, ok, err := h.Store.GetDoc(h.Name, docID, storage.SnapshotTS(math.MaxUint64))
@@ -589,9 +701,18 @@ func (h *CollectionHandle) first(ctx context.Context, filter *Filter, action sec
 		}
 		return storage.DocRecord{}, nil, nil
 	}
-	next, err := h.recordsAfter(storage.SnapshotTS(math.MaxUint64), 0)
+	var next func() (storage.DocRecord, error)
+	if userFilter != nil && userFilter.FilterDoc != nil && h.Hooks.IndexRead != nil {
+		next, err = h.secondaryLookupReader(h.Hooks.IndexRead, *userFilter.FilterDoc, storage.SnapshotTS(math.MaxUint64), 1)
+	}
 	if err != nil {
 		return storage.DocRecord{}, nil, err
+	}
+	if next == nil {
+		next, err = h.recordsAfter(storage.SnapshotTS(math.MaxUint64), 0)
+		if err != nil {
+			return storage.DocRecord{}, nil, err
+		}
 	}
 	for {
 		if err := contextError(ctx); err != nil {

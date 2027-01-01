@@ -223,6 +223,9 @@ func StartNode(opts Options) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Durability == core.DurabilityFast || cfg.Durability == core.DurabilityEphemeral {
+		disk.SetFastDurability(true)
+	}
 	n.Disk = disk
 	w, err := wal.Open(dataDir, wal.Options{SegmentBytes: cfg.WALSegmentBytes, Metrics: metrics})
 	if err != nil {

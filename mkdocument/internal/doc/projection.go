@@ -284,6 +284,11 @@ func parseProjectionValue(field string, v core.Value) (*projNode, projValueKind,
 				return nil, 0, err
 			}
 			return &projNode{elem: sub, elemExpr: explain}, projKindElemMatch, nil
+		case "$meta":
+			if op.Value.Kind == core.KindString && op.Value.Str == "textScore" {
+				return &projNode{}, projKindInclude, nil
+			}
+			return nil, 0, mqValidation("unsupported $meta projection value for %q", field)
 		default:
 			if strings.HasPrefix(op.Key, "$") {
 				return nil, 0, mqValidation("computed projection fields are not supported in find projection (operator %q on field %q)", op.Key, field)

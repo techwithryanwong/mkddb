@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 )
@@ -102,6 +103,7 @@ type HistoryLog struct {
 	index    map[core.DocID][]historyIndexEntry
 	startVer uint64
 	total    int64
+	noSync   *atomic.Bool
 }
 
 // OpenHistoryLog opens (creating if needed) the history log in dir using the
@@ -426,8 +428,10 @@ func (h *HistoryLog) Append(rec HistoryRecord) (uint64, error) {
 	if err := writeFullAt(h.current.file, raw, off); err != nil {
 		return 0, MapStorageError(core.Wrap(core.KindIO, err, "write history record to %q", h.current.path))
 	}
-	if err := h.current.file.Sync(); err != nil {
-		return 0, MapStorageError(core.Wrap(core.KindIO, err, "sync history segment %q", h.current.path))
+	if h.noSync == nil || !h.noSync.Load() {
+		if err := h.current.file.Sync(); err != nil {
+			return 0, MapStorageError(core.Wrap(core.KindIO, err, "sync history segment %q", h.current.path))
+		}
 	}
 	h.current.size += int64(len(raw))
 	h.total += int64(len(raw))

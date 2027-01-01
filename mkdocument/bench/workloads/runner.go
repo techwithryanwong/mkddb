@@ -540,8 +540,35 @@ func workloadMixWeights(w *Workload, mix string) map[string]float64 {
 	if !ok {
 		return nil
 	}
-	// mix maps operation name -> ratio/weight
-	out := make(map[string]float64, len(m))
+	// Detect phase-based mixes (keys are read/write/aggregate phases) and
+	// expand them to per-operation weights using each operation's Phase and
+	// Weight. Otherwise treat keys as operation names.
+	phaseMix := false
+	for k := range m {
+		if k == "read" || k == "write" || k == "aggregate" {
+			phaseMix = true
+		}
+	}
+	out := make(map[string]float64, len(w.Operations))
+	if phaseMix {
+		// total weight per phase
+		phaseTotal := map[string]float64{}
+		for _, op := range w.Operations {
+			phaseTotal[op.Phase] += op.Weight
+		}
+		for _, op := range w.Operations {
+			pt := phaseTotal[op.Phase]
+			if pt <= 0 {
+				continue
+			}
+			ratio, ok := m[op.Phase]
+			if !ok {
+				ratio = 0
+			}
+			out[op.Name] = ratio * (op.Weight / pt)
+		}
+		return out
+	}
 	for op, v := range m {
 		out[op] = v
 	}

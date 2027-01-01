@@ -116,6 +116,18 @@ func eofRecordReader() func() (storage.DocRecord, error) {
 	return func() (storage.DocRecord, error) { return storage.DocRecord{}, io.EOF }
 }
 
+func sliceRecordReader(recs []storage.DocRecord) func() (storage.DocRecord, error) {
+	i := 0
+	return func() (storage.DocRecord, error) {
+		if i >= len(recs) {
+			return storage.DocRecord{}, io.EOF
+		}
+		rec := recs[i]
+		i++
+		return rec, nil
+	}
+}
+
 func singleRecordReader(rec storage.DocRecord) func() (storage.DocRecord, error) {
 	done := false
 	return func() (storage.DocRecord, error) {

@@ -42,6 +42,9 @@ import (
 // compiled tree. Fields and Explain expose planner metadata.
 type Filter struct {
 	Raw string
+	// FilterDoc is the decoded MQL filter document, retained for index-aware
+	// access-path selection in point lookups and updates.
+	FilterDoc *core.Document
 
 	state *filterState
 }
@@ -78,7 +81,11 @@ func ParseFilter(mql string) (*Filter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Filter{Raw: mql, state: st}, nil
+	f := &Filter{Raw: mql, state: st}
+	if d, derr := codec.FromJSON(mql); derr == nil && d != nil {
+		f.FilterDoc = &d
+	}
+	return f, nil
 }
 
 // CompileFilter is an alias for ParseFilter for callers (indexes/planner) that
@@ -92,7 +99,8 @@ func CompileFilterDocument(doc core.Document) (*Filter, error) {
 		return nil, err
 	}
 	st := mqBuildFilterState(node)
-	return &Filter{state: st}, nil
+	clone := doc.Clone()
+	return &Filter{state: st, FilterDoc: &clone}, nil
 }
 
 // CompileFilterValue parses a filter value, which must be a document.

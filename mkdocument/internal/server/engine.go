@@ -35,6 +35,9 @@ type docService struct {
 	// command; a single Sync flushes the whole batch (and any interleaved write).
 	walBatchMu    sync.Mutex
 	walBatchDepth atomic.Int32
+	writeMu       sync.Mutex
+	writeLocks    map[string]*sync.Mutex
+	txns          *txnBuffer
 }
 
 func newDocService(node *Node) *docService {
@@ -42,8 +45,21 @@ func newDocService(node *Node) *docService {
 		node:     node,
 		handles:  make(map[string]*doc.CollectionHandle),
 		managers: make(map[string]*index.Manager),
-		ids:      make(map[string]uint64),
+		ids:       make(map[string]uint64),
+		writeLocks: make(map[string]*sync.Mutex),
+		txns:      newTxnBuffer(),
 	}
+}
+
+func (s *docService) collectionWriteLock(key string) *sync.Mutex {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	m := s.writeLocks[key]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.writeLocks[key] = m
+	}
+	return m
 }
 
 func (s *docService) handle(ctx context.Context, db, coll string) (*doc.CollectionHandle, error) {
@@ -107,6 +123,7 @@ func (s *docService) handle(ctx context.Context, db, coll string) (*doc.Collecti
 	collectionID := entry.ID
 	h := doc.NewCollectionHandle(key, s.node.Disk, doc.Hooks{
 		Index:     manager,
+		IndexRead: &indexQueryAdapter{manager: manager},
 		Validator: validator,
 		Schema:    doc.NewSchemaRegistry(entry.Options.SchemaVersion),
 		Oplog:     s.node.oplogHook,
@@ -127,6 +144,72 @@ func (s *docService) managerFor(db, coll string) (*index.Manager, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.managers[db+"."+coll], nil
+}
+
+func isDocWriteCommand(lower string) bool {
+	switch lower {
+	case "insert", "update", "delete", "findandmodify":
+		return true
+	}
+	return false
+}
+
+// runWriteCommand executes a document mutation inside a single write-batch
+// window so hot-tier undo journaling happens once per command rather than once
+// per document (avoiding per-write fsync storms).
+func (s *docService) runWriteCommand(ctx context.Context, db, cmd string, docArgs core.Document, lower string) (protocol.WireDoc, error) {
+	coll, _ := docArgString(docArgs, cmd)
+	key := db + "." + coll
+	mu := s.collectionWriteLock(key)
+	mu.Lock()
+	defer mu.Unlock()
+	return s.runWriteCommandLocked(ctx, db, cmd, docArgs, lower, key)
+}
+
+func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, docArgs core.Document, lower, key string) (protocol.WireDoc, error) {
+	if s.node.Disk != nil {
+		s.node.Disk.BeginWriteBatchFor(key)
+	}
+	s.walBatchDepth.Add(1)
+	var reply core.Document
+	var err error
+	defer func() {
+		s.walBatchDepth.Add(-1)
+		ferr := s.flushWALBatch()
+		if s.node.Disk != nil {
+			eerr := s.node.Disk.EndWriteBatchFor(key, s.fastDurability())
+			if eerr != nil && ferr == nil {
+				ferr = eerr
+			}
+		}
+		if ferr != nil && err == nil {
+			err = ferr
+			reply = nil
+		}
+	}()
+	switch lower {
+	case "insert":
+		reply, err = s.cmdInsert(ctx, db, cmd, docArgs)
+	case "update":
+		reply, err = s.cmdUpdate(ctx, db, cmd, docArgs)
+	case "delete":
+		reply, err = s.cmdDelete(ctx, db, cmd, docArgs)
+	case "findandmodify":
+		reply, err = s.cmdFindAndModify(ctx, db, cmd, docArgs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := codec.EncodeBSON(reply)
+	if err != nil {
+		return nil, core.Wrap(core.KindInternal, err, "encode command reply")
+	}
+	return protocol.WireDoc(raw), nil
+}
+
+func (s *docService) fastDurability() bool {
+	d := s.node.Config.Durability
+	return d == core.DurabilityFast || d == core.DurabilityEphemeral
 }
 
 func (s *docService) appendWAL(collectionID uint64, change doc.DocumentChange, data []byte) error {
@@ -153,7 +236,7 @@ func (s *docService) appendWAL(collectionID uint64, change doc.DocumentChange, d
 		Type:         payload.RecordType(),
 		Payload:      payload.EncodePayload(),
 	})
-	if err == nil && s.walBatchDepth.Load() <= 0 {
+	if err == nil && s.walBatchDepth.Load() <= 0 && !s.fastDurability() {
 		err = n.WAL.Sync()
 	}
 	if err != nil {
@@ -173,6 +256,9 @@ func (s *docService) flushWALBatch() error {
 	}
 	if n.WAL == nil {
 		return core.Newf(core.KindInternal, "node WAL is not open")
+	}
+	if s.fastDurability() {
+		return nil
 	}
 	if err := n.WAL.Sync(); err != nil {
 		n.walErr = err
@@ -339,7 +425,68 @@ func (s *docService) RunCommand(ctx context.Context, sess *protocol.Session, db,
 		return nil, core.Wrap(core.KindCorrupt, err, "decode command arguments")
 	}
 	lower := strings.ToLower(cmd)
+	var sid protocol.SessionID
+	if sess != nil {
+		sid = sess.ID
+	}
+	switch lower {
+	case "starttransaction":
+		s.txns.start(sid, db)
+		return encodeOK()
+	case "aborttransaction":
+		s.txns.abort(sid)
+		return encodeOK()
+	case "committransaction":
+		return s.commitTransaction(ctx, sid)
+	}
+	if isDocWriteCommand(lower) {
+		if v, ok := docArgValue(docArgs, "startTransaction"); ok && v.Kind == core.KindBool && v.Bool && sid != (protocol.SessionID{}) {
+			s.txns.start(sid, db)
+		}
+		if sid != (protocol.SessionID{}) && s.txns.active(sid) {
+			s.txns.append(sid, db, cmd, docArgs)
+			return encodeOK(core.Field{Key: "n", Value: core.Value{Kind: core.KindInt32, Int32: 0}})
+		}
+		return s.runWriteCommand(ctx, db, cmd, docArgs, lower)
+	}
+	return s.executeCommand(ctx, sess, db, cmd, docArgs, lower)
+}
+
+func encodeOK(fields ...core.Field) (protocol.WireDoc, error) {
+	reply := okReply(fields...)
+	raw, err := codec.EncodeBSON(reply)
+	if err != nil {
+		return nil, core.Wrap(core.KindInternal, err, "encode command reply")
+	}
+	return protocol.WireDoc(raw), nil
+}
+
+func (s *docService) commitTransaction(ctx context.Context, sid protocol.SessionID) (protocol.WireDoc, error) {
+	t := s.txns.take(sid)
+	if t == nil {
+		return nil, core.Newf(core.KindNotFound, "no such transaction for session")
+	}
+	s.walBatchMu.Lock()
+	defer s.walBatchMu.Unlock()
+	for _, c := range t.Cmds {
+		lower := strings.ToLower(c.Cmd)
+		if !isDocWriteCommand(lower) {
+			if _, err := s.executeCommand(ctx, nil, c.DB, c.Cmd, c.Args, lower); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		coll, _ := docArgString(c.Args, c.Cmd)
+		if _, err := s.runWriteCommandLocked(ctx, c.DB, c.Cmd, c.Args, lower, c.DB+"."+coll); err != nil {
+			return nil, err
+		}
+	}
+	return encodeOK()
+}
+
+func (s *docService) executeCommand(ctx context.Context, sess *protocol.Session, db, cmd string, docArgs core.Document, lower string) (protocol.WireDoc, error) {
 	var reply core.Document
+	var err error
 	switch lower {
 	case "insert":
 		reply, err = s.cmdInsert(ctx, db, cmd, docArgs)
@@ -349,6 +496,8 @@ func (s *docService) RunCommand(ctx context.Context, sess *protocol.Session, db,
 		reply, err = s.cmdAggregate(ctx, db, cmd, docArgs, sess)
 	case "count":
 		reply, err = s.cmdCount(ctx, db, cmd, docArgs)
+	case "distinct":
+		reply, err = s.cmdDistinct(ctx, db, cmd, docArgs)
 	case "delete":
 		reply, err = s.cmdDelete(ctx, db, cmd, docArgs)
 	case "update":
@@ -359,6 +508,8 @@ func (s *docService) RunCommand(ctx context.Context, sess *protocol.Session, db,
 		reply = okReply()
 	case "drop":
 		reply, err = s.cmdDrop(ctx, db, cmd, docArgs)
+	case "dropdatabase":
+		reply, err = s.cmdDropDatabase(ctx, db)
 	case "listcollections":
 		reply = s.cmdListCollections(db)
 	case "listdatabases":
@@ -380,6 +531,55 @@ func (s *docService) RunCommand(ctx context.Context, sess *protocol.Session, db,
 		return nil, core.Wrap(core.KindInternal, err, "encode command reply")
 	}
 	return protocol.WireDoc(raw), nil
+}
+
+func (s *docService) cmdFindAndModify(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
+	coll, ok := docArgString(docArgs, cmd)
+	if !ok || coll == "" {
+		return nil, core.Newf(core.KindValidation, "%s requires collection name", cmd)
+	}
+	h, err := s.handle(ctx, db, coll)
+	if err != nil {
+		return nil, err
+	}
+	filter, err := docArgFilter(docArgs, "query")
+	if err != nil {
+		return nil, err
+	}
+	uVal, ok := docArgValue(docArgs, "update")
+	if !ok || uVal.Kind != core.KindDocument {
+		return nil, core.Newf(core.KindValidation, "findAndModify requires update document")
+	}
+	raw, err := codec.ToExtendedJSON(uVal.Doc)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := doc.ParseUpdate(raw, core.SystemClock{})
+	if err != nil {
+		return nil, err
+	}
+	returnAfter := false
+	if v, ok := docArgValue(docArgs, "new"); ok && v.Kind == core.KindBool {
+		returnAfter = v.Bool
+	}
+	result, err := h.FindOneAndUpdate(ctx, filter, spec, returnAfter)
+	if err != nil {
+		return nil, err
+	}
+	reply := core.Document{{Key: "ok", Value: core.Value{Kind: core.KindDouble, Double: 1}}}
+	if result != nil {
+		reply = append(reply, core.Field{Key: "value", Value: core.Value{Kind: core.KindDocument, Doc: result}})
+		lastErr := core.Document{
+			{Key: "n", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+			{Key: "nModified", Value: core.Value{Kind: core.KindInt32, Int32: 1}},
+		}
+		reply = append(reply, core.Field{Key: "lastErrorObject", Value: core.Value{Kind: core.KindDocument, Doc: lastErr}})
+	} else {
+		reply = append(reply, core.Field{Key: "value", Value: core.Value{Kind: core.KindNull}})
+		lastErr := core.Document{{Key: "n", Value: core.Value{Kind: core.KindInt32, Int32: 0}}}
+		reply = append(reply, core.Field{Key: "lastErrorObject", Value: core.Value{Kind: core.KindDocument, Doc: lastErr}})
+	}
+	return reply, nil
 }
 
 func (s *docService) cmdInsert(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
@@ -416,25 +616,6 @@ func (s *docService) cmdInsert(ctx context.Context, db, cmd string, docArgs core
 }
 
 func (s *docService) insertBatch(ctx context.Context, h *doc.CollectionHandle, items []core.Value) (reply core.Document, err error) {
-	s.walBatchMu.Lock()
-	defer s.walBatchMu.Unlock()
-	if s.node.Disk != nil {
-		s.node.Disk.BeginWriteBatch()
-	}
-	s.walBatchDepth.Add(1)
-	defer func() {
-		s.walBatchDepth.Add(-1)
-		ferr := s.flushWALBatch()
-		if s.node.Disk != nil {
-			if eerr := s.node.Disk.EndWriteBatch(); eerr != nil && ferr == nil {
-				ferr = eerr
-			}
-		}
-		if ferr != nil && err == nil {
-			err = ferr
-			reply = nil
-		}
-	}()
 	ids := make([]core.Value, 0, len(items))
 	for _, item := range items {
 		if item.Kind != core.KindDocument {
@@ -450,6 +631,15 @@ func (s *docService) insertBatch(ctx context.Context, h *doc.CollectionHandle, i
 		core.Field{Key: "n", Value: core.Value{Kind: core.KindInt32, Int32: int32(len(ids))}},
 		core.Field{Key: "insertedIds", Value: core.Value{Kind: core.KindArray, Array: ids}},
 	), nil
+}
+
+func hasTopLevelText(d core.Document) bool {
+	for _, f := range d {
+		if f.Key == "$text" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *docService) cmdFind(ctx context.Context, db, cmd string, docArgs core.Document, sess *protocol.Session) (core.Document, error) {
@@ -468,6 +658,23 @@ func (s *docService) cmdFind(ctx context.Context, db, cmd string, docArgs core.D
 	opts := doc.FindOptions{
 		Projection: docArgExtendedJSON(docArgs, "projection"),
 		Sort:       docArgExtendedJSON(docArgs, "sort"),
+	}
+	if fv, ok := docArgValue(docArgs, "filter"); ok && fv.Kind == core.KindDocument {
+		opts.FilterDoc = &fv.Doc
+		// When a text index answers $text, strip $text from the residual
+		// filter so findCursor does not re-tokenize every candidate body.
+		if hasTopLevelText(fv.Doc) {
+			stripped := make(core.Document, 0, len(fv.Doc))
+			for _, f := range fv.Doc {
+				if f.Key != "$text" {
+					stripped = append(stripped, f)
+				}
+			}
+			if sf, serr := doc.CompileFilterDocument(stripped); serr == nil {
+				filter = sf
+				filter.FilterDoc = &fv.Doc
+			}
+		}
 	}
 	if skip, ok := docArgInt64(docArgs, "skip"); ok && skip > 0 {
 		opts.Skip = uint64(skip)
@@ -638,6 +845,30 @@ func (s *docService) cursorReply(ctx context.Context, sess *protocol.Session, db
 	return okReply(core.Field{Key: "cursor", Value: core.Value{Kind: core.KindDocument, Doc: cursorDoc}})
 }
 
+func (s *docService) cmdDistinct(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
+	coll, ok := docArgString(docArgs, cmd)
+	if !ok || coll == "" {
+		return nil, core.Newf(core.KindValidation, "distinct requires collection name")
+	}
+	key, ok := docArgString(docArgs, "key")
+	if !ok || key == "" {
+		return nil, core.Newf(core.KindValidation, "distinct requires key")
+	}
+	filter, err := docArgFilter(docArgs, "query")
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.handle(ctx, db, coll)
+	if err != nil {
+		return nil, err
+	}
+	values, err := h.Distinct(ctx, key, filter)
+	if err != nil {
+		return nil, err
+	}
+	return okReply(core.Field{Key: "values", Value: core.Value{Kind: core.KindArray, Array: values}}), nil
+}
+
 func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs core.Document, sess *protocol.Session) (core.Document, error) {
 	coll, ok := docArgString(docArgs, cmd)
 	if !ok || coll == "" {
@@ -659,7 +890,21 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 	if err != nil {
 		return nil, err
 	}
-	input, err := h.FindAll(ctx, emptyFilter, doc.FindOptions{})
+	scanFilter := emptyFilter
+	var scanOpts doc.FindOptions
+	// Push a leading $match into the collection scan so secondary indexes can
+	// satisfy it instead of materializing the entire collection.
+	if len(pipelineVal.Array) > 0 && pipelineVal.Array[0].Kind == core.KindDocument {
+		if mv, ok := docArgValue(pipelineVal.Array[0].Doc, "$match"); ok && mv.Kind == core.KindDocument {
+			fdoc := mv.Doc
+			if f, ferr := doc.CompileFilterDocument(fdoc); ferr == nil {
+				scanFilter = f
+				scanOpts.FilterDoc = &fdoc
+				stages = stages[1:]
+			}
+		}
+	}
+	input, err := h.FindAll(ctx, scanFilter, scanOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -837,6 +1082,17 @@ func (s *docService) cmdDrop(ctx context.Context, db, cmd string, docArgs core.D
 	return okReply(core.Field{Key: "ns", Value: core.Value{Kind: core.KindString, Str: key}}), nil
 }
 
+func (s *docService) cmdDropDatabase(ctx context.Context, db string) (core.Document, error) {
+	names := s.node.Catalog.ListCollections(db)
+	for _, coll := range names {
+		args := core.Document{{Key: "drop", Value: core.Value{Kind: core.KindString, Str: coll}}}
+		if _, err := s.cmdDrop(ctx, db, "drop", args); err != nil && !core.IsKind(err, core.KindNotFound) {
+			return nil, err
+		}
+	}
+	return okReply(), nil
+}
+
 func (s *docService) cmdListCollections(db string) core.Document {
 	names := s.node.Catalog.ListCollections(db)
 	docs := make([]core.Document, 0, len(names))
@@ -893,6 +1149,18 @@ func (s *docService) cmdCreateIndexes(ctx context.Context, db, cmd string, docAr
 	return okReply(core.Field{Key: "numIndexesBefore", Value: core.Value{Kind: core.KindInt32, Int32: 0}}, core.Field{Key: "numIndexesAfter", Value: core.Value{Kind: core.KindInt32, Int32: int32(len(mgr.ListIndexes()))}}), nil
 }
 
+func weightInt(v core.Value) int64 {
+	switch v.Kind {
+	case core.KindInt32:
+		return int64(v.Int32)
+	case core.KindInt64:
+		return v.Int64
+	case core.KindDouble:
+		return int64(v.Double)
+	}
+	return 1
+}
+
 func indexSpecFromDocument(d core.Document) (index.IndexSpec, error) {
 	name, _ := docArgString(d, "name")
 	keyVal, ok := docArgValue(d, "key")
@@ -900,9 +1168,14 @@ func indexSpecFromDocument(d core.Document) (index.IndexSpec, error) {
 		return index.IndexSpec{}, core.Newf(core.KindValidation, "index spec requires key document")
 	}
 	spec := index.IndexSpec{Name: name}
+	hasText := false
 	for _, f := range keyVal.Doc {
 		dir := index.Asc
 		switch f.Value.Kind {
+		case core.KindString:
+			if f.Value.Str == "text" {
+				hasText = true
+			}
 		case core.KindInt32:
 			if f.Value.Int32 < 0 {
 				dir = index.Desc
@@ -917,6 +1190,18 @@ func indexSpecFromDocument(d core.Document) (index.IndexSpec, error) {
 			}
 		}
 		spec.Keys = append(spec.Keys, index.IndexField{Path: f.Key, Dir: dir})
+	}
+	if hasText {
+		spec.Kind = index.KindText
+		if v, ok := docArgValue(d, "weights"); ok && v.Kind == core.KindDocument {
+			for _, wf := range v.Doc {
+				weight := min(uint32(1<<30), uint32(max(1, int(weightInt(wf.Value)))))
+				spec.Weights = append(spec.Weights, index.FieldWeight{Path: wf.Key, Weight: weight})
+			}
+		}
+		if lang, ok := docArgString(d, "default_language"); ok {
+			spec.DefaultLanguage = lang
+		}
 	}
 	if v, ok := docArgValue(d, "unique"); ok && v.Kind == core.KindBool {
 		spec.Unique = v.Bool

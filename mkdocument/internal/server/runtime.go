@@ -87,6 +87,7 @@ type shardActor struct {
 	queue  []*actorRequest
 	closed bool
 	done   chan struct{}
+	wg     sync.WaitGroup
 }
 
 func newShardActor(id int, rt *Runtime) *shardActor {
@@ -114,7 +115,14 @@ func (a *shardActor) loop() {
 		a.queue[0] = nil
 		a.queue = a.queue[1:]
 		a.mu.Unlock()
-		a.handle(req)
+		// Execute commands concurrently; command admission (pool) bounds
+		// in-flight work and per-collection/collection-store locks preserve
+		// data-race freedom.
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.handle(req)
+		}()
 	}
 }
 
@@ -167,6 +175,7 @@ func (a *shardActor) closeAndWait(ctx context.Context) error {
 	a.mu.Unlock()
 	select {
 	case <-a.done:
+		a.wg.Wait()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

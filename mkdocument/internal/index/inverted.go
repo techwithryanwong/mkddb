@@ -89,8 +89,8 @@ func newMemSegment() *memSegment {
 }
 
 const (
-	textDefaultFlushThreshold = 2048
-	textMaxSegments           = 8
+	textDefaultFlushThreshold = 4096
+	textMaxSegments           = 32
 	postingSkipInterval       = 16
 	bm25K1                    = 1.2
 	bm25B                     = 0.75
