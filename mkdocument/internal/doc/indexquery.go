@@ -3,6 +3,7 @@ package doc
 import (
 	"sort"
 
+	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 )
 
@@ -14,10 +15,11 @@ type SecondaryKeyField struct {
 
 // SecondaryIndexInfo is the planner-facing description of a secondary index.
 type SecondaryIndexInfo struct {
-	Name   string
-	Keys   []SecondaryKeyField
-	Unique bool
-	Kind   string
+	Name          string
+	Keys          []SecondaryKeyField
+	Unique        bool
+	Kind          string
+	PartialFilter string
 }
 
 // SecondaryDocRef is an index entry pointing at a document version.
@@ -129,22 +131,27 @@ func textSearchQuery(d core.Document) (string, bool) {
 
 // secondaryPlan picks the best usable secondary index for preds.
 type secondaryPlan struct {
-	Index     SecondaryIndexInfo
-	EqPrefix  int
-	Values    []core.Value // full tuple for equality, or eq prefix + bound filler
-	Range     bool
-	Lo, Hi    []core.Value
-	InValues  [][]core.Value // one full tuple per $in branch (when applicable)
+	Index       SecondaryIndexInfo
+	EqPrefix    int
+	Constrained int
+	Values      []core.Value // full exact tuple
+	Range       bool
+	Lo, Hi      []core.Value
+	InValues    [][]core.Value // one full lower-bound tuple per $in branch
 }
 
 func chooseSecondaryIndex(indexes []SecondaryIndexInfo, preds map[string]*secondaryPred) *secondaryPlan {
 	var best *secondaryPlan
 	score := func(s *secondaryPlan) int {
-		// Prefer more equality prefix fields, unique indexes, then any range.
-		return s.EqPrefix*1000 + boolToInt(s.Index.Unique)*100 + boolToInt(s.Range)
+		// Prefer more constrained keys, more equalities, unique indexes, and
+		// tighter (non-wildcard) range bounds.
+		return s.Constrained*10000 + s.EqPrefix*1000 + boolToInt(s.Index.Unique)*100 - boolToInt(s.Range)*10
 	}
 	for _, idx := range indexes {
-		if idx.Kind == "text" || len(idx.Keys) == 0 {
+		if idx.Kind == "text" || idx.Kind == "hash" || len(idx.Keys) == 0 {
+			continue
+		}
+		if !partialIndexUsable(idx.PartialFilter, preds) {
 			continue
 		}
 		plan := matchSecondaryIndex(idx, preds)
@@ -158,6 +165,32 @@ func chooseSecondaryIndex(indexes []SecondaryIndexInfo, preds map[string]*second
 	return best
 }
 
+// partialIndexUsable checks simple equality partial filter expressions such as
+// {"status": "scheduled"} against the query's equality predicates.
+func partialIndexUsable(filter string, preds map[string]*secondaryPred) bool {
+	if filter == "" {
+		return true
+	}
+	p, err := ParseFilter(filter)
+	if err != nil {
+		return false
+	}
+	// Conservative: require every top-level field in the partial expression to
+	// have a single equality predicate matching its literal value.
+	doc, err := codec.FromJSON(filter)
+	if err != nil {
+		return false
+	}
+	for _, f := range doc {
+		cp := preds[f.Key]
+		if cp == nil || len(cp.Eq) != 1 || !core.EqualBSON(cp.Eq[0], f.Value) {
+			return false
+		}
+	}
+	_ = p
+	return true
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -165,81 +198,71 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+// matchSecondaryIndex builds full-tuple inclusive bounds for an ordered index.
+// Unconstrained middle keys are filled with MinKey..MaxKey so indexes whose
+// leading key is constrained can still serve queries with gaps or ranges on
+// later keys (residual filtering removes any false positives).
 func matchSecondaryIndex(idx SecondaryIndexInfo, preds map[string]*secondaryPred) *secondaryPlan {
-	eqPrefixValues := make([]core.Value, 0, len(idx.Keys))
-	eqCount := 0
+	n := len(idx.Keys)
+	lo := make([]core.Value, n)
+	hi := make([]core.Value, n)
+	eqCount, rangeCount, constrained := 0, 0, 0
+	inPos := -1
 	for i, k := range idx.Keys {
 		p := preds[k.Path]
+		lo[i], hi[i] = minKeyValue(), maxKeyValue()
 		if p == nil {
-			break
-		}
-		if len(p.Eq) == 1 {
-			eqPrefixValues = append(eqPrefixValues, p.Eq[0])
-			eqCount++
 			continue
 		}
-		if len(p.Eq) > 1 {
-			// $in on the current key: expand branches if remaining keys have no predicates.
-			restHasPred := false
-			for j := i + 1; j < len(idx.Keys); j++ {
-				if preds[idx.Keys[j].Path] != nil {
-					restHasPred = true
-					break
-				}
+		switch {
+		case len(p.Eq) == 1:
+			lo[i], hi[i] = p.Eq[0], p.Eq[0]
+			eqCount++
+			constrained++
+		case len(p.Eq) > 1:
+			if inPos < 0 {
+				inPos = i
+				constrained++
 			}
-			if !restHasPred {
-				branches := make([][]core.Value, 0, len(p.Eq))
-				for _, v := range p.Eq {
-					tuple := append([]core.Value{}, eqPrefixValues...)
-					tuple = append(tuple, v)
-					branches = append(branches, tuple)
-				}
-				return &secondaryPlan{Index: idx, EqPrefix: eqCount, InValues: branches}
-			}
-		}
-		if p.Range && (p.HasLow || p.HasHigh) {
-			lo := append([]core.Value{}, eqPrefixValues...)
-			hi := append([]core.Value{}, eqPrefixValues...)
+		case p.Range && (p.HasLow || p.HasHigh):
 			lowV := p.Low
 			if !p.HasLow {
-				lowV = minKeyValue(idx.Kind)
+				lowV = minKeyValue()
 			}
 			highV := p.High
 			if !p.HasHigh {
-				highV = maxKeyValue(idx.Kind)
+				highV = maxKeyValue()
 			}
-			lo = append(lo, lowV)
-			hi = append(hi, highV)
-			return &secondaryPlan{Index: idx, EqPrefix: eqCount, Range: true, Lo: lo, Hi: hi}
+			lo[i], hi[i] = lowV, highV
+			rangeCount++
+			constrained++
 		}
-		break
 	}
-	if eqCount == 0 {
+	if constrained == 0 {
 		return nil
 	}
-	if eqCount == len(idx.Keys) {
-		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Values: eqPrefixValues}
-	}
-	// Ordered indexes support an inclusive prefix range [eqPrefix, MinKey...,
-	// eqPrefix, MaxKey...], which avoids a full collection scan for queries
-	// constraining only a leading prefix of the index key.
-	if idx.Kind == "" || idx.Kind == "btree" || idx.Kind == "multikey" {
-		lo := append([]core.Value{}, eqPrefixValues...)
-		hi := append([]core.Value{}, eqPrefixValues...)
-		for i := eqCount; i < len(idx.Keys); i++ {
-			lo = append(lo, minKeyValue(idx.Kind))
-			hi = append(hi, maxKeyValue(idx.Kind))
+	if inPos >= 0 {
+		branches := make([][]core.Value, 0, len(preds[idx.Keys[inPos].Path].Eq))
+		for _, v := range preds[idx.Keys[inPos].Path].Eq {
+			loB := append([]core.Value{}, lo...)
+			hiB := append([]core.Value{}, hi...)
+			loB[inPos], hiB[inPos] = v, v
+			branches = append(branches, loB)
+			_ = hiB
 		}
-		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Range: true, Lo: lo, Hi: hi}
+		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Range: true, Lo: lo, Hi: hi, InValues: branches}
 	}
-	return nil
+	if eqCount == n {
+		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Values: lo}
+	}
+	return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Range: rangeCount > 0, Lo: lo, Hi: hi}
 }
 
-func minKeyValue(kind string) core.Value {
+func minKeyValue() core.Value {
 	return core.Value{Kind: core.KindMinKey}
 }
 
-func maxKeyValue(kind string) core.Value {
+func maxKeyValue() core.Value {
 	return core.Value{Kind: core.KindMaxKey}
 }
 

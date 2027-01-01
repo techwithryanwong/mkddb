@@ -337,7 +337,7 @@ func (h *CollectionHandle) secondaryLookupReader(reader SecondaryIndexReader, fi
 	case len(plan.InValues) > 0:
 		for _, tuple := range plan.InValues {
 			var hits []SecondaryDocRef
-			hits, err = reader.SecondaryLookupEq(plan.Index.Name, tuple)
+			hits, err = reader.SecondaryLookupRange(plan.Index.Name, tuple, plan.Hi)
 			if err != nil {
 				return nil, err
 			}

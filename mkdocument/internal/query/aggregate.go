@@ -383,6 +383,9 @@ type PipelineOptions struct {
 	NowMS             int64
 	FunctionHook      FunctionHook
 	RandSeed          int64
+	// NoCloneInput avoids cloning the input slice when the caller owns it and
+	// will not reuse it after Execute returns.
+	NoCloneInput bool
 }
 
 // PipelineEngine evaluates aggregation pipelines.
@@ -433,9 +436,14 @@ func (e *PipelineEngine) executeWithVars(ctx context.Context, stages []PipelineS
 	if depth > 32 {
 		return nil, core.Newf(core.KindValidation, "pipeline nesting too deep")
 	}
-	docs := make([]core.Document, len(input))
-	for i := range input {
-		docs[i] = input[i].Clone()
+	var docs []core.Document
+	if e.opts.NoCloneInput {
+		docs = input
+	} else {
+		docs = make([]core.Document, len(input))
+		for i := range input {
+			docs[i] = input[i].Clone()
+		}
 	}
 	for i := range stages {
 		if err := ctx.Err(); err != nil {

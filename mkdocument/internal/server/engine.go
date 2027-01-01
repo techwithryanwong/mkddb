@@ -921,8 +921,9 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 			}
 			return ch.FindAll(ctx, emptyFilter, doc.FindOptions{})
 		},
-		QueryID: "agg-" + coll,
-		NowMS:   time.Now().UnixMilli(),
+		QueryID:      "agg-" + coll,
+		NowMS:        time.Now().UnixMilli(),
+		NoCloneInput: true,
 	}
 	out, err := query.ExecutePipeline(ctx, stages, input, opts)
 	if err != nil {

@@ -19,8 +19,8 @@ func (a *indexQueryAdapter) SecondaryIndexes() []doc.SecondaryIndexInfo {
 	specs := a.manager.ListIndexes()
 	out := make([]doc.SecondaryIndexInfo, 0, len(specs))
 	for _, s := range specs {
-		if s.PartialFilter != "" || s.Sparse || len(s.Keys) == 0 {
-			continue // only full, non-partial indexes are safe for prefix lookup
+		if s.Sparse || len(s.Keys) == 0 {
+			continue
 		}
 		keys := make([]doc.SecondaryKeyField, len(s.Keys))
 		for i, k := range s.Keys {
@@ -38,10 +38,11 @@ func (a *indexQueryAdapter) SecondaryIndexes() []doc.SecondaryIndexInfo {
 			kind = "bitmap"
 		}
 		out = append(out, doc.SecondaryIndexInfo{
-			Name:   s.Name,
-			Keys:   keys,
-			Unique: s.Unique,
-			Kind:   kind,
+			Name:          s.Name,
+			Keys:          keys,
+			Unique:        s.Unique,
+			Kind:          kind,
+			PartialFilter: s.PartialFilter,
 		})
 	}
 	return out
@@ -93,11 +94,21 @@ func (a *indexQueryAdapter) SecondaryLookupRange(name string, lo, hi []core.Valu
 	if len(lo) < len(spec.Keys) || len(hi) < len(spec.Keys) {
 		return nil, nil
 	}
-	loKey, _, err := a.encodeTuple(name, lo)
+	dirs := make([]index.SortDir, len(spec.Keys))
+	loVals := make([]core.Value, len(spec.Keys))
+	hiVals := make([]core.Value, len(spec.Keys))
+	for i, k := range spec.Keys {
+		dirs[i] = k.Dir
+		loVals[i], hiVals[i] = lo[i], hi[i]
+		if k.Dir == index.Desc {
+			loVals[i], hiVals[i] = hi[i], lo[i]
+		}
+	}
+	loKey, err := index.EncodeTuple(loVals, dirs)
 	if err != nil {
 		return nil, err
 	}
-	hiKey, _, err := a.encodeTuple(name, hi)
+	hiKey, err := index.EncodeTuple(hiVals, dirs)
 	if err != nil {
 		return nil, err
 	}
