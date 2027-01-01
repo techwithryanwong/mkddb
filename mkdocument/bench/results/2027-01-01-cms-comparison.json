@@ -1,0 +1,525 @@
+{
+  "generated_at": "2027-01-01T08:29:57.154136+00:00",
+  "environment": {
+    "workload": "cms",
+    "deployment": "container",
+    "scale": "0.04",
+    "durability": "fast",
+    "runs": "5",
+    "ops_per_run": "1000",
+    "warmup": "50",
+    "reference": "1 vCPU / 1 GiB container",
+    "mkdocument": "--durability fast --background-maintenance=false",
+    "mongodb": "7.0 replSet rs0, wiredTigerCacheSizeGB=0.25, w:1",
+    "go_version": "go version go1.26.3 darwin/amd64",
+    "cpus": "16"
+  },
+  "results": [
+    {
+      "name": "c1/add_comment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1366.436681976652,
+        "mongodb_ops_per_sec": 3466.3303102854993,
+        "throughput_ratio": 0.3942026753544175,
+        "mkdocument_p99_ms": 1.491,
+        "mongodb_p99_ms": 0.531
+      }
+    },
+    {
+      "name": "c1/aggregate_author_publish_counts",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 39.94808312875373,
+        "mongodb_ops_per_sec": 345.41060698241125,
+        "throughput_ratio": 0.11565389805990509,
+        "mkdocument_p99_ms": 33.623,
+        "mongodb_p99_ms": 3.183
+      }
+    },
+    {
+      "name": "c1/aggregate_top_tags",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 41.1482809550361,
+        "mongodb_ops_per_sec": 2449.107932186572,
+        "throughput_ratio": 0.016801334238584893,
+        "mkdocument_p99_ms": 33.434,
+        "mongodb_p99_ms": 0.587
+      }
+    },
+    {
+      "name": "c1/archive_content",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 643.9483258397262,
+        "mongodb_ops_per_sec": 2436.861473065038,
+        "throughput_ratio": 0.2642531522441365,
+        "mkdocument_p99_ms": 2.54,
+        "mongodb_p99_ms": 0.639
+      }
+    },
+    {
+      "name": "c1/asset_lookup_by_hash",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 6187.467902510256,
+        "mongodb_ops_per_sec": 4726.6408893483085,
+        "throughput_ratio": 1.309062407608326,
+        "mkdocument_p99_ms": 0.219,
+        "mongodb_p99_ms": 0.327
+      }
+    },
+    {
+      "name": "c1/assets_by_content",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 5688.263264200394,
+        "mongodb_ops_per_sec": 4178.196603300253,
+        "throughput_ratio": 1.3614158940504086,
+        "mkdocument_p99_ms": 0.307,
+        "mongodb_p99_ms": 0.415
+      }
+    },
+    {
+      "name": "c1/author_dashboard",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4660.525026786368,
+        "mongodb_ops_per_sec": 3805.7230158254138,
+        "throughput_ratio": 1.224609622772444,
+        "mkdocument_p99_ms": 0.448,
+        "mongodb_p99_ms": 0.352
+      }
+    },
+    {
+      "name": "c1/comment_thread_replies",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 5544.9387581317515,
+        "mongodb_ops_per_sec": 4119.181453915113,
+        "throughput_ratio": 1.3461263651936273,
+        "mkdocument_p99_ms": 0.227,
+        "mongodb_p99_ms": 0.355
+      }
+    },
+    {
+      "name": "c1/comments_list_for_page",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 5145.718563343445,
+        "mongodb_ops_per_sec": 2954.418625138463,
+        "throughput_ratio": 1.7417025872906833,
+        "mkdocument_p99_ms": 0.298,
+        "mongodb_p99_ms": 0.592
+      }
+    },
+    {
+      "name": "c1/content_edit_save",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 3496.419761956079,
+        "mongodb_ops_per_sec": 3669.47057783304,
+        "throughput_ratio": 0.9528403860430587,
+        "mkdocument_p99_ms": 0.57,
+        "mongodb_p99_ms": 0.532
+      }
+    },
+    {
+      "name": "c1/content_publish_with_revision",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 666.6559609562348,
+        "mongodb_ops_per_sec": 1306.7243265181255,
+        "throughput_ratio": 0.5101733758432389,
+        "mkdocument_p99_ms": 3.845,
+        "mongodb_p99_ms": 1.146
+      }
+    },
+    {
+      "name": "c1/create_content_draft",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1249.8126897102534,
+        "mongodb_ops_per_sec": 1409.0976983798193,
+        "throughput_ratio": 0.8869595707574345,
+        "mkdocument_p99_ms": 2.456,
+        "mongodb_p99_ms": 1.318
+      }
+    },
+    {
+      "name": "c1/list_by_tag",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4963.759043693213,
+        "mongodb_ops_per_sec": 1174.150558821303,
+        "throughput_ratio": 4.227531985911749,
+        "mkdocument_p99_ms": 0.507,
+        "mongodb_p99_ms": 1.013
+      }
+    },
+    {
+      "name": "c1/list_site_published_pages",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4119.112202803995,
+        "mongodb_ops_per_sec": 3451.2828418323093,
+        "throughput_ratio": 1.19350177646325,
+        "mkdocument_p99_ms": 0.988,
+        "mongodb_p99_ms": 0.463
+      }
+    },
+    {
+      "name": "c1/moderate_comment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 2628.0954468937985,
+        "mongodb_ops_per_sec": 3188.3586648429255,
+        "throughput_ratio": 0.8242784840592179,
+        "mkdocument_p99_ms": 0.989,
+        "mongodb_p99_ms": 0.484
+      }
+    },
+    {
+      "name": "c1/page_render_by_slug",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4784.259275399774,
+        "mongodb_ops_per_sec": 3819.337760865969,
+        "throughput_ratio": 1.2526410532267316,
+        "mkdocument_p99_ms": 0.439,
+        "mongodb_p99_ms": 0.4
+      }
+    },
+    {
+      "name": "c1/page_render_metadata_only",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4749.385408574959,
+        "mongodb_ops_per_sec": 3791.5761660184003,
+        "throughput_ratio": 1.2526150604966932,
+        "mkdocument_p99_ms": 0.495,
+        "mongodb_p99_ms": 0.528
+      }
+    },
+    {
+      "name": "c1/revision_get",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 6167.860873376356,
+        "mongodb_ops_per_sec": 5908.142288918584,
+        "throughput_ratio": 1.0439594328905897,
+        "mkdocument_p99_ms": 0.344,
+        "mongodb_p99_ms": 0.217
+      }
+    },
+    {
+      "name": "c1/revision_history_list",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 5149.296001683596,
+        "mongodb_ops_per_sec": 3311.2005967071404,
+        "throughput_ratio": 1.5551144822830636,
+        "mkdocument_p99_ms": 0.405,
+        "mongodb_p99_ms": 0.463
+      }
+    },
+    {
+      "name": "c1/scheduled_publish_due",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1318.761893583828,
+        "mongodb_ops_per_sec": 4013.156543557975,
+        "throughput_ratio": 0.3286096316628215,
+        "mkdocument_p99_ms": 0.838,
+        "mongodb_p99_ms": 0.331
+      }
+    },
+    {
+      "name": "c1/search_content_text",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 61.05112288074255,
+        "mongodb_ops_per_sec": 12.915943767472925,
+        "throughput_ratio": 4.726803087707119,
+        "mkdocument_p99_ms": 27.377,
+        "mongodb_p99_ms": 86.66
+      }
+    },
+    {
+      "name": "c1/tenant_status_counts",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 4696.03602381412,
+        "mongodb_ops_per_sec": 732.6708089703329,
+        "throughput_ratio": 6.409476078914277,
+        "mkdocument_p99_ms": 0.323,
+        "mongodb_p99_ms": 1.475
+      }
+    },
+    {
+      "name": "c1/view_counter_increment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 500.8643593024138,
+        "mongodb_ops_per_sec": 2726.2003829124837,
+        "throughput_ratio": 0.18372250346738084,
+        "mkdocument_p99_ms": 3.642,
+        "mongodb_p99_ms": 0.626
+      }
+    },
+    {
+      "name": "c16/add_comment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 696.4930948233558,
+        "mongodb_ops_per_sec": 504.6319294751473,
+        "throughput_ratio": 1.3802002095819772,
+        "mkdocument_p99_ms": 8.128,
+        "mongodb_p99_ms": 10.33
+      }
+    },
+    {
+      "name": "c16/aggregate_author_publish_counts",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 23.22829577792597,
+        "mongodb_ops_per_sec": 96.01082482168445,
+        "throughput_ratio": 0.24193413420899765,
+        "mkdocument_p99_ms": 71.74,
+        "mongodb_p99_ms": 27.056
+      }
+    },
+    {
+      "name": "c16/aggregate_top_tags",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 25.382687964848632,
+        "mongodb_ops_per_sec": 479.02967748528584,
+        "throughput_ratio": 0.05298771486997964,
+        "mkdocument_p99_ms": 74.343,
+        "mongodb_p99_ms": 9.592
+      }
+    },
+    {
+      "name": "c16/archive_content",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 16.382996908530824,
+        "mongodb_ops_per_sec": 573.0869212395182,
+        "throughput_ratio": 0.028587281093584143,
+        "mkdocument_p99_ms": 126.501,
+        "mongodb_p99_ms": 6.814
+      }
+    },
+    {
+      "name": "c16/asset_lookup_by_hash",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1463.7476209796018,
+        "mongodb_ops_per_sec": 510.8677497423574,
+        "throughput_ratio": 2.8652182912658004,
+        "mkdocument_p99_ms": 6.093,
+        "mongodb_p99_ms": 9.921
+      }
+    },
+    {
+      "name": "c16/assets_by_content",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1514.4213563380845,
+        "mongodb_ops_per_sec": 491.93228591438975,
+        "throughput_ratio": 3.0785158846061935,
+        "mkdocument_p99_ms": 6.467,
+        "mongodb_p99_ms": 12.849
+      }
+    },
+    {
+      "name": "c16/author_dashboard",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 127.26031754563044,
+        "mongodb_ops_per_sec": 730.7186551120043,
+        "throughput_ratio": 0.17415775094194635,
+        "mkdocument_p99_ms": 48.903,
+        "mongodb_p99_ms": 8.048
+      }
+    },
+    {
+      "name": "c16/comment_thread_replies",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 2696.282885818556,
+        "mongodb_ops_per_sec": 541.8461625501867,
+        "throughput_ratio": 4.976104053461524,
+        "mkdocument_p99_ms": 1.049,
+        "mongodb_p99_ms": 11.751
+      }
+    },
+    {
+      "name": "c16/comments_list_for_page",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1692.2393362522882,
+        "mongodb_ops_per_sec": 560.136570258014,
+        "throughput_ratio": 3.0211191807612154,
+        "mkdocument_p99_ms": 5.856,
+        "mongodb_p99_ms": 12.551
+      }
+    },
+    {
+      "name": "c16/content_edit_save",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 16.381999249768793,
+        "mongodb_ops_per_sec": 554.6452623601508,
+        "throughput_ratio": 0.029535994195748455,
+        "mkdocument_p99_ms": 139.371,
+        "mongodb_p99_ms": 13.324
+      }
+    },
+    {
+      "name": "c16/content_publish_with_revision",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 28.389032365884347,
+        "mongodb_ops_per_sec": 286.4950708667268,
+        "throughput_ratio": 0.09909082302882097,
+        "mkdocument_p99_ms": 124.05799999999999,
+        "mongodb_p99_ms": 19.962
+      }
+    },
+    {
+      "name": "c16/create_content_draft",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 18.06536069506368,
+        "mongodb_ops_per_sec": 392.17470284922763,
+        "throughput_ratio": 0.046064574190571764,
+        "mkdocument_p99_ms": 128.37,
+        "mongodb_p99_ms": 9.461
+      }
+    },
+    {
+      "name": "c16/list_by_tag",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 120.62266421363054,
+        "mongodb_ops_per_sec": 214.16908274561447,
+        "throughput_ratio": 0.5632123118204863,
+        "mkdocument_p99_ms": 33.596,
+        "mongodb_p99_ms": 15.531
+      }
+    },
+    {
+      "name": "c16/list_site_published_pages",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 127.74643660896061,
+        "mongodb_ops_per_sec": 628.6688462975412,
+        "throughput_ratio": 0.2032014746098931,
+        "mkdocument_p99_ms": 45.512,
+        "mongodb_p99_ms": 13.064
+      }
+    },
+    {
+      "name": "c16/moderate_comment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 1328.0879760891041,
+        "mongodb_ops_per_sec": 416.57846196315796,
+        "throughput_ratio": 3.188086032653699,
+        "mkdocument_p99_ms": 1.972,
+        "mongodb_p99_ms": 12.727
+      }
+    },
+    {
+      "name": "c16/page_render_by_slug",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 120.71317694834347,
+        "mongodb_ops_per_sec": 739.3077623837434,
+        "throughput_ratio": 0.16327865483128307,
+        "mkdocument_p99_ms": 38.051,
+        "mongodb_p99_ms": 10.727
+      }
+    },
+    {
+      "name": "c16/page_render_metadata_only",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 135.33119044194711,
+        "mongodb_ops_per_sec": 554.2571437478213,
+        "throughput_ratio": 0.24416679508513614,
+        "mkdocument_p99_ms": 44.488,
+        "mongodb_p99_ms": 12.485
+      }
+    },
+    {
+      "name": "c16/revision_get",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 2400.4555104376605,
+        "mongodb_ops_per_sec": 630.8448431851145,
+        "throughput_ratio": 3.8051440641376106,
+        "mkdocument_p99_ms": 3.886,
+        "mongodb_p99_ms": 8.031
+      }
+    },
+    {
+      "name": "c16/revision_history_list",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 2819.339541519004,
+        "mongodb_ops_per_sec": 698.105824595619,
+        "throughput_ratio": 4.038556107381169,
+        "mkdocument_p99_ms": 1.355,
+        "mongodb_p99_ms": 10.833
+      }
+    },
+    {
+      "name": "c16/scheduled_publish_due",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 106.43576916646771,
+        "mongodb_ops_per_sec": 1449.9122380204929,
+        "throughput_ratio": 0.07340842181715784,
+        "mkdocument_p99_ms": 24.006,
+        "mongodb_p99_ms": 1.281
+      }
+    },
+    {
+      "name": "c16/search_content_text",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 38.28807211462521,
+        "mongodb_ops_per_sec": 3.5410040807590706,
+        "throughput_ratio": 10.812772660351623,
+        "mkdocument_p99_ms": 61.14,
+        "mongodb_p99_ms": 444.871
+      }
+    },
+    {
+      "name": "c16/tenant_status_counts",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 90.07323120976211,
+        "mongodb_ops_per_sec": 211.0404611294373,
+        "throughput_ratio": 0.42680550794720623,
+        "mkdocument_p99_ms": 32.248,
+        "mongodb_p99_ms": 8.066
+      }
+    },
+    {
+      "name": "c16/view_counter_increment",
+      "passed": true,
+      "metrics": {
+        "mkdocument_ops_per_sec": 15.925060188590463,
+        "mongodb_ops_per_sec": 666.4421760761227,
+        "throughput_ratio": 0.02389563680131112,
+        "mkdocument_p99_ms": 140.345,
+        "mongodb_p99_ms": 7.948
+      }
+    }
+  ]
+}
