@@ -22,8 +22,33 @@ MongoDB / Couchbase / DynamoDB-class systems, especially on **low hardware**
   backup + PITR, security (TLS, RBAC/ABAC, audit, documented searchable
   encryption), observability, and opt-in AI features.
 
-This directory contains the complete Go implementation. It builds with Go
-1.26 and a small dependency set; run Go commands from this directory.
+This directory contains a **separate Go module and product** (not part of the
+root `mkddb` SQL/Redis binary or `mkadmin` UI). Run Go commands from inside
+`mkdocument/`; the repository root `go test ./...` does not include it. See
+[GETTING_STARTED.md](../GETTING_STARTED.md) for a side-by-side comparison of all
+three engines.
+
+## Quick start
+
+```bash
+cd mkdocument
+go build -o mkdocument ./cmd/mkdocument
+go build -o mkdocumentd ./cmd/mkdocumentd
+
+# Embedded CLI quick start
+./mkdocument init --data-dir ./data/mkdoc
+./mkdocument --data-dir ./data/mkdoc exec 'db.users.insertOne({_id:1, name:"Ada"})'
+./mkdocument --data-dir ./data/mkdoc exec 'db.users.find({})' --json
+
+# MongoDB-wire server (default 127.0.0.1:27017; Ctrl-C to stop)
+./mkdocumentd --data-dir ./data/mkdoc --bind 127.0.0.1:27017 --mode standalone
+```
+
+Connect with any official MongoDB driver to `mongodb://127.0.0.1:27017/`.
+Configuration is JSON (`--config mkdocument.json`); see
+[docs/OPERATIONS.md](docs/OPERATIONS.md) for flags, configuration, deployment,
+and administration. The separate admin SPA lives in
+[admin-ui/](admin-ui/README.md) and uses `/api/v1` (it is not `mkadmin`).
 
 ## Docs (sources of truth)
 
@@ -99,7 +124,7 @@ mkdocument/
 
 ```bash
 cd mkdocument
-go build ./...        # skeleton builds with zero external dependencies
+go build ./...        # build the module
 go vet ./...
 go test ./...         # full test suite
 ./scripts/check.sh    # gofmt + vet + build + test (local check helper)

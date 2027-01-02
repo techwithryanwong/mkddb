@@ -12,7 +12,7 @@ doc index: [README.md](README.md).
 ## 1. Configuration
 
 **Precedence:** CLI flags > environment variables (`MKDOCUMENT_*`) > config file
-(`mkdocument.toml`, or `mkdocument.json`) > built-in defaults (`core.DefaultConfig()`).
+(`mkdocument.json`) > built-in defaults (`core.DefaultConfig()`).
 Required/restart-only vs hot-reloadable is marked per option. `Config.Validate`
 runs at startup and refuses inconsistent values (for example `hot_max_bytes >
 doc_max_bytes`, broken retention relationships, `snapshot_lease <= 0`, or a
@@ -45,29 +45,31 @@ non-loopback listener without auth + TLS).
 | `sync.max_txn_group_ops` | `100` | Offline atomic group limit. |
 
 These fields are represented in Go by `internal/core/config.go` (`Config`,
-`SyncConfig`). Config file schema and env/flag loaders land in M1/M5; the tables
+`SyncConfig`), and the JSON config/env/flag loaders are implemented; the tables
 here are the canonical names/defaults.
 
-Example `mkdocument.toml`:
+Example `mkdocument.json`:
 
-```toml
-data_dir = "./data"
-listen = ["127.0.0.1:27017"]
-durability = "balanced"
-hot_max_bytes = 16384
-doc_max_bytes = 16777216
-memory_budget_bytes = 536870912
-query_timeout = "30s"
-snapshot_lease = "5m"
-
-[sync]
-tombstone_retention_secs = 2592000
-oplog_retention_secs = 2592000
-idempotency_retention_secs = 2592000
-max_scopes_per_client = 32
-max_push_ops = 256
-max_push_bytes = 1048576
-max_txn_group_ops = 100
+```json
+{
+  "data_dir": "./data",
+  "listen": ["127.0.0.1:27017"],
+  "durability": "balanced",
+  "hot_max_bytes": 16384,
+  "doc_max_bytes": 16777216,
+  "memory_budget_bytes": 536870912,
+  "query_timeout": "30s",
+  "snapshot_lease": "5m",
+  "sync": {
+    "tombstone_retention_secs": 2592000,
+    "oplog_retention_secs": 2592000,
+    "idempotency_retention_secs": 2592000,
+    "max_scopes_per_client": 32,
+    "max_push_ops": 256,
+    "max_push_bytes": 1048576,
+    "max_txn_group_ops": 100
+  }
+}
 ```
 
 ---
@@ -257,10 +259,10 @@ Pagination: `?limit=&cursor=`; responses include `nextCursor`. The admin web UI
 1. Build from `mkdocument/`: `go build -o mkdocument ./cmd/mkdocument` (and `./cmd/mkdocumentd` when
    the daemon bootstrap is enabled).
 2. Create a data directory: `mkdocument init --data-dir /var/lib/mkdocument`.
-3. Write `mkdocument.toml` (or `mkdocument.json`) using the names in §1. Keep `listen` on
+3. Write `mkdocument.json` using the names in §1. Keep `listen` on
    loopback until auth + TLS are configured ([SECURITY.md](SECURITY.md)).
 4. Size memory with §10 before exposing the process to production traffic.
-5. Start the node with `--config /etc/mkdocument/mkdocument.toml --data-dir /var/lib/mkdocument`.
+5. Start the node with `./mkdocumentd --config /etc/mkdocument/mkdocument.json --data-dir /var/lib/mkdocument`.
    One process owns a data directory (`flock`).
 6. Confirm health: `mkdocument doctor --data-dir /var/lib/mkdocument` and
    `mkdocument stats --data-dir /var/lib/mkdocument`.
@@ -295,12 +297,14 @@ On a container or cgroup:
 | Connections | `max_connections` 1024 default; lower it on 1 vCPU / 1 GiB. |
 | Disk | Keep `reserved_disk_bytes` (default 128 MiB) free for WAL/checkpoint recovery. Writes fail with `storage_full` before that headroom is consumed. |
 
-Example for the 1 vCPU / 1 GiB reference container:
+Example for the 1 vCPU / 1 GiB reference container (`mkdocument.json`):
 
-```toml
-memory_budget_bytes = 268435456   # 256 MiB engine budget
-max_connections = 128
-reserved_disk_bytes = 134217728
+```json
+{
+  "memory_budget_bytes": 268435456,
+  "max_connections": 128,
+  "reserved_disk_bytes": 134217728
+}
 ```
 
 ```bash

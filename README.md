@@ -1,8 +1,10 @@
 # mkddb
 
+> **New here?** Read [GETTING_STARTED.md](GETTING_STARTED.md) first: this repository contains two products and three engines — the `mkddb` SQL engine, the `mkddb` Redis-compatible KV engine (same binary), and the separate `mkdocument` NoSQL/MongoDB-wire engine in `mkdocument/`.
+
 `mkddb` is an embedded SQL database written in Go. Every column occupies a fixed-width inline slot; there is no variable-length row storage, overflow page, or sidecar. It ships with:
 
-- **`mkddb`** - CLI/REPL, Go API, and an optional MySQL wire-protocol server (`mkddb serve`), plus a Redis-compatible KV engine (`--engine redis|both`). Standard `redis-cli` and Redis clients connect directly as a drop-in; `--engine both` serves MySQL wire protocol and Redis from the same binary and data directory.
+- **`mkddb`** - CLI/REPL, an internal Go API (`internal/mkddb`; not a published module), and an optional MySQL wire-protocol server (`mkddb serve`), plus a Redis-compatible KV engine (`--engine redis|both`). Standard `redis-cli` and Redis clients connect directly as a drop-in; `--engine both` serves MySQL wire protocol and Redis from the same binary and data directory.
 - **`mkadmin`** - desktop and web management UI for `mkddb` and MySQL-protocol servers.
 
 ## Requirements
@@ -56,6 +58,7 @@ SQLite database) using native connectors.
 
 ## Documentation
 
+- [GETTING_STARTED.md](GETTING_STARTED.md) - choose the right engine/product, quick starts for SQL, KV, and mkdocument, and the docs map.
 - [ONBOARDING.md](ONBOARDING.md) - new contributor guide: repository map, first 10 minutes, testing, and common change workflows.
 - [install.md](install.md) - build/install, CLI reference, SQL/wire-server options, maintenance commands, and tests.
 - [ADMIN.md](ADMIN.md) - `mkadmin` desktop/web modes, flags, HTTP API, security, and architecture.

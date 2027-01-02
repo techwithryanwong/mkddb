@@ -1,15 +1,15 @@
-# New Contributor Guide — mkddb & mkadmin
+# New Contributor Guide — mkddb, mkadmin & mkdocument
 
 This guide is for anyone joining the `mkddb` project: what the code does, how to build and
 run it, how to test changes, how the admin app is structured, and what work is still open.
 
-> **New here?** Start with this guide and [README.md](README.md). The guides linked from this page and the [Documentation](#12-where-to-read-more) section are the current setup and onboarding references.
+> **New here?** Start with [GETTING_STARTED.md](GETTING_STARTED.md), then this guide and [README.md](README.md). The guides linked from this page and the [Documentation](#12-where-to-read-more) section are the current setup and onboarding references.
 
 ## 1. What are we building?
 
-- **`mkddb`** — an embedded SQL database written in Go. It has a CLI/REPL, a Go API, an
-  optional MySQL wire-protocol server (`mkddb serve`), and a Redis-compatible KV engine
-  (`--engine redis|both`).
+- **`mkddb`** — an embedded SQL database written in Go. It has a CLI/REPL, an internal Go API
+  (`internal/mkddb` in root module `world.local/playground`), an optional MySQL wire-protocol
+  server (`mkddb serve`), and a Redis-compatible KV engine (`--engine redis|both`).
   - Storage is fixed-width row slots for O(1) offset math (no variable-length overflow sidecar;
     `TEXT`/`BLOB`/`JSON`/geometry families are stored as fixed-width inline slots in the engine,
     with explicit widths such as `TEXT(128)`).
@@ -24,6 +24,12 @@ run it, how to test changes, how the admin app is structured, and what work is s
 - **`mkadmin`** — the desktop & web management app (phpMyAdmin-style) for mkddb and any
   MySQL-protocol server. It is a separate Go binary with an embedded HTML/CSS/JS UI. Run it as
   `mkadmin serve` (web) or `mkadmin desktop` (local browser-based desktop app).
+- **`mkdocument`** — a separate NoSQL document database in the nested Go module `mkdocument/`.
+  It has its own binaries (`mkdocument` CLI, `mkdocumentd` MongoDB-wire server), own Go module
+  `github.com/techwithryanwong/mkddb/mkdocument`, own docs under `mkdocument/docs/`, and its own
+  admin SPA under `mkdocument/admin-ui/` (not `mkadmin`). The root `go test ./...` does not
+  include it; run Go commands from inside `mkdocument/`. See
+  [GETTING_STARTED.md](GETTING_STARTED.md) for quick starts for all three engines.
 
 ## 2. Prerequisites
 
@@ -33,7 +39,8 @@ run it, how to test changes, how the admin app is structured, and what work is s
   `node` only if you want to syntax-check `app.js` (no Node build is needed).
 - **Dependency policy:** `cmd/mkddb` may import only the Go standard library + own
   `world.local/playground/...` packages. `cmd/mkadmin` uses only stdlib +
-  `github.com/go-sql-driver/mysql`. Avoid adding new dependencies.
+  `github.com/go-sql-driver/mysql`. `mkdocument/` is a separate Go module with its own
+  `go.mod`; avoid adding new dependencies there without a clear need.
 
 ## 3. Repository map
 
@@ -53,9 +60,10 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `internal/mkadmin/http/assets/` | Embedded UI: `index.html`, `app.js`, `style.css` (vanilla JS, no Node build) |
 | `cmd/mkbench`, `cmd/mkload`, `cmd/mysqlcompat`, `cmd/mysqlsyntax` | Benchmarks, load-test harness, MySQL differential harness, Vitess parser smoke runner |
 | `bench/`, `testdata/` | Benchmark scripts/data, MySQL compat/syntax corpora |
+| `mkdocument/` | Separate Go module: NoSQL/MongoDB-wire engine (`internal/`), CLI/daemon (`cmd/`), docs (`docs/`), benchmarks (`bench/`), and admin SPA (`admin-ui/`) |
 
 > Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
-| Docs | `README.md` (quick start/docs index), `ADMIN.md` / `MKADMIN_GUIDE.md` (admin app), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `WIDTH_OPTIMIZE.md`, `KV_ENGINE.md`, `WHY_US.md`, `WHY_US_NOSQL.md`, `mkdocument/README.md` |
+| Docs | `GETTING_STARTED.md` (three-engine guide), `README.md` (quick start/docs index), `ADMIN.md` / `MKADMIN_GUIDE.md` (admin app), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (SQL/KV internals), `WIDTH_OPTIMIZE.md`, `KV_ENGINE.md`, `WHY_US.md`, `WHY_US_NOSQL.md`, `mkdocument/README.md`, `mkdocument/docs/README.md` |
 
 ## 4. First 10 minutes
 
@@ -96,6 +104,9 @@ go build -o mkadmin ./cmd/mkadmin
 Useful rule of thumb: **a data directory has a single writer process lock**. Do not run
 `mkddb serve` and `mkadmin desktop --db DIR` against the same directory simultaneously — point
 the admin app at the wire server (`--dsn 'root@tcp(127.0.0.1:3306)/'`) instead.
+
+For mkdocument (separate nested module/binary), build and run from `mkdocument/`; see
+[GETTING_STARTED.md](GETTING_STARTED.md#3-mkdocument-nosql-engine-nested-module).
 
 ## 5. CLI cheat sheet
 
@@ -342,6 +353,7 @@ mkddb wire server authenticated/TLS-protected for remote clients, and monitor vi
 
 ## 12. Where to read more
 
+- [GETTING_STARTED.md](GETTING_STARTED.md) — choose between SQL, Redis-KV, and mkdocument; quick starts and repository layout.
 - [README.md](README.md) — quick start, credentials/fresh setup, examples, and docs index.
 - [ADMIN.md](ADMIN.md) — admin features, flags, security, HTTP API, architecture, tests.
 - [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) — practical walkthrough for mkadmin desktop and web UI.
