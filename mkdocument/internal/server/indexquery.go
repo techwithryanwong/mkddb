@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"errors"
 	"sort"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -411,6 +410,36 @@ func (a *indexQueryAdapter) scanEntriesFilteredOrderedLimit(idx index.Index, lo,
 		out[i] = doc.SecondaryDocEntry{DocID: core.DocID(r.DocID), Version: r.Version}
 	}
 	return out, nil
+}
+
+// streamCoveredIndexEntries iterates constrained index entries, handing the
+// visitor raw encoded field segments (reused across calls) and the DocID. It
+// avoids per-entry SecondaryDocEntry and core.Value slice allocations.
+func (a *indexQueryAdapter) StreamCoveredIndexEntries(name string, lo, hi []core.Value, snapshot uint64, constraints []doc.SecondaryKeyConstraint, visit func(segments [][]byte, docID uint64) (bool, error)) error {
+	idx, ok := a.manager.GetIndex(name)
+	if !ok {
+		return core.Newf(core.KindNotFound, "index %q not found", name)
+	}
+	spec := idx.Spec()
+	loKey, hiKey, dirs, err := a.rangeKeys(name, lo, hi)
+	if err != nil || dirs == nil {
+		return err
+	}
+	matcher := buildKeyMatcher(dirs, constraints)
+	segs := make([][]byte, len(spec.Keys))
+	return a.manager.ForEachIndexRangeEntry(name, &loKey, &hiKey, snapshot, func(k index.IndexKey, r index.DocRef) (bool, error) {
+		if matcher != nil && !matcher(k) {
+			return true, nil
+		}
+		for i := range segs {
+			seg, ok := index.FieldSegment(k, i, dirs)
+			if !ok {
+				return true, nil
+			}
+			segs[i] = seg
+		}
+		return visit(segs, r.DocID)
+	})
 }
 
 func (a *indexQueryAdapter) SecondaryLookupEqEntriesConstrained(name string, values []core.Value, snapshot uint64, constraints []doc.SecondaryKeyConstraint, decodeKeys bool) ([]doc.SecondaryDocEntry, error) {

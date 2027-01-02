@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -931,6 +934,19 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 	if len(pipelineVal.Array) > 0 && pipelineVal.Array[0].Kind == core.KindDocument {
 		if mv, ok := docArgValue(pipelineVal.Array[0].Doc, "$match"); ok && mv.Kind == core.KindDocument {
 			fdoc := mv.Doc
+			if len(pipelineVal.Array) >= 3 && pipelineVal.Array[1].Kind == core.KindDocument &&
+				pipelineVal.Array[2].Kind == core.KindDocument {
+				if gv, ok := docArgValue(pipelineVal.Array[1].Doc, "$group"); ok && gv.Kind == core.KindDocument {
+					if pm, ok := docArgValue(pipelineVal.Array[2].Doc, "$match"); ok && pm.Kind == core.KindDocument {
+						if extra := pushdownPostGroupMatch(pm.Doc, gv.Doc); len(extra) > 0 {
+							combined := make(core.Document, 0, len(fdoc)+len(extra))
+							combined = append(combined, fdoc...)
+							combined = append(combined, extra...)
+							fdoc = combined
+						}
+					}
+				}
+			}
 			if f, ferr := doc.CompileFilterDocument(fdoc); ferr == nil {
 				scanFilter = f
 				scanOpts.FilterDoc = &fdoc
@@ -969,9 +985,15 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 	usedIndexOnly := false
 	if pushedMatch && len(pipelineVal.Array) >= 2 && len(stages) >= 1 && stages[0].Name == "$group" {
 		if gv, ok := docArgValue(pipelineVal.Array[1].Doc, "$group"); ok && gv.Kind == core.KindDocument {
-			grouped, covered, gerr := s.tryIndexOnlyGroup(ctx, h, pushedMatchDoc, gv.Doc, stages[1:], opts)
+			grouped, covered, gerr := s.tryIndexOnlyGroupStream(ctx, h, pushedMatchDoc, gv.Doc, stages[1:], opts)
 			if gerr != nil {
 				return nil, gerr
+			}
+			if !covered {
+				grouped, covered, gerr = s.tryIndexOnlyGroup(ctx, h, pushedMatchDoc, gv.Doc, stages[1:], opts)
+				if gerr != nil {
+					return nil, gerr
+				}
 			}
 			if covered {
 				out = grouped
@@ -1346,6 +1368,284 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 		}
 	}
 	return out, true, nil
+}
+
+// pushdownPostGroupMatch folds a post-group $match on literal group-key fields
+// into the leading scan $match. Only a $match consisting entirely of _id or
+// _id.<field> predicates mapped to literal "$path" group keys, with $eq/$in or
+// scalar equality values, is eligible. This lets the index bound the scan
+// before grouping without changing the aggregate result.
+func pushdownPostGroupMatch(matchDoc, groupDoc core.Document) core.Document {
+	idVal, ok := docArgValue(groupDoc, "_id")
+	if !ok {
+		return nil
+	}
+	fields := map[string]string{}
+	if idVal.Kind == core.KindString && len(idVal.Str) >= 2 && idVal.Str[0] == '$' {
+		fields["_id"] = idVal.Str[1:]
+	} else if idVal.Kind == core.KindDocument {
+		for _, f := range idVal.Doc {
+			if f.Value.Kind == core.KindString && len(f.Value.Str) >= 2 && f.Value.Str[0] == '$' {
+				fields["_id."+f.Key] = f.Value.Str[1:]
+			}
+		}
+	}
+	if len(fields) == 0 || len(matchDoc) == 0 {
+		return nil
+	}
+	var out core.Document
+	for _, f := range matchDoc {
+		path, ok := fields[f.Key]
+		if !ok {
+			return nil
+		}
+		switch f.Value.Kind {
+		case core.KindDocument:
+			for _, op := range f.Value.Doc {
+				if op.Key != "$eq" && op.Key != "$in" {
+					return nil
+				}
+			}
+		case core.KindArray, core.KindRegex:
+			return nil
+		}
+		out = append(out, core.Field{Key: path, Value: f.Value})
+	}
+	return out
+}
+
+type streamEntryReader interface {
+	StreamCoveredIndexEntries(name string, lo, hi []core.Value, snapshot uint64,
+		constraints []doc.SecondaryKeyConstraint,
+		visit func(segments [][]byte, docID uint64) (bool, error)) error
+}
+
+type streamGroupKey struct {
+	bucket int64
+	level  string
+}
+
+// tryIndexOnlyGroupStream handles the common 24h error-rate shape:
+// $match + $group{_id:{$dateTrunc, $literalField}, count:{$sum:1}} + rest.
+// It streams raw index key segments and accumulates a compact
+// map[streamGroupKey]int64 without materializing per-row core.Value tuples,
+// group documents, hashes or clones. Unsupported shapes return covered=false.
+func (s *docService) tryIndexOnlyGroupStream(ctx context.Context, h *doc.CollectionHandle, matchDoc core.Document, groupDoc core.Document, rest []query.PipelineStage, opts query.PipelineOptions) ([]core.Document, bool, error) {
+	idVal, ok := docArgValue(groupDoc, "_id")
+	if !ok || idVal.Kind != core.KindDocument || len(idVal.Doc) != 2 {
+		return nil, false, nil
+	}
+	var datePart, litPart core.Field
+	hasDate, hasLit := false, false
+	for _, f := range idVal.Doc {
+		if f.Value.Kind == core.KindDocument && len(f.Value.Doc) == 1 &&
+			strings.EqualFold(f.Value.Doc[0].Key, "$dateTrunc") {
+			if hasDate {
+				return nil, false, nil
+			}
+			datePart, hasDate = f, true
+			continue
+		}
+		if f.Value.Kind == core.KindString && len(f.Value.Str) >= 2 && f.Value.Str[0] == '$' {
+			if hasLit {
+				return nil, false, nil
+			}
+			litPart, hasLit = f, true
+			continue
+		}
+		return nil, false, nil
+	}
+	if !hasDate || !hasLit {
+		return nil, false, nil
+	}
+	dtArg := datePart.Value.Doc[0].Value
+	if dtArg.Kind != core.KindDocument {
+		return nil, false, nil
+	}
+	dv, ok := docArgValue(dtArg.Doc, "date")
+	if !ok || dv.Kind != core.KindString || len(dv.Str) < 2 || dv.Str[0] != '$' {
+		return nil, false, nil
+	}
+	uv, ok := docArgValue(dtArg.Doc, "unit")
+	if !ok || uv.Kind != core.KindString {
+		return nil, false, nil
+	}
+	step := int64(60000)
+	switch strings.ToLower(uv.Str) {
+	case "second":
+		step = 1000
+	case "minute":
+		step = 60000
+	case "hour":
+		step = 3600000
+	case "day":
+		step = 86400000
+	default:
+		return nil, false, nil
+	}
+	if bv, ok := docArgValue(dtArg.Doc, "binSize"); ok {
+		n, nok := numericFloatValue(bv)
+		if !nok || n < 1 {
+			return nil, false, nil
+		}
+		step *= int64(n)
+	}
+	datePath, litPath := dv.Str[1:], litPart.Value.Str[1:]
+	accName := ""
+	for _, f := range groupDoc {
+		if f.Key == "_id" {
+			continue
+		}
+		if accName != "" {
+			return nil, false, nil
+		}
+		n, isConst := constantCountAccumulator(f.Value)
+		if !isConst {
+			return nil, false, nil
+		}
+		accName = f.Key
+		_ = n
+	}
+	if accName == "" {
+		return nil, false, nil
+	}
+	reader := h.Hooks.IndexRead
+	sreader, ok := reader.(streamEntryReader)
+	if !ok {
+		return nil, false, nil
+	}
+	name, lo, hi, constraints, keys, snapshot, covered, err := h.CoveringIndexPlan(ctx, matchDoc, []string{datePath, litPath})
+	if err != nil || !covered {
+		return nil, false, err
+	}
+	datePos, litPos := -1, -1
+	for i, k := range keys {
+		if k.Path == datePath {
+			datePos = i
+		}
+		if k.Path == litPath {
+			litPos = i
+		}
+	}
+	if datePos < 0 || litPos < 0 {
+		return nil, false, nil
+	}
+	dateMask := byte(0)
+	if keys[datePos].Desc {
+		dateMask = 0xff
+	}
+	litMask := byte(0)
+	if keys[litPos].Desc {
+		litMask = 0xff
+	}
+	groups := make(map[streamGroupKey]int64, 256)
+	seen := make(map[uint64]struct{}, 1024)
+	intern := make(map[string]string, 16)
+	var litBuf []byte
+	err = sreader.StreamCoveredIndexEntries(name, lo, hi, snapshot, constraints, func(segs [][]byte, docID uint64) (bool, error) {
+		if len(segs) > 1 {
+			if _, dup := seen[docID]; dup {
+				return true, nil
+			}
+			seen[docID] = struct{}{}
+		}
+		ds, ls := segs[datePos], segs[litPos]
+		if len(ds) < 10 || ds[0] != byte(10)^dateMask {
+			return true, nil
+		}
+		var raw [8]byte
+		for i := range raw {
+			raw[i] = ds[1+i] ^ dateMask
+		}
+		ms := int64(binary.BigEndian.Uint64(raw[:]) ^ (uint64(1) << 63))
+		bucket := (ms / step) * step
+		if len(ls) < 3 || ls[0] != byte(4)^litMask {
+			return true, nil
+		}
+		body := ls[1 : len(ls)-1]
+		var rawBody []byte
+		if litMask == 0 {
+			rawBody = body
+		} else {
+			if cap(litBuf) < len(body) {
+				litBuf = make([]byte, len(body))
+			}
+			rawBody = litBuf[:len(body)]
+			for i, b := range body {
+				rawBody[i] = b ^ litMask
+			}
+		}
+		var level string
+		if bytes.Contains(rawBody, []byte{0, 0xff}) {
+			decodeDir := index.Asc
+			if litMask != 0 {
+				decodeDir = index.Desc
+			}
+			vals, derr := (index.IndexKey{Bytes: ls}).Decode([]index.SortDir{decodeDir})
+			if derr != nil || len(vals) != 1 || vals[0].Kind != core.KindString {
+				return true, nil
+			}
+			level = vals[0].Str
+		} else {
+			lookup := unsafe.String(unsafe.SliceData(rawBody), len(rawBody))
+			if existing, ok := intern[lookup]; ok {
+				level = existing
+			} else {
+				level = string(rawBody)
+				intern[level] = level
+			}
+		}
+		groups[streamGroupKey{bucket: bucket, level: level}]++
+		return true, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]core.Document, 0, len(groups))
+	for k, count := range groups {
+		idDoc := make(core.Document, 0, 2)
+		for _, f := range idVal.Doc {
+			if f.Key == datePart.Key {
+				idDoc = append(idDoc, core.Field{Key: f.Key, Value: core.Value{Kind: core.KindDateTime, TimeMs: k.bucket}})
+			} else {
+				idDoc = append(idDoc, core.Field{Key: f.Key, Value: core.Value{Kind: core.KindString, Str: k.level}})
+			}
+		}
+		out = append(out, core.Document{
+			{Key: "_id", Value: core.Value{Kind: core.KindDocument, Doc: idDoc}},
+			{Key: accName, Value: core.Value{Kind: core.KindInt64, Int64: count}},
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return core.CompareBSON(out[i][0].Value, out[j][0].Value) < 0 })
+	if len(rest) > 0 {
+		out, err = query.ExecutePipeline(ctx, rest, out, opts)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return out, true, nil
+}
+
+func constantCountAccumulator(v core.Value) (string, bool) {
+	if v.Kind != core.KindDocument || len(v.Doc) != 1 {
+		return "", false
+	}
+	op := strings.ToLower(v.Doc[0].Key)
+	arg := v.Doc[0].Value
+	switch op {
+	case "$sum":
+		if arg.IsNumber() {
+			f, _ := numericFloatValue(arg)
+			if f == 1 {
+				return op, true
+			}
+		}
+	case "$count":
+		if arg.Kind == core.KindDocument && len(arg.Doc) == 0 {
+			return op, true
+		}
+	}
+	return "", false
 }
 
 func numericFloatValue(v core.Value) (float64, bool) {

@@ -963,6 +963,43 @@ func (h *CollectionHandle) CountCoveredIndex(ctx context.Context, filterDoc core
 	return uint64(len(seen)), true, nil
 }
 
+// CoveringIndexPlan returns the covering index name, encoded search bounds,
+// raw-byte key constraints, key field descriptors and snapshot for filterDoc
+// and requiredPaths. It returns covered=false when no index covers both.
+func (h *CollectionHandle) CoveringIndexPlan(ctx context.Context, filterDoc core.Document, requiredPaths []string) (string, []core.Value, []core.Value, []SecondaryKeyConstraint, []SecondaryKeyField, uint64, bool, error) {
+	if h.TimeSeries != nil {
+		return "", nil, nil, nil, nil, 0, false, nil
+	}
+	if err := h.ensureReady(ctx); err != nil {
+		return "", nil, nil, nil, nil, 0, false, err
+	}
+	reader := h.Hooks.IndexRead
+	if reader == nil {
+		return "", nil, nil, nil, nil, 0, false, nil
+	}
+	if _, ok := reader.(SecondaryEntryReader); !ok {
+		return "", nil, nil, nil, nil, 0, false, nil
+	}
+	preds := extractFieldPredicates(filterDoc)
+	plan := chooseCoveringIndex(reader.SecondaryIndexes(), preds, requiredPaths)
+	if plan == nil || len(plan.InBounds) > 0 {
+		return "", nil, nil, nil, nil, 0, false, nil
+	}
+	var constraints []SecondaryKeyConstraint
+	for i, kf := range plan.Index.Keys {
+		p := preds[kf.Path]
+		if p == nil || (len(p.Eq) == 0 && !p.Range) {
+			continue
+		}
+		constraints = append(constraints, SecondaryKeyConstraint{
+			Field: i, Eq: p.Eq, Range: p.Range,
+			Low: p.Low, High: p.High, HasLow: p.HasLow, HasHigh: p.HasHigh,
+			LowStrict: p.LowStrict, HighStrict: p.HighStrict,
+		})
+	}
+	return plan.Index.Name, plan.Lo, plan.Hi, constraints, plan.Index.Keys, uint64(h.snapshotVersion()), true, nil
+}
+
 // ScanCoveredIndex entries for an index that covers all filter paths plus the
 // required paths. It returns decoded key values aligned with info.Keys, and
 // false when no covering index exists or the index is multikey (fanout would
