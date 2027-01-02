@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"sort"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -171,6 +172,10 @@ func (a *indexQueryAdapter) SecondaryLookupEqEntries(name string, values []core.
 
 func (a *indexQueryAdapter) DistinctIndexValues(name string, field int, snapshot uint64) ([]core.Value, error) {
 	return a.manager.DistinctIndexValues(name, field, snapshot)
+}
+
+func (a *indexQueryAdapter) DistinctFieldValuesForDocIDs(name string, field int, allowed map[uint64]struct{}, snapshot uint64, maxValues int) ([]core.Value, bool, error) {
+	return a.manager.DistinctFieldValuesForDocIDs(name, field, allowed, snapshot, maxValues)
 }
 
 func (a *indexQueryAdapter) DistinctFieldValuesInRange(name string, field int, lo, hi []core.Value, snapshot uint64, maxValues int) ([]core.Value, bool, error) {

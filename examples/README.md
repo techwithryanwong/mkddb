@@ -1,12 +1,16 @@
 # Examples
 
- runnable snippets showing how to connect to an `mkddb` relational database (or any
- MySQL-wire / SQLite-compatible database) from common client languages using their
- native connectors.
+Runnable snippets showing how to connect to the **sql** engine (MySQL wire protocol) from common client languages.
 
-`mkddb` speaks the MySQL wire protocol (`mkddb serve`), so the MySQL-connector examples
-below connect to a running `mkddb serve` instance. The SQLite examples run fully
-embedded with no server.
+This repository also provides **kv** (Redis protocol) and **document** (MongoDB protocol) engines. To run all three servers for an app, start from the repo root:
+
+```bash
+./start all
+```
+
+Then use your normal Redis and MongoDB drivers on `127.0.0.1:6379` and `mongodb://127.0.0.1:27017/` alongside the MySQL examples below. See [GETTING_STARTED.md](../GETTING_STARTED.md).
+
+The MySQL-connector examples connect to `./start sql serve` or `./start all` on port `3306`. SQLite examples run embedded with no server.
 
 ## Layout
 
@@ -20,14 +24,12 @@ embedded with no server.
 
 ## Prerequisites
 
-Start an `mkddb` server first for the wire-protocol examples:
+Start the sql server for the wire-protocol examples:
 
 ```bash
 # from the repository root
-go build -o mkddb ./cmd/mkddb
-./mkddb --db ./data/demo --exec \
-  "CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY AUTO_INCREMENT, name CHAR(32) NOT NULL, age INT, score DOUBLE)"
-./mkddb --db ./data/demo serve --listen 127.0.0.1:3306
+./start sql serve
+# or, if your app also uses kv and document: ./start all
 ```
 
 The JavaScript (SQLite) example needs no server — it creates `./demo.db` next to the script.

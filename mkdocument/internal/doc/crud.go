@@ -2219,6 +2219,13 @@ func (h *CollectionHandle) Distinct(ctx context.Context, path string, filter *Fi
 			}
 		}
 	}
+	if authorized.FilterDoc != nil && len(*authorized.FilterDoc) > 0 {
+		if vals, ok, derr := h.distinctIndexOnly(ctx, *authorized.FilterDoc, path, p); derr != nil {
+			return nil, derr
+		} else if ok {
+			return vals, nil
+		}
+	}
 	findOpts := FindOptions{}
 	if !p.Wildcard && len(p.Segments) > 0 {
 		findOpts.SelectFields = map[string]bool{p.Segments[0].Raw: true, "_id": true}
@@ -2251,6 +2258,92 @@ func (h *CollectionHandle) Distinct(ctx context.Context, path string, filter *Fi
 			}
 		}
 	}
+}
+
+// distinctIndexOnly answers a simple filtered distinct from secondary index
+// entries alone: an index covering the filter yields the allowed DocID set,
+// then another index containing the requested path supplies distinct key
+// segments. No document fetch or BSON decode is needed. It returns ok=false
+// whenever the indexes cannot prove exactness, so the caller falls back to the
+// normal filtered scan.
+func (h *CollectionHandle) distinctIndexOnly(ctx context.Context, filterDoc core.Document, path string, p codec.Path) ([]core.Value, bool, error) {
+	if h.TimeSeries != nil || p.Wildcard || len(p.Segments) != 1 || !filterIsSimpleRange(filterDoc) {
+		return nil, false, nil
+	}
+	reader := h.Hooks.IndexRead
+	if reader == nil {
+		return nil, false, nil
+	}
+	preds := extractFieldPredicates(filterDoc)
+	if len(preds) == 0 {
+		return nil, false, nil
+	}
+	plan := chooseSecondaryIndex(reader.SecondaryIndexes(), preds)
+	if plan == nil || len(plan.InBounds) > 0 || plan.Index.Sparse || plan.Index.PartialFilter != "" ||
+		plan.Index.Kind == "text" || plan.Index.Kind == "hash" {
+		return nil, false, nil
+	}
+	// Every filter predicate must be represented in the chosen index so no
+	// residual policy predicate is silently ignored.
+	for field := range preds {
+		found := false
+		for _, k := range plan.Index.Keys {
+			if k.Path == field {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false, nil
+		}
+	}
+	frdr, ok := reader.(FilteredDistinctIndexReader)
+	if !ok {
+		return nil, false, nil
+	}
+	snapshot := storage.SnapshotTS(h.snapshotVersion())
+	entries, err := h.lookupPlanEntries(reader, plan, preds, snapshot, true)
+	if err != nil || entries == nil {
+		return nil, false, err
+	}
+	allowed := make(map[uint64]struct{}, len(entries))
+	for _, e := range entries {
+		if len(e.Key) != len(plan.Index.Keys) {
+			return nil, false, nil
+		}
+		matches := true
+		for i, kf := range plan.Index.Keys {
+			if pr := preds[kf.Path]; pr != nil && !predMatchesKeyValue(pr, e.Key[i]) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			allowed[uint64(e.DocID)] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return []core.Value{}, true, nil
+	}
+	for _, idx := range reader.SecondaryIndexes() {
+		if idx.Name == plan.Index.Name || idx.Sparse || idx.PartialFilter != "" ||
+			idx.Kind == "text" || idx.Kind == "hash" {
+			continue
+		}
+		for pos, k := range idx.Keys {
+			if k.Path != path {
+				continue
+			}
+			vals, ok, derr := frdr.DistinctFieldValuesForDocIDs(idx.Name, pos, allowed, uint64(snapshot), 512)
+			if derr != nil {
+				return nil, false, derr
+			}
+			if ok {
+				return vals, true, nil
+			}
+		}
+	}
+	return nil, false, nil
 }
 
 // FindOneAndUpdate atomically updates the first matching document and returns

@@ -1,5 +1,7 @@
 # mkddb Redis-Compatible Key-Value Engine
 
+> Start from the repository root with `./start kv`. This page is the key/value engine reference after that choice.
+
 **Status:** implemented, drop-in compatible with standard `redis-cli` and Redis clients, and measured against Redis 7 on 1 CPU / 1 GiB.  
 **Raw benchmark data:** [`bench/kv_benchmark_1cpu_1gb.json`](bench/kv_benchmark_1cpu_1gb.json)  ·  **Wire server:** [`internal/mkddb/rediswire`](internal/mkddb/rediswire)  ·  **Store:** [`internal/mkddb/kv`](internal/mkddb/kv)
 

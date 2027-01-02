@@ -86,6 +86,12 @@ type RangeDistinctIndexReader interface {
 	DistinctFieldValuesInRange(name string, field int, lo, hi []core.Value, snapshot uint64, maxValues int) ([]core.Value, bool, error)
 }
 
+// FilteredDistinctIndexReader returns distinct values of a field restricted to
+// a precomputed set of DocIDs, without fetching documents.
+type FilteredDistinctIndexReader interface {
+	DistinctFieldValuesForDocIDs(name string, field int, allowed map[uint64]struct{}, snapshot uint64, maxValues int) ([]core.Value, bool, error)
+}
+
 type ConstrainedEntryReader interface {
 	SecondaryLookupEqEntriesConstrained(name string, values []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)
 	SecondaryLookupRangeEntriesConstrained(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)

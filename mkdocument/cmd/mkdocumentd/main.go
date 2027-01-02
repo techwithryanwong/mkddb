@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,6 +30,15 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "mkdocumentd: %v\n", err)
 		fmt.Fprintln(os.Stderr, "Run 'mkdocumentd --help' for usage.")
 		return 2
+	}
+	if opts.PprofAddr != "" {
+		ln, lerr := net.Listen("tcp", opts.PprofAddr)
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "mkdocumentd: pprof listener: %v\n", lerr)
+			return 1
+		}
+		go func() { _ = http.Serve(ln, nil) }()
+		defer ln.Close()
 	}
 	node, err := server.StartNode(*opts)
 	if err != nil {

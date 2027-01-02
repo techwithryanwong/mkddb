@@ -5,8 +5,11 @@ Build prerequisites: /tmp/wb (`go build -o /tmp/wb ./bench/workloads/cmd/workloa
 and /tmp/mkdocumentd (`go build -o /tmp/mkdocumentd ./cmd/mkdocumentd`), or set
 WB_BIN / MKD_BIN. mkdocument runs use a cloned seeded data directory per run so
 each measured run starts from identical state; MongoDB is re-seeded per run.
-Server/client environment mirrors the recorded host matrix run
+Server/client environment defaults to the recorded host matrix run
 (GOGC=400 GOMEMLIMIT=8GiB; see bench/RESULTS.md for the memory caveat).
+Set MATRIX_GOGC / MATRIX_GOMEMLIMIT for tight or container profiles; setting
+MATRIX_USE_CGROUP_GOMEMLIMIT=1 leaves GOMEMLIMIT unset so the server derives it
+from the cgroup limit (needed for 1 vCPU / 1 GiB reference containers).
 """
 import argparse, json, os, shutil, signal, subprocess, sys, time
 from pathlib import Path
@@ -15,14 +18,18 @@ ROOT = Path(__file__).resolve().parents[2]
 WB = os.environ.get('WB_BIN', '/tmp/wb')
 MKD = os.environ.get('MKD_BIN', '/tmp/mkdocumentd')
 DATE = os.environ.get('MATRIX_DATE', '2027-01-01')
-OUTROOT = ROOT / 'bench/results/workloads' / DATE
+OUTROOT = Path(os.environ.get('MATRIX_OUTROOT', str(ROOT / 'bench/results/workloads' / DATE)))
 PRIMARY_MIX = {
     'cms': 'balanced',
     'reddit': 'mixed_session',
     'logging_analytics': 'balanced_observability',
 }
 ENV = os.environ.copy()
-ENV.update({'GOGC': '400', 'GOMEMLIMIT': '8GiB'})
+ENV['GOGC'] = os.environ.get('MATRIX_GOGC', '400')
+if os.environ.get('MATRIX_USE_CGROUP_GOMEMLIMIT') == '1':
+    ENV.pop('GOMEMLIMIT', None)
+else:
+    ENV['GOMEMLIMIT'] = os.environ.get('MATRIX_GOMEMLIMIT', '8GiB')
 MONGO_URI = os.environ.get('MONGO_URI', 'mongodb://127.0.0.1:27017/?replicaSet=rs0')
 MKD_PORT = int(os.environ.get('MKD_PORT', '27310'))
 

@@ -5,6 +5,9 @@ dist/
 !testdata/mysql_mtr/*.test
 .DS_Store
 
+# Local start data directories created by ./start
+/data/
+
 # Local build outputs
 /mkadmin
 /mkddb

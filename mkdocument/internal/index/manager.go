@@ -70,11 +70,15 @@ type managedIndex struct {
 	lookups    atomic.Uint64
 	rangeScans atomic.Uint64
 	floor      uint64
-	// Low-cardinality distinct field cache for gap-aware range planning.
-	// Built lazily on first use and updated only for tracked fields.
-	distinctInit []bool
-	distinctVals []map[string]struct{}
-	distinctOver []bool
+	// Low-cardinality distinct field cache for gap-aware range planning and
+	// exact distinct() queries. Built lazily on first use, then maintained
+	// incrementally by addLocked/removeLocked for as long as cardinality stays
+	// below distinctCacheMax and no MVCC removal invalidates the counts.
+	distinctInit    []bool
+	distinctVals    []map[string]uint32
+	distinctOver    []bool
+	distinctBuiltAt []uint64
+	distinctVersion uint64
 }
 
 type indexVersion struct {
@@ -129,11 +133,19 @@ func (e *indexEntry) noteMaxDoc(id uint64) {
 
 func (i *managedIndex) initDistinctCaches() {
 	i.distinctInit = make([]bool, len(i.paths))
-	i.distinctVals = make([]map[string]struct{}, len(i.paths))
+	i.distinctVals = make([]map[string]uint32, len(i.paths))
 	i.distinctOver = make([]bool, len(i.paths))
+	i.distinctBuiltAt = make([]uint64, len(i.paths))
 }
 
 const distinctCacheMax = 64
+
+func (i *managedIndex) invalidateDistinctLocked() {
+	for field := range i.distinctInit {
+		i.distinctOver[field] = true
+		i.distinctVals[field] = nil
+	}
+}
 
 func (i *managedIndex) recordDistinctLocked(key string) {
 	for field := 0; field < len(i.distinctInit); field++ {
@@ -142,28 +154,59 @@ func (i *managedIndex) recordDistinctLocked(key string) {
 		}
 		m := i.distinctVals[field]
 		if m == nil {
-			m = make(map[string]struct{}, 8)
+			m = make(map[string]uint32, 8)
 			i.distinctVals[field] = m
 		}
 		seg, ok := FieldSegmentString(key, field, i.dirs)
 		if !ok {
 			continue
 		}
-		if _, exists := m[string(seg)]; !exists {
-			if len(m) >= distinctCacheMax {
-				i.distinctOver[field] = true
-				i.distinctVals[field] = nil
-				continue
-			}
-			m[string(seg)] = struct{}{}
+		s := string(seg)
+		if count := m[s]; count > 0 {
+			m[s] = count + 1
+			continue
+		}
+		if len(m) >= distinctCacheMax {
+			i.distinctOver[field] = true
+			i.distinctVals[field] = nil
+			continue
+		}
+		m[s] = 1
+	}
+}
+
+func (i *managedIndex) removeDistinctLocked(key string) {
+	for field := 0; field < len(i.distinctInit); field++ {
+		m := i.distinctVals[field]
+		if !i.distinctInit[field] || m == nil {
+			continue
+		}
+		seg, ok := FieldSegmentString(key, field, i.dirs)
+		if !ok {
+			continue
+		}
+		s := string(seg)
+		if count := m[s]; count > 1 {
+			m[s] = count - 1
+		} else {
+			delete(m, s)
 		}
 	}
 }
 
-func (i *managedIndex) buildDistinctLocked(field int) {
+// buildDistinctLocked rebuilds the exact distinct-value counts for field from
+// entries visible at snapshot. Caller holds i.mu.Lock().
+func (i *managedIndex) buildDistinctLocked(field int, snapshot uint64) {
+	if field >= len(i.distinctInit) {
+		i.initDistinctCaches()
+	}
 	i.distinctInit[field] = true
 	i.distinctOver[field] = false
-	i.distinctVals[field] = make(map[string]struct{}, 8)
+	i.distinctVals[field] = make(map[string]uint32, 8)
+	i.distinctBuiltAt[field] = snapshot
+	if snapshot > i.distinctVersion {
+		i.distinctVersion = snapshot
+	}
 	consider := func(key string) {
 		if i.distinctOver[field] {
 			return
@@ -172,27 +215,38 @@ func (i *managedIndex) buildDistinctLocked(field int) {
 		if !ok {
 			return
 		}
-		if _, exists := i.distinctVals[field][string(seg)]; !exists {
-			if len(i.distinctVals[field]) >= distinctCacheMax {
-				i.distinctOver[field] = true
-				i.distinctVals[field] = nil
-				return
+		s := string(seg)
+		if count := i.distinctVals[field][s]; count > 0 {
+			i.distinctVals[field][s] = count + 1
+			return
+		}
+		if len(i.distinctVals[field]) >= distinctCacheMax {
+			i.distinctOver[field] = true
+			i.distinctVals[field] = nil
+			return
+		}
+		i.distinctVals[field][s] = 1
+	}
+	for key, entry := range i.entries {
+		visible := false
+		entry.each(func(v indexVersion) {
+			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+				visible = true
 			}
-			i.distinctVals[field][string(seg)] = struct{}{}
+		})
+		if visible {
+			consider(key)
 		}
-	}
-	for _, key := range i.keys {
-		consider(key)
 		if i.distinctOver[field] {
 			return
 		}
 	}
-	for _, key := range i.pending {
-		consider(key)
-		if i.distinctOver[field] {
-			return
-		}
-	}
+}
+
+func (i *managedIndex) distinctCacheValid(field int, snapshot uint64) bool {
+	return field < len(i.distinctInit) && i.distinctInit[field] &&
+		!i.distinctOver[field] && i.distinctVals[field] != nil &&
+		snapshot >= i.distinctBuiltAt[field] && snapshot <= i.distinctVersion
 }
 
 func OpenManager(collection, dir string, source IndexSource) (*Manager, error) {
@@ -760,17 +814,22 @@ func (i *managedIndex) addLocked(key string, ref DocRef, ordered bool) bool {
 	return needMerge
 }
 
-func (i *managedIndex) removeLocked(key string, ref DocRef) {
+// removeLocked removes ref from key. It returns true when an MVCC removal
+// marker was written (the old version remains visible to older snapshots),
+// which invalidates exact distinct-value counts.
+func (i *managedIndex) removeLocked(key string, ref DocRef) bool {
 	entry, ok := i.entries[key]
 	if !ok {
-		return
+		return false
 	}
+	mvcc := false
 	removeFrom := func(v *indexVersion) bool {
 		if v.ref.DocID != ref.DocID || v.removed != 0 || v.ref.Version > ref.Version {
 			return false
 		}
 		if ref.Version != 0 {
 			v.removed = ref.Version
+			mvcc = true
 			return true
 		}
 		*v = indexVersion{}
@@ -780,7 +839,10 @@ func (i *managedIndex) removeLocked(key string, ref DocRef) {
 	if removeFrom(&entry.first) {
 		i.stats.Entries--
 		i.entries[key] = entry
-		return
+		if !mvcc {
+			i.removeDistinctLocked(key)
+		}
+		return mvcc
 	}
 	if entry.extra != nil {
 		for j := range entry.extra.versions {
@@ -792,10 +854,14 @@ func (i *managedIndex) removeLocked(key string, ref DocRef) {
 				}
 				i.stats.Entries--
 				i.entries[key] = entry
-				return
+				if !mvcc {
+					i.removeDistinctLocked(key)
+				}
+				return mvcc
 			}
 		}
 	}
+	return false
 }
 
 type indexDelta struct {
@@ -927,13 +993,22 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 	for _, delta := range deltas {
 		idx := delta.index
 		idx.mu.Lock()
+		invalidate := false
 		for _, key := range delta.remove {
-			idx.removeLocked(key, ref)
+			if idx.removeLocked(key, ref) {
+				invalidate = true
+			}
 		}
 		for _, key := range delta.add {
 			if idx.addLocked(key, ref, true) {
 				mergeNeeded = true
 			}
+		}
+		if invalidate {
+			idx.invalidateDistinctLocked()
+		}
+		if change.Version > idx.distinctVersion {
+			idx.distinctVersion = change.Version
 		}
 		idx.mu.Unlock()
 	}
@@ -1035,29 +1110,49 @@ func (m *Manager) DistinctIndexValues(name string, field int, snapshot uint64) (
 		idx.mu.RUnlock()
 		return nil, core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", idx.spec.Name)
 	}
-	unique := make(map[string]struct{})
-	for key, entry := range idx.entries {
-		visible := false
-		entry.each(func(v indexVersion) {
-			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
-				visible = true
+	var raws []string
+	if idx.distinctCacheValid(field, snapshot) {
+		raws = make([]string, 0, len(idx.distinctVals[field]))
+		for raw := range idx.distinctVals[field] {
+			raws = append(raws, raw)
+		}
+		idx.mu.RUnlock()
+	} else {
+		unique := make(map[string]struct{})
+		for key, entry := range idx.entries {
+			visible := false
+			entry.each(func(v indexVersion) {
+				if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+					visible = true
+				}
+			})
+			if !visible {
+				continue
 			}
-		})
-		if !visible {
-			continue
+			seg, ok := FieldSegmentString(key, field, idx.dirs)
+			if !ok {
+				continue
+			}
+			if _, seen := unique[string(seg)]; !seen {
+				unique[string(seg)] = struct{}{}
+			}
 		}
-		seg, ok := FieldSegmentString(key, field, idx.dirs)
-		if !ok {
-			continue
+		raws = make([]string, 0, len(unique))
+		for raw := range unique {
+			raws = append(raws, raw)
 		}
-		if _, seen := unique[string(seg)]; !seen {
-			unique[string(seg)] = struct{}{}
+		idx.mu.RUnlock()
+		if len(raws) <= distinctCacheMax {
+			idx.mu.Lock()
+			if !idx.distinctCacheValid(field, snapshot) {
+				idx.buildDistinctLocked(field, snapshot)
+			}
+			idx.mu.Unlock()
 		}
 	}
-	idx.mu.RUnlock()
-	out := make([]core.Value, 0, len(unique))
+	out := make([]core.Value, 0, len(raws))
 	dirs := []SortDir{idx.dirs[field]}
-	for raw := range unique {
+	for _, raw := range raws {
 		vals, err := (IndexKey{Bytes: []byte(raw)}).Decode(dirs)
 		if err != nil || len(vals) != 1 {
 			continue
@@ -1090,11 +1185,8 @@ func (m *Manager) DistinctFieldValuesInRange(name string, field int, lo, hi []by
 		idx.mu.Unlock()
 		return nil, false, core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", idx.spec.Name)
 	}
-	if field >= len(idx.distinctInit) {
-		idx.initDistinctCaches()
-	}
-	if !idx.distinctInit[field] {
-		idx.buildDistinctLocked(field)
+	if !idx.distinctCacheValid(field, snapshot) {
+		idx.buildDistinctLocked(field, snapshot)
 	}
 	over := idx.distinctOver[field]
 	valsMap := idx.distinctVals[field]
@@ -1121,6 +1213,97 @@ func (m *Manager) DistinctFieldValuesInRange(name string, field int, lo, hi []by
 	}
 	sort.Slice(out, func(a, b int) bool { return core.CompareBSON(out[a], out[b]) < 0 })
 	return out, true, nil
+}
+
+// DistinctFieldValuesForDocIDs returns distinct values of field among visible
+// index entries whose DocID is in allowed. It walks the entry map directly
+// without decoding full key tuples or materializing SecondaryDocEntry slices,
+// and reports ok=false when cardinality exceeds maxValues.
+func (m *Manager) DistinctFieldValuesForDocIDs(name string, field int, allowed map[uint64]struct{}, snapshot uint64, maxValues int) ([]core.Value, bool, error) {
+	m.mu.RLock()
+	idx := m.indexes[name]
+	m.mu.RUnlock()
+	if idx == nil {
+		return nil, false, core.Newf(core.KindNotFound, "index %q does not exist", name)
+	}
+	if field < 0 || field >= len(idx.paths) {
+		return nil, false, core.Newf(core.KindValidation, "index field %d out of range", field)
+	}
+	if maxValues <= 0 {
+		maxValues = distinctCacheMax * 4
+	}
+	idx.mu.RLock()
+	if snapshot < idx.floor {
+		idx.mu.RUnlock()
+		return nil, false, core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", idx.spec.Name)
+	}
+	raws := make(map[string]struct{}, 16)
+	for key, entry := range idx.entries {
+		visible := false
+		entry.each(func(v indexVersion) {
+			if v.ref.DocID == 0 {
+				return
+			}
+			if _, ok := allowed[v.ref.DocID]; ok && v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+				visible = true
+			}
+		})
+		if !visible {
+			continue
+		}
+		seg, ok := FieldSegmentString(key, field, idx.dirs)
+		if !ok {
+			continue
+		}
+		s := string(seg)
+		if _, seen := raws[s]; !seen {
+			if len(raws) >= maxValues {
+				idx.mu.RUnlock()
+				return nil, false, nil
+			}
+			raws[s] = struct{}{}
+		}
+	}
+	dirs := []SortDir{idx.dirs[field]}
+	idx.mu.RUnlock()
+	out := make([]core.Value, 0, len(raws))
+	for raw := range raws {
+		vals, err := (IndexKey{Bytes: []byte(raw)}).Decode(dirs)
+		if err != nil || len(vals) != 1 {
+			continue
+		}
+		out = append(out, vals[0])
+	}
+	sort.Slice(out, func(a, b int) bool { return core.CompareBSON(out[a], out[b]) < 0 })
+	return out, true, nil
+}
+
+var errStreamStop = errors.New("index range stream stopped")
+
+// ForEachIndexRangeEntry streams visible entries in [lo, hi] to visit without
+// materializing a []SecondaryDocEntry or decoding full key tuples. Returning
+// false from visit stops iteration cleanly.
+func (m *Manager) ForEachIndexRangeEntry(name string, lo, hi *IndexKey, snapshot uint64, visit func(IndexKey, DocRef) (bool, error)) error {
+	m.mu.RLock()
+	idx := m.indexes[name]
+	m.mu.RUnlock()
+	if idx == nil {
+		return core.Newf(core.KindNotFound, "index %q does not exist", name)
+	}
+	err := idx.ScanRangeAt(lo, hi, false, snapshot, func(k IndexKey, r DocRef) error {
+		ok, verr := visit(k, r)
+		if verr != nil {
+			return verr
+		}
+		if !ok {
+			return errStreamStop
+		}
+		return nil
+	})
+	if errors.Is(err, errStreamStop) {
+		return nil
+	}
+	return err
 }
 
 func (m *Manager) ReplayIndexOp(op wal.IndexOpPayload) error {

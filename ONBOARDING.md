@@ -3,7 +3,7 @@
 This guide is for anyone joining the `mkddb` project: what the code does, how to build and
 run it, how to test changes, how the admin app is structured, and what work is still open.
 
-> **New here?** Start with [GETTING_STARTED.md](GETTING_STARTED.md), then this guide and [README.md](README.md). The guides linked from this page and the [Documentation](#12-where-to-read-more) section are the current setup and onboarding references.
+> **New here?** Run `./start` from the repository root and choose an engine, then read [README.md](README.md). This guide is for contributors.
 
 ## 1. What are we building?
 
@@ -29,7 +29,7 @@ run it, how to test changes, how the admin app is structured, and what work is s
   `github.com/techwithryanwong/mkddb/mkdocument`, own docs under `mkdocument/docs/`, and its own
   admin SPA under `mkdocument/admin-ui/` (not `mkadmin`). The root `go test ./...` does not
   include it; run Go commands from inside `mkdocument/`. See
-  [GETTING_STARTED.md](GETTING_STARTED.md) for quick starts for all three engines.
+  [README.md](README.md) and `./start` for the shared starting point.
 
 ## 2. Prerequisites
 
@@ -61,16 +61,20 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `cmd/mkbench`, `cmd/mkload`, `cmd/mysqlcompat`, `cmd/mysqlsyntax` | Benchmarks, load-test harness, MySQL differential harness, Vitess parser smoke runner |
 | `bench/`, `testdata/` | Benchmark scripts/data, MySQL compat/syntax corpora |
 | `mkdocument/` | Separate Go module: NoSQL/MongoDB-wire engine (`internal/`), CLI/daemon (`cmd/`), docs (`docs/`), benchmarks (`bench/`), and admin SPA (`admin-ui/`) |
+| `start`, `cmd/start/` | Single starting point: choose `sql`, `kv`, or `document` and run that engine |
+| Docs | `README.md` (start here), `GETTING_STARTED.md` (native commands per engine), `ADMIN.md` / `MKADMIN_GUIDE.md` (admin app), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (SQL/KV internals), `WIDTH_OPTIMIZE.md`, `KV_ENGINE.md`, `WHY_US.md`, `WHY_US_NOSQL.md`, `mkdocument/README.md`, `mkdocument/docs/README.md` |
 
 > Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
-| Docs | `GETTING_STARTED.md` (three-engine guide), `README.md` (quick start/docs index), `ADMIN.md` / `MKADMIN_GUIDE.md` (admin app), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (SQL/KV internals), `WIDTH_OPTIMIZE.md`, `KV_ENGINE.md`, `WHY_US.md`, `WHY_US_NOSQL.md`, `mkdocument/README.md`, `mkdocument/docs/README.md` |
 
 ## 4. First 10 minutes
 
 Run these commands from the repository root:
 
 ```bash
-# Build both binaries (repo-root mkddb/mkadmin are build artifacts — rebuild after changes)
+# Shared starting point: choose sql, kv, or document
+./start
+
+# Or build the SQL/KV binaries directly (repo-root mkddb/mkadmin are build artifacts)
 go build -o mkddb ./cmd/mkddb
 go build -o mkadmin ./cmd/mkadmin
 
@@ -105,8 +109,7 @@ Useful rule of thumb: **a data directory has a single writer process lock**. Do 
 `mkddb serve` and `mkadmin desktop --db DIR` against the same directory simultaneously — point
 the admin app at the wire server (`--dsn 'root@tcp(127.0.0.1:3306)/'`) instead.
 
-For mkdocument (separate nested module/binary), build and run from `mkdocument/`; see
-[GETTING_STARTED.md](GETTING_STARTED.md#3-mkdocument-nosql-engine-nested-module).
+For the document engine, `./start document` is enough for a first run. Native builds still happen from `mkdocument/`; see [GETTING_STARTED.md](GETTING_STARTED.md#document).
 
 ## 5. CLI cheat sheet
 
@@ -353,8 +356,8 @@ mkddb wire server authenticated/TLS-protected for remote clients, and monitor vi
 
 ## 12. Where to read more
 
-- [GETTING_STARTED.md](GETTING_STARTED.md) — choose between SQL, Redis-KV, and mkdocument; quick starts and repository layout.
-- [README.md](README.md) — quick start, credentials/fresh setup, examples, and docs index.
+- [README.md](README.md) — start here: run `./start` and choose an engine.
+- [GETTING_STARTED.md](GETTING_STARTED.md) — native commands for sql, kv, and document.
 - [ADMIN.md](ADMIN.md) — admin features, flags, security, HTTP API, architecture, tests.
 - [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) — practical walkthrough for mkadmin desktop and web UI.
 - [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) — `mkddb optimize` table width shrink CLI plus `backfill_row`/`TRUNCATEROW` slot reclamation, rules, trade-offs.

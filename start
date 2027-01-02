@@ -1,0 +1,22 @@
+#!/bin/sh
+# Single starting point: choose sql, kv, or document and run it.
+set -e
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$ROOT"
+mkdir -p .world/bin
+BIN=.world/bin/start
+need=0
+if [ ! -x "$BIN" ]; then
+  need=1
+else
+  for f in cmd/start/*.go go.mod go.sum; do
+    if [ -f "$f" ] && [ "$f" -nt "$BIN" ]; then
+      need=1
+      break
+    fi
+  done
+fi
+if [ "$need" -eq 1 ]; then
+  go build -o "$BIN" ./cmd/start
+fi
+exec "$BIN" "$@"

@@ -1,7 +1,6 @@
 # mkdocument documentation
 
-Sources of truth for the mkdocument engine. Start with [WHY_US.md](WHY_US.md) for the
-product case and [ARCHITECTURE.md](ARCHITECTURE.md) for normative design.
+Sources of truth for the document engine. If you have not chosen an engine yet, run `./start` from the repository root. After that, start with [../README.md](../README.md) for the document quick start and [ARCHITECTURE.md](ARCHITECTURE.md) for normative design.
 
 | Document | Contents |
 |---|---|

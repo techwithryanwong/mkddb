@@ -119,6 +119,7 @@ type Options struct {
 	Workers            int
 	CommandPoolSize    int
 	CommandPoolTimeout time.Duration
+	PprofAddr          string
 
 	// Replica-set mode (M8-08).
 	ReplSet        string
@@ -285,6 +286,7 @@ Security flags (secure defaults, docs/SECURITY.md):
                                 true on non-loopback listeners)
   --admin-cookie-samesite MODE  admin cookie SameSite (must be Strict)
   --admin-session-ttl DURATION  admin session lifetime (default 15m)
+  --pprof-addr ADDR             optional loopback Go pprof listener (e.g. 127.0.0.1:6060)
 
 AI flags (off by default; require explicit opt-in + provider):
   --enable-ai                   enable AI features (requires --ai-provider)
@@ -342,6 +344,7 @@ var valueFlags = map[string]bool{
 	"admin-cookie-name":     true,
 	"admin-cookie-samesite": true,
 	"admin-session-ttl":     true,
+	"pprof-addr":            true,
 	"ai-provider":           true,
 	"ai-api-key-file":       true,
 	"workers":               true,
@@ -671,6 +674,9 @@ func ParseArgs(args []string, lookupEnv func(string) string) (*Options, error) {
 		}
 		opts.CommandPoolTimeout = d
 	}
+	if fs.seen["pprof-addr"] {
+		opts.PprofAddr = strings.TrimSpace(fs.values["pprof-addr"])
+	}
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
@@ -763,6 +769,9 @@ func (o *Options) Validate() error {
 	}
 	if o.CommandPoolTimeout < 0 {
 		return validationErr("--command-pool-timeout must be >= 0")
+	}
+	if o.PprofAddr != "" && !isLoopbackAddr(o.PprofAddr) {
+		return validationErr("--pprof-addr must be a loopback address")
 	}
 	// Replica-set mode requires a set name and valid node mapping.
 	if o.Mode == ModeReplicaSet {

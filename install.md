@@ -1,5 +1,7 @@
 # mkddb - Installation and Operations Guide
 
+> Start from the repository root with `./start` and choose an engine. This guide covers the SQL and key/value binaries after that choice. See [README.md](README.md).
+
 `mkddb` is a small embedded SQL database written in Go. Every field has a predefined fixed byte width, so a row is located by simple arithmetic:
 
 ```text
@@ -11,7 +13,7 @@ It speaks MySQL-flavored SQL through a CLI/REPL, Go API, and an optional MySQL w
 
 > **Product name:** the product was renamed from `fixdb` to `mkddb` after Change 001. Historical Change 001 artifacts (the original external spec, old commits/evidence) retain the old name; current code, binary, CLI, and docs use `mkddb`. The external Change 001 spec documents are not included in this repository.
 
-**Guides:** [README.md](README.md) (quick start/docs index) · [ONBOARDING.md](ONBOARDING.md) (new contributor guide) · [ADMIN.md](ADMIN.md) / [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) (table width optimizer) · [WHY_US.md](WHY_US.md) / [WHY_US_NOSQL.md](WHY_US_NOSQL.md).
+**Guides:** [README.md](README.md) (start here: `./start`) · [GETTING_STARTED.md](GETTING_STARTED.md) (native commands per engine) · [ONBOARDING.md](ONBOARDING.md) (new contributor guide) · [ADMIN.md](ADMIN.md) / [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) (desktop & web management UI) · [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (architecture, error codes, index handling, drop-in assessment, default memory/disk) · [KV_ENGINE.md](KV_ENGINE.md) (Redis-compatible engine) · [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) (table width optimizer) · [WHY_US.md](WHY_US.md) / [WHY_US_NOSQL.md](WHY_US_NOSQL.md).
 
 ## 1. Requirements
 

@@ -1,8 +1,8 @@
-# mkdocument — a superior NoSQL database (greenfield, pure Go)
+# mkdocument — document engine
 
-`mkdocument` is a from-scratch, **Go-only** multi-model NoSQL database designed to beat
-MongoDB / Couchbase / DynamoDB-class systems, especially on **low hardware**
-(1 vCPU / 1 GiB). It combines:
+This is the **document** engine in the nested `mkdocument/` module. For an app that uses sql, kv, and document together, run `./start all` from the repository root and connect with a MongoDB driver on `mongodb://127.0.0.1:27017/`. To try only documents, run `./start document`.
+
+`mkdocument` stores documents and collections, speaks the MongoDB wire protocol, and also provides an embedded CLI. It combines:
 
 - **Hybrid storage**: fixed-width inline slots (hot OLTP tier) + ZSTD-compressed
   warm block store + object-storage cold tier, with heat-based tiering.
@@ -22,13 +22,18 @@ MongoDB / Couchbase / DynamoDB-class systems, especially on **low hardware**
   backup + PITR, security (TLS, RBAC/ABAC, audit, documented searchable
   encryption), observability, and opt-in AI features.
 
-This directory contains a **separate Go module and product** (not part of the
-root `mkddb` SQL/Redis binary or `mkadmin` UI). Run Go commands from inside
-`mkdocument/`; the repository root `go test ./...` does not include it. See
-[GETTING_STARTED.md](../GETTING_STARTED.md) for a side-by-side comparison of all
-three engines.
+This directory is a **separate Go module** from the root SQL/KV binaries and from `mkadmin`. Run Go commands from inside `mkdocument/`; the repository root `go test ./...` does not include it. The shared starting point is [`./start`](../README.md) at the repository root.
 
 ## Quick start
+
+From the repository root:
+
+```bash
+./start document
+./start document serve
+```
+
+Native commands:
 
 ```bash
 cd mkdocument

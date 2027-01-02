@@ -1,84 +1,105 @@
 # mkddb
 
-> **New here?** Read [GETTING_STARTED.md](GETTING_STARTED.md) first: this repository contains two products and three engines — the `mkddb` SQL engine, the `mkddb` Redis-compatible KV engine (same binary), and the separate `mkdocument` NoSQL/MongoDB-wire engine in `mkdocument/`.
+This repository is **one database product** with **three engines**. Your application can use any or all of them. Each engine speaks a familiar wire protocol, so you connect with normal MySQL, Redis, and MongoDB client libraries — not a single custom SDK for everything.
 
-`mkddb` is an embedded SQL database written in Go. Every column occupies a fixed-width inline slot; there is no variable-length row storage, overflow page, or sidecar. It ships with:
+| Engine | Good for | Client you already use | Default port |
+|---|---|---|---|
+| **sql** | tables, joins, transactions | MySQL driver | `3306` |
+| **kv** | cache, sessions, counters, queues | Redis client | `6379` |
+| **document** | flexible records, nested fields | MongoDB driver | `27017` |
 
-- **`mkddb`** - CLI/REPL, an internal Go API (`internal/mkddb`; not a published module), and an optional MySQL wire-protocol server (`mkddb serve`), plus a Redis-compatible KV engine (`--engine redis|both`). Standard `redis-cli` and Redis clients connect directly as a drop-in; `--engine both` serves MySQL wire protocol and Redis from the same binary and data directory.
-- **`mkadmin`** - desktop and web management UI for `mkddb` and MySQL-protocol servers.
+## Start here
+
+```bash
+./start
+```
+
+Pick an engine from the menu, or name it:
+
+```bash
+./start sql         # try SQL in a shell
+./start kv          # key/value server
+./start document    # try documents in a shell
+```
+
+**Building an app that uses all three engines?** Run the servers once, then connect your code to the three URLs:
+
+```bash
+./start all
+```
+
+`./start all` prints:
+
+```text
+  sql       mysql://root@127.0.0.1:3306/
+  kv        redis://127.0.0.1:6379
+  document  mongodb://127.0.0.1:27017/
+```
+
+Leave that terminal running while your app is up. Press Ctrl-C to stop every server.
+
+A typical layout:
+
+- **sql** — users, orders, anything relational
+- **kv** — short-lived cache and rate limits
+- **document** — profiles, events, content with varying fields
+
+Each engine stores data in its own directory under `./data/`. Delete a directory to wipe that engine’s data.
+
+### One engine at a time
+
+| Engine | Interactive try | Server only |
+|---|---|---|
+| sql | `./start sql` | `./start sql serve` |
+| kv | (server only) | `./start kv` |
+| document | `./start document` | `./start document serve` |
+
+SQL and key/value can share one process without document: `./start both` (ports `3306` and `6379`).
+
+Use `./start --help` for flags (`--data`, `--listen`, `--rebuild`).
 
 ## Requirements
 
 - **Go 1.26.3** (matches `go.mod`)
 - **macOS or Linux** (uses `mmap` and `flock`; Windows is not supported)
-- Optional: `mysql`/`mariadb` CLI for wire-protocol smoke tests, Docker for `bench/run.sh`
+- Optional: `mysql`/`mariadb`, `redis-cli`, or a MongoDB client for smoke tests
 
-## Quick start
+## Deeper docs
 
-Run from the repository root:
+- [GETTING_STARTED.md](GETTING_STARTED.md) — what `./start` runs under the hood, native commands
+- [install.md](install.md) — SQL/KV CLI and server reference
+- [KV_ENGINE.md](KV_ENGINE.md) — key/value flags
+- [mkdocument/README.md](mkdocument/README.md) — document engine
+- [examples/](examples/) — sample apps using the **SQL** wire protocol
+
+SQL admin UI: `mkadmin` (SQL only). Document UI: [mkdocument/admin-ui/](mkdocument/admin-ui/README.md).
+
+### Quick SQL examples
 
 ```bash
-# Build both binaries
-go build -o mkddb ./cmd/mkddb
-go build -o mkadmin ./cmd/mkadmin
-
-# Create a table and insert rows
-./mkddb --db ./data/demo --exec \
-  "CREATE TABLE users (id BIGINT PRIMARY KEY AUTO_INCREMENT, name CHAR(32) NOT NULL, age INT, score DOUBLE, created_at BIGINT)"
-./mkddb --db ./data/demo --exec \
-  "INSERT INTO users (name, age, score, created_at) VALUES ('alice', 30, 9.5, 1700000000), ('bob', 25, 7.0, 1700000001)"
-
-# Query and inspect the plan
-./mkddb --db ./data/demo --exec "SELECT id, name, age FROM users WHERE id = 1"
-./mkddb --db ./data/demo --exec "EXPLAIN SELECT name FROM users WHERE id = 1"
-./mkddb --db ./data/demo status
-./mkddb --db ./data/demo doctor
-
-# Optional: MySQL wire-protocol server (Ctrl-C to stop)
-./mkddb --db ./data/demo serve --listen 127.0.0.1:3306
-
-# Optional: desktop admin UI
-./mkadmin desktop --db ./data/demo
+./start sql -- --exec \
+  "CREATE TABLE users (id BIGINT PRIMARY KEY AUTO_INCREMENT, name CHAR(32) NOT NULL, age INT)"
+./start sql -- --exec "INSERT INTO users (name, age) VALUES ('alice', 30)"
+./start sql -- --exec "SELECT id, name, age FROM users"
 ```
 
-A database is just a directory (here `./data/demo`); delete it to remove the database.
+### SQL wire login (development)
 
-## Fresh setup: users, passwords, and footprint
+On loopback, SQL serve accepts any username; `root` with an empty password is conventional. See [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) for admin UI credentials.
 
-- **mkddb wire login:** a new database has no default password. With default `mkddb serve` flags, any username/password is accepted (loopback-oriented default); the conventional login is user `root` with an empty password. Create SQL users (`CREATE USER`/mkadmin → Users) or pass `--auth-user`/`--auth-password-file` to enforce real credentials. Local `--db` CLI/desktop access is in-process and has no SQL login.
-- **mkadmin web login:** default username is `admin`; there is **no default password** - pass `--admin-password`, `--admin-password-file`, `--admin-password-hash`, `MKADMIN_PASSWORD`, or `--users-file` (or `--no-auth` on loopback only).
-- **mkadmin desktop:** opens with a one-time launch token from the printed URL; no password by default.
-- **Idle footprint (macOS x86_64, fresh dirs, default flags):** `mkddb serve` ~85 MB RSS / ~26 MB binary; `mkadmin desktop` or `serve` ~9 MB RSS / ~24 MB binary; empty database ~12 KB on disk (~28 KB with one table). RSS grows with connections, caches, history, and result sets; see [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) for tunables and full details.
+## Documentation index
 
-## Examples
-
-See [`examples/`](examples/) for runnable snippets in JavaScript, Python, SQL (mysql CLI),
-Java (JDBC), and C# (ADO.NET) showing how to connect to `mkddb` (or any MySQL-wire /
-SQLite database) using native connectors.
-
-## Documentation
-
-- [GETTING_STARTED.md](GETTING_STARTED.md) - choose the right engine/product, quick starts for SQL, KV, and mkdocument, and the docs map.
-- [ONBOARDING.md](ONBOARDING.md) - new contributor guide: repository map, first 10 minutes, testing, and common change workflows.
-- [install.md](install.md) - build/install, CLI reference, SQL/wire-server options, maintenance commands, and tests.
-- [ADMIN.md](ADMIN.md) - `mkadmin` desktop/web modes, flags, HTTP API, security, and architecture.
-- [WHY_US.md](WHY_US.md) - memory, size, and performance advantages vs MySQL, complete CLI reference, and two-engine/Redis drop-in story.
-- [WHY_US_NOSQL.md](WHY_US_NOSQL.md) - strengths of the NoSQL engine (mkdocument): advantages, differentiation, promises, and capacity on 1 GB CPU / 1 GB RAM.
-- [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) - practical guide: how to run and use mkadmin desktop and web UI, credentials, feature tour, and memory/server footprint.
-- [HOW_IT_WORKS.md](HOW_IT_WORKS.md) - engine internals, fixed-width storage, WAL/history, error codes, and memory/disk measurements.
-- [KV_ENGINE.md](KV_ENGINE.md) - Redis-compatible KV engine.
-- [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) - table width optimization, `backfill_row`, and `TRUNCATEROW`.
-- [mkdocument/README.md](mkdocument/README.md) - the mkdocument NoSQL engine, docs index, and benchmark runbook (`mkdocument/bench/RUNBOOK.md`).
-- [bench/](bench/) - benchmark harnesses and raw measurement data for the SQL/KV engines.
+- [ONBOARDING.md](ONBOARDING.md) — contributors
+- [HOW_IT_WORKS.md](HOW_IT_WORKS.md) — SQL/KV internals
+- [WHY_US.md](WHY_US.md) / [WHY_US_NOSQL.md](WHY_US_NOSQL.md) — product notes (optional reading)
 
 ## Tests
 
 ```bash
 go vet ./...
 go test ./... -count=1
+cd mkdocument && go test ./... -count=1
 ```
-
-The full engine suite can take several minutes; see [ONBOARDING.md](ONBOARDING.md#6-testing--validation) for faster package subsets. Runtime and benchmark outputs such as `.world/`, `./data/`, and archives under `bench/baseline/` are generated locally and gitignored; they are not shipped in this repository.
 
 ## License
 
