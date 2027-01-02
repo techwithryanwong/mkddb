@@ -80,8 +80,12 @@ MongoDB 7.0 with matching durability (`fast` = `w:1,j:false` ↔ mkdocument
 | Durability/correctness | 0 failed ops/errors; phase 3 fresh-seed restart <10 s, exact collection counts, 0 WAL corruption across 3 fresh seeds per workload |
 
 Measured 2027-01-01 host results and the explicit logging c=1/RSS/offered-load
-gap report are in `bench/RESULTS.md`; the reference 1 vCPU/1 GiB container run
-remains pending (host run used `GOGC=400 GOMEMLIMIT=8GiB`, RSS 1.2–8.0 GB).
+gap report are in `bench/RESULTS.md`; the reference 1 vCPU / 1 GiB container run
+remains pending. Plan 2 (see `docs/PERFORMANCE_PLAN_2.md`) added a
+tight-memory profile check (`GOGC=100`, `GOMEMLIMIT=900MiB`) that brought
+logging fast c=1 RSS to ~0.96–0.98 GB with 1.016× median per-op ratio (single
+run, host) and improved balanced transaction/offered throughput; remaining
+gaps are documented in `bench/RESULTS.md`.
 
 ### 2.2 Offline sync targets (container + simulated clients)
 

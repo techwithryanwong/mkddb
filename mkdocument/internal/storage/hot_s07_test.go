@@ -77,8 +77,8 @@ func TestHotTierModelGrowthReopenAndCRC(t *testing.T) {
 		}
 	}
 	defer h.Close()
-	if h.capacity < 128 || h.capacity&(h.capacity-1) != 0 {
-		t.Fatalf("invalid grown capacity %d", h.capacity)
+	if h.capacity < 128 || h.capacity < h.cursor || h.capacity > h.cursor*2+128 {
+		t.Fatalf("invalid grown capacity %d (cursor %d)", h.capacity, h.cursor)
 	}
 	if err = h.bitmap.Truncate(0); err != nil {
 		t.Fatal(err)

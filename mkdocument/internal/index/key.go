@@ -41,7 +41,7 @@ func EncodeTupleCollation(values []core.Value, dirs []SortDir, c collation.Colla
 	if err := c.Validate(); err != nil {
 		return IndexKey{}, err
 	}
-	e := keyEncoder{collation: c}
+	e := keyEncoder{collation: c, b: make([]byte, 0, 64)}
 	for i, v := range values {
 		start := len(e.b)
 		if err := e.value(v, 0); err != nil {

@@ -62,6 +62,8 @@ type SecondaryKeyConstraint struct {
 	Range           bool
 	Low, High       core.Value
 	HasLow, HasHigh bool
+	LowStrict       bool
+	HighStrict      bool
 }
 
 // ConstrainedEntryReader extends SecondaryEntryReader with pre-decoding key
@@ -78,6 +80,12 @@ type DistinctIndexReader interface {
 	DistinctIndexValues(name string, field int, snapshot uint64) ([]core.Value, error)
 }
 
+// RangeDistinctIndexReader optionally returns distinct values of a field
+// within a key range, with ok=false when cardinality exceeds maxValues.
+type RangeDistinctIndexReader interface {
+	DistinctFieldValuesInRange(name string, field int, lo, hi []core.Value, snapshot uint64, maxValues int) ([]core.Value, bool, error)
+}
+
 type ConstrainedEntryReader interface {
 	SecondaryLookupEqEntriesConstrained(name string, values []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)
 	SecondaryLookupRangeEntriesConstrained(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)
@@ -89,6 +97,12 @@ type OrderedConstrainedEntryReader interface {
 	SecondaryLookupRangeEntriesConstrainedOrdered(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool, reverse bool) ([]SecondaryDocEntry, error)
 }
 
+// LimitedOrderedConstrainedEntryReader optionally stops scanning once limit
+// matching entries have been collected.
+type LimitedOrderedConstrainedEntryReader interface {
+	SecondaryLookupRangeEntriesConstrainedOrderedLimit(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool, reverse bool, limit int) ([]SecondaryDocEntry, error)
+}
+
 // yields index keys alongside document refs and honors a visibility snapshot.
 type SecondaryEntryReader interface {
 	SecondaryLookupEqEntries(name string, values []core.Value, snapshot uint64) ([]SecondaryDocEntry, error)
@@ -97,13 +111,15 @@ type SecondaryEntryReader interface {
 
 // secondaryPred is one top-level conjunctive condition extracted from a filter.
 type secondaryPred struct {
-	Path    string
-	Eq      []core.Value // equality values ($eq or scalar; $in expands to many)
-	Range   bool
-	Low     core.Value
-	High    core.Value
-	HasLow  bool
-	HasHigh bool
+	Path       string
+	Eq         []core.Value // equality values ($eq or scalar; $in expands to many)
+	Range      bool
+	Low        core.Value
+	High       core.Value
+	HasLow     bool
+	HasHigh    bool
+	LowStrict  bool
+	HighStrict bool
 }
 
 // extractFieldPredicates pulls top-level conjunctive predicates from a decoded
@@ -141,12 +157,26 @@ func extractFieldPredicates(d core.Document) map[string]*secondaryPred {
 							p.Eq = append(p.Eq, op.Value.Array...)
 						}
 					case "$gt", "$gte":
-						if !p.HasLow || core.CompareBSON(op.Value, p.Low) > 0 {
-							p.Low, p.HasLow, p.Range = op.Value, true, true
+						strict := op.Key == "$gt"
+						cmp := 0
+						if p.HasLow {
+							cmp = core.CompareBSON(op.Value, p.Low)
+						}
+						if !p.HasLow || cmp > 0 {
+							p.Low, p.HasLow, p.Range, p.LowStrict = op.Value, true, true, strict
+						} else if cmp == 0 && strict {
+							p.LowStrict = true
 						}
 					case "$lt", "$lte":
-						if !p.HasHigh || core.CompareBSON(op.Value, p.High) < 0 {
-							p.High, p.HasHigh, p.Range = op.Value, true, true
+						strict := op.Key == "$lt"
+						cmp := 0
+						if p.HasHigh {
+							cmp = core.CompareBSON(op.Value, p.High)
+						}
+						if !p.HasHigh || cmp < 0 {
+							p.High, p.HasHigh, p.Range, p.HighStrict = op.Value, true, true, strict
+						} else if cmp == 0 && strict {
+							p.HighStrict = true
 						}
 					}
 				}
@@ -450,11 +480,17 @@ func predMatchesKeyValue(p *secondaryPred, v core.Value) bool {
 		}
 	}
 	if p.Range {
-		if p.HasLow && core.CompareBSON(v, p.Low) < 0 {
-			return false
+		if p.HasLow {
+			cmp := core.CompareBSON(v, p.Low)
+			if cmp < 0 || (cmp == 0 && p.LowStrict) {
+				return false
+			}
 		}
-		if p.HasHigh && core.CompareBSON(v, p.High) > 0 {
-			return false
+		if p.HasHigh {
+			cmp := core.CompareBSON(v, p.High)
+			if cmp > 0 || (cmp == 0 && p.HighStrict) {
+				return false
+			}
 		}
 	}
 	return true

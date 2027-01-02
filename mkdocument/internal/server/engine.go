@@ -148,13 +148,11 @@ func (s *docService) runWriteCommand(ctx context.Context, db, cmd string, docArg
 	return s.runWriteCommandLocked(ctx, db, cmd, docArgs, lower, key)
 }
 
-func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, docArgs core.Document, lower, key string) (protocol.WireDoc, error) {
+func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, docArgs core.Document, lower, key string) (out protocol.WireDoc, outErr error) {
 	if s.node.Disk != nil {
 		s.node.Disk.BeginWriteBatchFor(key)
 	}
 	batchCtx, batch := withWalWriteBatch(ctx, s.node)
-	var reply core.Document
-	var err error
 	defer func() {
 		ferr := batch.waitDurable(batchCtx)
 		if s.node.Disk != nil {
@@ -166,21 +164,12 @@ func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, 
 				ferr = eerr
 			}
 		}
-		if ferr != nil && err == nil {
-			err = ferr
-			reply = nil
+		if ferr != nil && outErr == nil {
+			outErr = ferr
+			out = nil
 		}
 	}()
-	switch lower {
-	case "insert":
-		reply, err = s.cmdInsert(batchCtx, db, cmd, docArgs)
-	case "update":
-		reply, err = s.cmdUpdate(batchCtx, db, cmd, docArgs)
-	case "delete":
-		reply, err = s.cmdDelete(batchCtx, db, cmd, docArgs)
-	case "findandmodify":
-		reply, err = s.cmdFindAndModify(batchCtx, db, cmd, docArgs)
-	}
+	reply, err := s.executeWriteCommand(batchCtx, db, cmd, docArgs, lower)
 	if err != nil {
 		return nil, err
 	}
@@ -188,9 +177,22 @@ func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, 
 	if err != nil {
 		return nil, core.Wrap(core.KindInternal, err, "encode command reply")
 	}
-	return protocol.WireDoc(raw), nil
+	return raw, nil
 }
 
+func (s *docService) executeWriteCommand(ctx context.Context, db, cmd string, docArgs core.Document, lower string) (core.Document, error) {
+	switch lower {
+	case "insert":
+		return s.cmdInsert(ctx, db, cmd, docArgs)
+	case "update":
+		return s.cmdUpdate(ctx, db, cmd, docArgs)
+	case "delete":
+		return s.cmdDelete(ctx, db, cmd, docArgs)
+	case "findandmodify":
+		return s.cmdFindAndModify(ctx, db, cmd, docArgs)
+	}
+	return nil, core.Newf(core.KindUnsupported, "command %q is not supported", cmd)
+}
 func (n *Node) fastDurability() bool {
 	return isFastDurability(n.Config.Durability)
 }
@@ -447,21 +449,65 @@ func (s *docService) commitTransaction(ctx context.Context, sid protocol.Session
 	if t == nil {
 		return nil, core.Newf(core.KindNotFound, "no such transaction for session")
 	}
-	s.walBatchMu.Lock()
-	defer s.walBatchMu.Unlock()
+	var applyErr, endErr, submitErr error
+	var pending []*walCommitPending
 	s.node.writeBarrier.RLock()
-	defer s.node.writeBarrier.RUnlock()
-	for _, c := range t.Cmds {
-		lower := strings.ToLower(c.Cmd)
-		if !isDocWriteCommand(lower) {
-			if _, err := s.executeCommand(ctx, nil, c.DB, c.Cmd, c.Args, lower); err != nil {
-				return nil, err
+	func() {
+		s.walBatchMu.Lock()
+		defer s.walBatchMu.Unlock()
+		var keys []string
+		seen := map[string]bool{}
+		if s.node.Disk != nil {
+			for _, c := range t.Cmds {
+				lower := strings.ToLower(c.Cmd)
+				if !isDocWriteCommand(lower) {
+					continue
+				}
+				coll, _ := docArgString(c.Args, c.Cmd)
+				key := c.DB + "." + coll
+				if !seen[key] {
+					seen[key] = true
+					keys = append(keys, key)
+				}
 			}
-			continue
+			for _, key := range keys {
+				s.node.Disk.BeginWriteBatchFor(key)
+			}
 		}
-		coll, _ := docArgString(c.Args, c.Cmd)
-		if _, err := s.runWriteCommandLocked(ctx, c.DB, c.Cmd, c.Args, lower, c.DB+"."+coll); err != nil {
-			return nil, err
+		batchCtx, batch := withWalWriteBatch(ctx, s.node)
+		for _, c := range t.Cmds {
+			lower := strings.ToLower(c.Cmd)
+			if !isDocWriteCommand(lower) {
+				if _, err := s.executeCommand(ctx, nil, c.DB, c.Cmd, c.Args, lower); err != nil {
+					applyErr = err
+					break
+				}
+				continue
+			}
+			if _, err := s.executeWriteCommand(batchCtx, c.DB, c.Cmd, c.Args, lower); err != nil {
+				applyErr = err
+				break
+			}
+		}
+		// Flush hot-tier batch staging and close the batch window before
+		// enqueueing the WAL records; enqueue order matches apply order.
+		if s.node.Disk != nil {
+			for _, key := range keys {
+				if eerr := s.node.Disk.EndWriteBatchFor(key, true); eerr != nil {
+					endErr = errors.Join(endErr, eerr)
+				}
+			}
+		}
+		pending, submitErr = batch.submit(ctx)
+	}()
+	var waitErr error
+	if submitErr == nil {
+		waitErr = waitWalPending(ctx, s.node, pending)
+	}
+	s.node.writeBarrier.RUnlock()
+	for _, e := range []error{applyErr, endErr, submitErr, waitErr} {
+		if e != nil {
+			return nil, e
 		}
 	}
 	return encodeOK()
@@ -580,15 +626,15 @@ func (s *docService) cmdInsert(ctx context.Context, db, cmd string, docArgs core
 	if !ok || v.Kind != core.KindArray {
 		return nil, core.Newf(core.KindValidation, "insert requires documents array")
 	}
-	ids := make([]core.Value, 0, len(v.Array))
 	if len(v.Array) > 1 {
 		return s.insertBatch(ctx, h, v.Array)
 	}
+	ids := make([]core.Value, 0, len(v.Array))
 	for _, item := range v.Array {
 		if item.Kind != core.KindDocument {
 			return nil, core.Newf(core.KindValidation, "documents entries must be documents")
 		}
-		id, ierr := h.InsertOne(ctx, item.Doc)
+		id, ierr := h.InsertOwned(ctx, item.Doc)
 		if ierr != nil {
 			return nil, ierr
 		}
@@ -606,7 +652,7 @@ func (s *docService) insertBatch(ctx context.Context, h *doc.CollectionHandle, i
 		if item.Kind != core.KindDocument {
 			return nil, core.Newf(core.KindValidation, "documents entries must be documents")
 		}
-		id, ierr := h.InsertOne(ctx, item.Doc)
+		id, ierr := h.InsertOwned(ctx, item.Doc)
 		if ierr != nil {
 			return nil, ierr
 		}
@@ -1047,6 +1093,8 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 	}
 	var parts []keyPart
 	singleField := ""
+	constGroup := false
+	var groupConst core.Value
 	if idVal.Kind == core.KindString && len(idVal.Str) >= 2 && idVal.Str[0] == '$' {
 		groupPath := strings.TrimPrefix(idVal.Str, "$")
 		if groupPath == "" || strings.HasPrefix(groupPath, "$") {
@@ -1054,6 +1102,11 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 		}
 		singleField = groupPath
 		parts = append(parts, keyPart{field: groupPath})
+	} else if idVal.Kind != core.KindDocument || len(idVal.Doc) == 0 {
+		// Constant group key such as {$group: {_id: 1, n: {$sum: 1}}} used by
+		// MongoDB drivers to implement CountDocuments as an aggregation.
+		constGroup = true
+		groupConst = idVal
 	} else if idVal.Kind == core.KindDocument && len(idVal.Doc) > 0 {
 		for _, f := range idVal.Doc {
 			if f.Value.Kind == core.KindString && len(f.Value.Str) >= 2 && f.Value.Str[0] == '$' {
@@ -1137,6 +1190,33 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 			return nil, false, nil
 		}
 	}
+	if constGroup {
+		n, covered, err := h.CountCoveredIndex(ctx, matchDoc)
+		if err != nil {
+			return nil, false, err
+		}
+		if !covered {
+			return nil, false, nil
+		}
+		count := int64(n)
+		doc := core.Document{{Key: "_id", Value: groupConst}}
+		for _, a := range accs {
+			v := core.Value{Kind: core.KindInt32, Int32: int32(count)}
+			if count > math.MaxInt32 {
+				v = core.Value{Kind: core.KindInt64, Int64: count}
+			}
+			doc = append(doc, core.Field{Key: a.name, Value: v})
+		}
+		out := []core.Document{doc}
+		if len(rest) > 0 {
+			rest = append([]query.PipelineStage(nil), rest...)
+			out, err = query.ExecutePipeline(ctx, rest, out, opts)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		return out, true, nil
+	}
 	var required []string
 	for _, part := range parts {
 		if part.isDate {
@@ -1194,6 +1274,10 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 	}
 	var groups []*grp
 	buckets := make(map[uint64][]*grp)
+	scratchDoc := make(core.Document, len(parts))
+	for i := range parts {
+		scratchDoc[i].Key = parts[i].name
+	}
 	for _, row := range rows {
 		var kv core.Value
 		if singleField != "" {
@@ -1202,24 +1286,23 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 				return nil, false, nil
 			}
 		} else {
-			doc := make(core.Document, 0, len(parts))
-			for _, part := range parts {
+			for pi, part := range parts {
 				if part.isDate {
 					ts := row[keyPos[part.datePath]]
 					bucket, ok := truncateTS(ts, part.unit, part.binSize)
 					if !ok {
 						return nil, false, nil
 					}
-					doc = append(doc, core.Field{Key: part.name, Value: bucket})
+					scratchDoc[pi].Value = bucket
 				} else {
 					v := row[keyPos[part.field]]
 					if v.Kind == core.KindArray {
 						return nil, false, nil
 					}
-					doc = append(doc, core.Field{Key: part.name, Value: v})
+					scratchDoc[pi].Value = v
 				}
 			}
-			kv = core.Value{Kind: core.KindDocument, Doc: doc}
+			kv = core.Value{Kind: core.KindDocument, Doc: scratchDoc}
 		}
 		hsh := core.HashValue(kv)
 		var found *grp
@@ -1230,7 +1313,11 @@ func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHan
 			}
 		}
 		if found == nil {
-			found = &grp{key: kv.Clone()}
+			keyCopy := kv.Clone()
+			if singleField == "" {
+				// scratchDoc is reused; clone produces an owned copy already.
+			}
+			found = &grp{key: keyCopy}
 			buckets[hsh] = append(buckets[hsh], found)
 			groups = append(groups, found)
 		}

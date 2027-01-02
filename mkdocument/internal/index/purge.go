@@ -32,13 +32,16 @@ func (m *Manager) RemoveDocument(docID core.DocID) error {
 				delete(idx.entries, key)
 			} else {
 				ne := indexEntry{first: kept[0]}
+				var maxDoc uint64
 				for _, v := range kept {
-					if v.ref.DocID > ne.maxDoc {
-						ne.maxDoc = v.ref.DocID
+					if v.ref.DocID > maxDoc {
+						maxDoc = v.ref.DocID
 					}
 				}
 				if len(kept) > 1 {
-					ne.extra = append([]indexVersion(nil), kept[1:]...)
+					ne.extra = &indexExtra{versions: append([]indexVersion(nil), kept[1:]...), maxDoc: maxDoc}
+				} else if maxDoc > ne.first.ref.DocID {
+					ne.extra = &indexExtra{maxDoc: maxDoc}
 				}
 				idx.entries[key] = ne
 			}

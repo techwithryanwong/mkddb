@@ -586,6 +586,14 @@ func (c *mongoConn) dispatchDoc(doc core.Document) (WireDoc, error) {
 			return reply, nil
 		}
 	}
+	if lower == "getmore" {
+		if reply, handled, gerr := c.tryFastGetMore(db, doc); handled {
+			if gerr != nil {
+				return errorReplyDoc(c.decorateError(cmd, doc, gerr)), nil
+			}
+			return reply, nil
+		}
+	}
 	var replyDoc core.Document
 	var err error
 	if docIsTransactional(doc) {

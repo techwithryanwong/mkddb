@@ -249,6 +249,40 @@ python3 bench/workloads/phase3_proof.py
 ./scripts/bench-compare.sh --validate bench/results/2027-01-01-phase3-proof.json
 ```
 
+## Performance plan 2 verification (2027-01-01 host, tight-memory profile)
+
+After the committed matrix, plan 2 targeted container memory, logging batch
+write contention, remaining logging query paths, balanced transaction fsync
+latency, allocation retention, and disk footprint. Details and the full
+change list are in `docs/PERFORMANCE_PLAN_2.md`. Measured single-run sanity
+checks on the same host (fresh `--scale 0.04` seed, 50 warmup + 1000 ops,
+`GOGC=100 GOMEMLIMIT=900MiB` on mkdocument, `--background-maintenance=false`;
+host noise from other workloads makes these indicative rather than a
+replacement for a 5-run container matrix):
+
+| Check | 2027-01-01 matrix | Plan 2 tight profile |
+|---|---:|---:|
+| Logging fast c=1 wall | 27.17 s (GOGC400/8GiB) / ~40 s @850 MiB | **20.45 s** |
+| Logging fast c=1 RSS | 3.55 GB (GOGC400/8GiB) / 1.13 GB @850 MiB | **~0.96–0.98 GB** |
+| Logging fast c=1 median per-op ratio vs committed Mongo c=1 baseline | 0.913× | **1.016×** (single run) |
+| Logging balanced c=1 median per-op ratio | 0.921× | **1.164×** (single run; RSS ~1.01–1.03 GB, wall 41.4 s) |
+| Logging disk (seed + c=1) | 887–888 MB | **482 MB** |
+| Reddit balanced c=16 wall | 10.24–10.54 s | **2.17 s** |
+
+Key per-operation improvements in the logging tight profile: strict `$lt`/`$gt`
+index bounds and raw `getMore` replies cut `host_metric_range_query` from
+11.4 ms to ~2.0 ms (1.54× Mongo); absent-field filter pruning makes
+`request_volume_per_hour_by_service` and `audit_failures_by_action` return in
+~0.3 ms; `ingest_metrics_batch` dropped from 103.6 ms to ~88.6 ms mean
+(123→77 ms in a low-GC host run) after removing the O(n²) `usedBits` bitmap
+reallocation and per-document page rewrites; `service_log_tail` is 3.2–3.7 ms
+and `list_services_and_loggers` ~76–86 ms (still below Mongo parity).
+`error_rate_per_minute` remains ~13–15 ms (~0.2× Mongo) due to per-row key
+decode/group state; balanced c=1 wall and ~1.0 GB RSS are still slightly above
+the strict 1 GiB container target, and hot-slot padding still keeps logging
+disk at 482 MB (no document-body compression yet). The Linux 1 vCPU/1 GiB
+reference-container matrix remains pending.
+
 ## Notes / open reference gates
 
 - Host numbers above validate correctness and give a baseline for regression

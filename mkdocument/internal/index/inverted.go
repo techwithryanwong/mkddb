@@ -44,6 +44,7 @@ type InvertedIndex struct {
 	live           sync.Map // docID -> *liveTextDoc
 	liveCount      atomic.Int64
 	gens           map[uint64]uint64
+	textIntern     map[string]string
 	fieldTokenSum  []uint64
 	tombstones     uint64
 	merges         uint64
@@ -54,11 +55,94 @@ type InvertedIndex struct {
 }
 
 type liveTextDoc struct {
-	ref  DocRef
-	gen  uint64
-	lang string
-	lens []uint32
-	text map[int]string
+	ref   DocRef
+	gen   uint64
+	lang  string
+	lens  [2]uint32
+	texts [2]string
+	more  *liveTextDocMore
+}
+
+// liveTextDocMore holds per-field token counts and original text for indexes
+// with more than two fields. Most full-text indexes use one or two fields, so
+// the common case avoids both a map and a slice allocation per document.
+type liveTextDocMore struct {
+	lens  []uint32
+	texts []string
+}
+
+func (d *liveTextDoc) lenAt(field int) uint32 {
+	if d.more != nil {
+		if field >= 0 && field < len(d.more.lens) {
+			return d.more.lens[field]
+		}
+		return 0
+	}
+	if field >= 0 && field < len(d.lens) {
+		return d.lens[field]
+	}
+	return 0
+}
+
+func (d *liveTextDoc) setLen(field int, n uint32) {
+	if d.more != nil {
+		if field >= 0 && field < len(d.more.lens) {
+			d.more.lens[field] = n
+		}
+		return
+	}
+	if field >= 0 && field < len(d.lens) {
+		d.lens[field] = n
+	}
+}
+
+func (d *liveTextDoc) textAt(field int) string {
+	if d.more != nil {
+		if field >= 0 && field < len(d.more.texts) {
+			return d.more.texts[field]
+		}
+		return ""
+	}
+	if field >= 0 && field < len(d.texts) {
+		return d.texts[field]
+	}
+	return ""
+}
+
+func (d *liveTextDoc) setText(field int, text string) {
+	if d.more != nil {
+		if field >= 0 && field < len(d.more.texts) {
+			d.more.texts[field] = text
+		}
+		return
+	}
+	if field >= 0 && field < len(d.texts) {
+		d.texts[field] = text
+	}
+}
+
+func (d *liveTextDoc) eachText(fn func(field int, text string)) {
+	if d.more != nil {
+		for field, text := range d.more.texts {
+			fn(field, text)
+		}
+		return
+	}
+	for field, text := range d.texts {
+		fn(field, text)
+	}
+}
+
+func (d *liveTextDoc) eachLen(fn func(field int, n uint32)) {
+	if d.more != nil {
+		for field, n := range d.more.lens {
+			fn(field, n)
+		}
+		return
+	}
+	for field, n := range d.lens {
+		fn(field, n)
+	}
 }
 
 type postingKey struct {
@@ -398,7 +482,7 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 		}
 		idf := math.Log(1 + (float64(nDocs-d)+0.5)/(float64(d)+0.5))
 		tff := float64(tf)
-		dl := float64(live.lens[field])
+		dl := float64(live.lenAt(field))
 		avgdl := float64(tokenSum[field]) / float64(nDocs)
 		if avgdl <= 0 {
 			avgdl = 1
@@ -590,13 +674,13 @@ func sortedSetKeys(m map[string]struct{}) []string {
 
 func (i *InvertedIndex) highlightLocked(live *liveTextDoc, terms map[string]struct{}, lang string) map[string]string {
 	out := make(map[string]string)
-	for field, text := range live.text {
+	live.eachText(func(field int, text string) {
 		if field < 0 || field >= len(i.fields) || strings.TrimSpace(text) == "" {
-			continue
+			return
 		}
 		spans := rawTokenSpans(text)
 		if len(spans) == 0 {
-			continue
+			return
 		}
 		var b strings.Builder
 		last := 0
@@ -621,7 +705,7 @@ func (i *InvertedIndex) highlightLocked(live *liveTextDoc, terms map[string]stru
 		if changed {
 			out[i.fields[field]] = b.String()
 		}
-	}
+	})
 	return out
 }
 
@@ -665,13 +749,13 @@ func (i *InvertedIndex) removeLocked(doc DocRef) {
 	if live == nil {
 		return
 	}
-	for f, n := range live.lens {
+	live.eachLen(func(f int, n uint32) {
 		if uint64(n) <= i.fieldTokenSum[f] {
 			i.fieldTokenSum[f] -= uint64(n)
 		} else {
 			i.fieldTokenSum[f] = 0
 		}
-	}
+	})
 	if _, loaded := i.live.LoadAndDelete(doc.DocID); loaded {
 		i.liveCount.Add(-1)
 	}
@@ -834,18 +918,31 @@ func (i *InvertedIndex) addFieldsLocked(doc DocRef, fields map[string]string, la
 	}
 	gen := i.gens[doc.DocID] + 1
 	i.gens[doc.DocID] = gen
-	live := &liveTextDoc{
-		ref:  doc,
-		gen:  gen,
-		lang: lang,
-		lens: make([]uint32, len(i.fields)),
-		text: make(map[int]string, len(i.fields)),
+	live := &liveTextDoc{ref: doc, gen: gen, lang: lang}
+	if len(i.fields) > 2 {
+		live.more = &liveTextDocMore{
+			lens:  make([]uint32, len(i.fields)),
+			texts: make([]string, len(i.fields)),
+		}
 	}
+	if i.textIntern == nil {
+		i.textIntern = make(map[string]string)
+	}
+	const maxInternEntries = 4096
+	const maxInternLen = 128
 	for _, af := range analyzed {
 		idx := af.idx
-		live.lens[idx] = uint32(len(af.tokens))
+		live.setLen(idx, uint32(len(af.tokens)))
 		i.fieldTokenSum[idx] += uint64(len(af.tokens))
-		live.text[idx] = af.text
+		text := af.text
+		if len(text) > 0 && len(text) <= maxInternLen && len(i.textIntern) < maxInternEntries {
+			if canon, ok := i.textIntern[text]; ok {
+				text = canon
+			} else {
+				i.textIntern[text] = text
+			}
+		}
+		live.setText(idx, text)
 		for _, term := range af.order {
 			key := postingKey{term: term, field: idx}
 			byDoc := i.mem.postings[key]
@@ -1576,9 +1673,9 @@ func (i *InvertedIndex) Stats() IndexStats {
 	}
 	i.live.Range(func(_, v any) bool {
 		live := v.(*liveTextDoc)
-		for _, text := range live.text {
+		live.eachText(func(_ int, text string) {
 			bytes += uint64(len(text))
-		}
+		})
 		return true
 	})
 	return IndexStats{

@@ -1242,18 +1242,8 @@ func verifyCollectionIndexes(collDir, qualified string, manifest *storage.Manife
 }
 
 func verifyIndexSnapshot(raw []byte) error {
-	var env struct {
-		Checksum uint32          `json:"Checksum"`
-		Data     json.RawMessage `json:"Data"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
+	if err := index.VerifySnapshotBlob(raw); err != nil {
 		return err
-	}
-	if len(env.Data) == 0 {
-		return fmt.Errorf("snapshot payload is empty")
-	}
-	if storage.Checksum(env.Data) != env.Checksum {
-		return fmt.Errorf("snapshot checksum mismatch")
 	}
 	return nil
 }

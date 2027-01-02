@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
@@ -103,11 +104,14 @@ type CollectionHandle struct {
 	Commit func(DocumentChange, []byte) error
 	// CommitCtx is the context-aware variant used by the server so a write
 	// command can batch WAL appends/fsyncs across documents.
-	CommitCtx func(context.Context, DocumentChange, []byte) error
-	mu        sync.RWMutex
-	ready     bool
-	nextID    core.DocID
-	primary   map[string]core.DocID
+	CommitCtx  func(context.Context, DocumentChange, []byte) error
+	mu         sync.RWMutex
+	ready      bool
+	nextID     core.DocID
+	primary    map[string]core.DocID
+	primaryOID oidMap
+	fieldMu    sync.Mutex
+	fields     atomic.Pointer[map[string]struct{}]
 
 	stripes [writeStripes]sync.Mutex
 
@@ -137,6 +141,8 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 		return core.Newf(core.KindValidation, "collection has no document store")
 	}
 	primary := make(map[string]core.DocID)
+	var primaryOID oidMap
+	fields := make(map[string]struct{})
 	var last core.DocID
 	var version uint64
 	err := h.Store.ScanDocs(h.Name, storage.SnapshotTS(math.MaxUint64), func(r storage.DocRecord) error {
@@ -150,15 +156,25 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		for _, f := range document {
+			fields[f.Key] = struct{}{}
+		}
 		id, ok := codec.Get(document, "_id")
 		if !ok {
 			return core.Newf(core.KindCorrupt, "document %d has no _id", r.DocID)
 		}
-		key := core.CanonicalKey(id)
-		if _, exists := primary[key]; exists {
-			return core.Newf(core.KindCorrupt, "duplicate persisted _id")
+		if id.Kind == core.KindObjectIDValue {
+			if _, exists := primaryOID.Get(id.OID); exists {
+				return core.Newf(core.KindCorrupt, "duplicate persisted _id")
+			}
+			primaryOID.Set(id.OID, r.DocID)
+		} else {
+			key := core.CanonicalKey(id)
+			if _, exists := primary[key]; exists {
+				return core.Newf(core.KindCorrupt, "duplicate persisted _id")
+			}
+			primary[key] = r.DocID
 		}
-		primary[key] = r.DocID
 		last = max(last, r.DocID)
 		version = max(version, r.Version)
 		return nil
@@ -182,7 +198,8 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 		}
 		version = max(version, high)
 	}
-	h.primary, h.nextID, h.version, h.ready = primary, last, version, true
+	h.primary, h.primaryOID, h.nextID, h.version, h.ready = primary, primaryOID, last, version, true
+	h.fields.Store(&fields)
 	return nil
 }
 
@@ -290,11 +307,20 @@ func (h *CollectionHandle) lookupPrimary(id core.Value) (core.DocID, bool) {
 }
 
 func (h *CollectionHandle) lookupPrimaryLocked(id core.Value) (core.DocID, bool) {
+	if id.Kind == core.KindObjectIDValue {
+		return h.primaryOID.Get(id.OID)
+	}
 	docID, ok := h.primary[core.CanonicalKey(id)]
 	return docID, ok
 }
 
 func (h *CollectionHandle) addPrimary(id core.Value, docID core.DocID) {
+	if id.Kind == core.KindObjectIDValue {
+		h.mu.Lock()
+		h.primaryOID.Set(id.OID, docID)
+		h.mu.Unlock()
+		return
+	}
 	key := core.CanonicalKey(id)
 	h.mu.Lock()
 	if h.primary == nil {
@@ -315,12 +341,131 @@ func (h *CollectionHandle) nextDocID() (core.DocID, error) {
 }
 
 func (h *CollectionHandle) removePrimary(id core.Value, docID core.DocID) {
+	if id.Kind == core.KindObjectIDValue {
+		h.mu.Lock()
+		if cur, ok := h.primaryOID.Get(id.OID); ok && cur == docID {
+			h.primaryOID.Delete(id.OID)
+		}
+		h.mu.Unlock()
+		return
+	}
 	key := core.CanonicalKey(id)
 	h.mu.Lock()
 	if cur, ok := h.primary[key]; ok && cur == docID {
 		delete(h.primary, key)
 	}
 	h.mu.Unlock()
+}
+
+// noteDocumentFields records top-level field names seen in stored documents so
+// filters on a never-present field can short-circuit without scanning.
+func (h *CollectionHandle) noteDocumentFields(document core.Document) {
+	if document == nil {
+		return
+	}
+	cur := h.fields.Load()
+	if cur != nil {
+		all := true
+		for _, f := range document {
+			if _, ok := (*cur)[f.Key]; !ok {
+				all = false
+				break
+			}
+		}
+		if all {
+			return
+		}
+	}
+	h.fieldMu.Lock()
+	defer h.fieldMu.Unlock()
+	cur = h.fields.Load()
+	next := make(map[string]struct{}, len(document)+8)
+	if cur != nil {
+		for k := range *cur {
+			next[k] = struct{}{}
+		}
+	}
+	for _, f := range document {
+		next[f.Key] = struct{}{}
+	}
+	h.fields.Store(&next)
+}
+
+func predicateImpossibleOnMissing(v core.Value) bool {
+	if v.Kind == core.KindNull {
+		return false
+	}
+	if v.Kind == core.KindDocument && isOperatorDoc(v.Doc) {
+		if len(v.Doc) == 0 {
+			return false
+		}
+		for _, op := range v.Doc {
+			switch op.Key {
+			case "$eq":
+				if op.Value.Kind == core.KindNull {
+					return false
+				}
+			case "$gt", "$gte", "$lt", "$lte":
+				if op.Value.Kind == core.KindNull {
+					return false
+				}
+			case "$in":
+				if op.Value.Kind != core.KindArray || len(op.Value.Array) == 0 {
+					return false
+				}
+				for _, e := range op.Value.Array {
+					if e.Kind == core.KindNull {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
+func filterRequiresAbsentField(document core.Document, hasField func(string) bool) bool {
+	for _, f := range document {
+		if f.Key == "$and" && f.Value.Kind == core.KindArray {
+			for _, el := range f.Value.Array {
+				if el.Kind == core.KindDocument && filterRequiresAbsentField(el.Doc, hasField) {
+					return true
+				}
+			}
+			continue
+		}
+		if len(f.Key) == 0 || f.Key[0] == '$' {
+			continue
+		}
+		top := f.Key
+		if i := strings.IndexByte(top, '.'); i >= 0 {
+			top = top[:i]
+		}
+		if hasField(top) {
+			continue
+		}
+		if predicateImpossibleOnMissing(f.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *CollectionHandle) filterImpossible(filter *Filter) bool {
+	if filter == nil || filter.FilterDoc == nil || len(*filter.FilterDoc) == 0 {
+		return false
+	}
+	fields := h.fields.Load()
+	if fields == nil {
+		return false
+	}
+	return filterRequiresAbsentField(*filter.FilterDoc, func(name string) bool {
+		_, ok := (*fields)[name]
+		return ok
+	})
 }
 
 type equalityField struct {
@@ -508,6 +653,61 @@ func (h *CollectionHandle) secondaryLookupReader(reader SecondaryIndexReader, fi
 	return h.refsToRecordReader(refs, snapshot)
 }
 
+// expandGapBounds splits a range scan over an unconstrained middle/leading key
+// into one constrained range per distinct value when that key has low
+// cardinality (for example level in (service, level, ts)). Lexicographic range
+// bounds alone cannot constrain a trailing ts range when an earlier key is
+// MinKey..MaxKey; branching restores index selectivity without fetching docs.
+func (h *CollectionHandle) expandGapBounds(reader SecondaryIndexReader, plan *secondaryPlan, preds map[string]*secondaryPred, snapshot storage.SnapshotTS) []secondaryBounds {
+	rdr, ok := reader.(RangeDistinctIndexReader)
+	if !ok || len(plan.Index.Keys) == 0 {
+		return nil
+	}
+	meaningful := func(p *secondaryPred) bool {
+		return p != nil && (len(p.Eq) > 0 || p.Range)
+	}
+	last := -1
+	for i, k := range plan.Index.Keys {
+		if meaningful(preds[k.Path]) {
+			last = i
+		}
+	}
+	if last <= 0 {
+		return nil
+	}
+	var gaps []int
+	for i := 0; i < last; i++ {
+		if !meaningful(preds[plan.Index.Keys[i].Path]) {
+			gaps = append(gaps, i)
+		}
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	branches := []secondaryBounds{{
+		Lo: append([]core.Value(nil), plan.Lo...),
+		Hi: append([]core.Value(nil), plan.Hi...),
+	}}
+	const maxBranches = 64
+	for _, gap := range gaps {
+		vals, ok, err := rdr.DistinctFieldValuesInRange(plan.Index.Name, gap, plan.Lo, plan.Hi, uint64(snapshot), maxBranches)
+		if err != nil || !ok || len(vals) == 0 || len(branches)*len(vals) > maxBranches {
+			return nil
+		}
+		next := make([]secondaryBounds, 0, len(branches)*len(vals))
+		for _, b := range branches {
+			for _, v := range vals {
+				lo := append([]core.Value(nil), b.Lo...)
+				hi := append([]core.Value(nil), b.Hi...)
+				lo[gap], hi[gap] = v, v
+				next = append(next, secondaryBounds{Lo: lo, Hi: hi})
+			}
+		}
+		branches = next
+	}
+	return branches
+}
+
 func (h *CollectionHandle) lookupPlanEntries(reader SecondaryIndexReader, plan *secondaryPlan, preds map[string]*secondaryPred, snapshot storage.SnapshotTS, decodeKeys bool) ([]SecondaryDocEntry, error) {
 	entryReader, ok := reader.(SecondaryEntryReader)
 	if !ok {
@@ -523,6 +723,7 @@ func (h *CollectionHandle) lookupPlanEntries(reader SecondaryIndexReader, plan *
 			constraints = append(constraints, SecondaryKeyConstraint{
 				Field: i, Eq: p.Eq, Range: p.Range,
 				Low: p.Low, High: p.High, HasLow: p.HasLow, HasHigh: p.HasHigh,
+				LowStrict: p.LowStrict, HighStrict: p.HighStrict,
 			})
 		}
 		var entries []SecondaryDocEntry
@@ -555,6 +756,15 @@ func (h *CollectionHandle) lookupPlanEntries(reader SecondaryIndexReader, plan *
 				entries, err = entryReader.SecondaryLookupEqEntries(plan.Index.Name, plan.Values, uint64(snapshot))
 			}
 		case plan.Range || len(plan.Lo) > 0 || len(plan.Hi) > 0:
+			branches := h.expandGapBounds(reader, plan, preds, snapshot)
+			if len(branches) > 0 {
+				for _, b := range branches {
+					if lerr := lookupRange(b.Lo, b.Hi); lerr != nil {
+						return nil, lerr
+					}
+				}
+				break
+			}
 			if err = lookupRange(plan.Lo, plan.Hi); err != nil {
 				return nil, err
 			}
@@ -596,7 +806,7 @@ func (h *CollectionHandle) lookupPlanEntries(reader SecondaryIndexReader, plan *
 	return entries, err
 }
 
-func (h *CollectionHandle) orderedIndexNext(reader SecondaryIndexReader, filterDoc core.Document, snapshot storage.SnapshotTS, sortSpec *SortSpec) (func() (storage.DocRecord, error), error) {
+func (h *CollectionHandle) orderedIndexNext(reader SecondaryIndexReader, filterDoc core.Document, snapshot storage.SnapshotTS, sortSpec *SortSpec, limit int) (func() (storage.DocRecord, error), error) {
 	oc, ok := reader.(OrderedConstrainedEntryReader)
 	if !ok || sortSpec == nil || len(sortSpec.Keys) == 0 {
 		return nil, nil
@@ -671,9 +881,20 @@ func (h *CollectionHandle) orderedIndexNext(reader SecondaryIndexReader, filterD
 			constraints = append(constraints, SecondaryKeyConstraint{
 				Field: i, Eq: p.Eq, Range: p.Range,
 				Low: p.Low, High: p.High, HasLow: p.HasLow, HasHigh: p.HasHigh,
+				LowStrict: p.LowStrict, HighStrict: p.HighStrict,
 			})
 		}
-		entries, err := oc.SecondaryLookupRangeEntriesConstrainedOrdered(idx.Name, plan.Lo, plan.Hi, uint64(snapshot), constraints, false, rev)
+		var entries []SecondaryDocEntry
+		var err error
+		if limit > 0 {
+			if loc, ok := reader.(LimitedOrderedConstrainedEntryReader); ok {
+				entries, err = loc.SecondaryLookupRangeEntriesConstrainedOrderedLimit(idx.Name, plan.Lo, plan.Hi, uint64(snapshot), constraints, false, rev, limit)
+			} else {
+				entries, err = oc.SecondaryLookupRangeEntriesConstrainedOrdered(idx.Name, plan.Lo, plan.Hi, uint64(snapshot), constraints, false, rev)
+			}
+		} else {
+			entries, err = oc.SecondaryLookupRangeEntriesConstrainedOrdered(idx.Name, plan.Lo, plan.Hi, uint64(snapshot), constraints, false, rev)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -697,6 +918,49 @@ func (h *CollectionHandle) orderedIndexNext(reader SecondaryIndexReader, filterD
 		return h.refsToRecordReaderLazy(refs, snapshot), nil
 	}
 	return nil, nil
+}
+
+// CountCoveredIndex counts simple-range filter matches from a covering index
+// without decoding key values or materializing documents. It returns
+// covered=false when the filter is not index-safe or no index covers it.
+func (h *CollectionHandle) CountCoveredIndex(ctx context.Context, filterDoc core.Document) (uint64, bool, error) {
+	if h.TimeSeries != nil {
+		return 0, false, nil
+	}
+	if !filterIsSimpleRange(filterDoc) {
+		return 0, false, nil
+	}
+	if err := h.ensureReady(ctx); err != nil {
+		return 0, false, err
+	}
+	reader := h.Hooks.IndexRead
+	if reader == nil {
+		return 0, false, nil
+	}
+	if _, ok := reader.(SecondaryEntryReader); !ok {
+		return 0, false, nil
+	}
+	preds := extractFieldPredicates(filterDoc)
+	if len(preds) == 0 {
+		return 0, false, nil
+	}
+	plan := chooseCoveringIndex(reader.SecondaryIndexes(), preds, nil)
+	if plan == nil {
+		return 0, false, nil
+	}
+	snapshot := storage.SnapshotTS(h.snapshotVersion())
+	entries, err := h.lookupPlanEntries(reader, plan, preds, snapshot, false)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(entries) == 0 {
+		return 0, true, nil
+	}
+	seen := make(map[core.DocID]struct{}, len(entries))
+	for _, e := range entries {
+		seen[e.DocID] = struct{}{}
+	}
+	return uint64(len(seen)), true, nil
 }
 
 // ScanCoveredIndex entries for an index that covers all filter paths plus the
@@ -856,7 +1120,14 @@ func (h *CollectionHandle) refsToRecordReader(refs []SecondaryDocRef, snapshot s
 }
 
 func (h *CollectionHandle) InsertOne(ctx context.Context, d core.Document) (core.Value, error) {
-	return h.insert(ctx, d)
+	return h.insert(ctx, d, false)
+}
+
+// InsertOwned inserts d when the caller transfers ownership of the decoded
+// document. It avoids cloning input that protocol handlers already own and
+// never mutated after decoding.
+func (h *CollectionHandle) InsertOwned(ctx context.Context, d core.Document) (core.Value, error) {
+	return h.insert(ctx, d, true)
 }
 
 // InsertMany inserts documents in slice order. On failure an ordered insert
@@ -870,7 +1141,7 @@ func (h *CollectionHandle) InsertMany(ctx context.Context, docs []core.Document,
 	var result WriteResult
 	var firstErr error
 	for _, d := range docs {
-		id, err := h.insert(ctx, d)
+		id, err := h.insert(ctx, d, false)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -888,7 +1159,7 @@ func (h *CollectionHandle) InsertMany(ctx context.Context, docs []core.Document,
 	return result, firstErr
 }
 
-func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Value, error) {
+func (h *CollectionHandle) insert(ctx context.Context, d core.Document, owned bool) (core.Value, error) {
 	if h.TimeSeries != nil {
 		return h.TimeSeries.insert(ctx, d)
 	}
@@ -898,9 +1169,19 @@ func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Va
 	if err := h.ensureReady(ctx); err != nil {
 		return core.Value{}, err
 	}
-	d = d.Clone()
-	if d == nil {
-		d = core.Document{}
+	if !owned {
+		// Inserts never mutate nested values; a shallow top-level copy is
+		// enough to preserve the caller's document and avoids deep-cloning
+		// every nested document/array/string. Reserve capacity for _id/_sv.
+		if d == nil {
+			d = make(core.Document, 0, 2)
+		} else {
+			cp := make(core.Document, len(d), len(d)+2)
+			copy(cp, d)
+			d = cp
+		}
+	} else if d == nil {
+		d = make(core.Document, 0, 2)
 	}
 	id, ok := codec.Get(d, "_id")
 	if !ok {
@@ -946,6 +1227,7 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 			version = h.Hooks.Schema.Current()
 		}
 		after = setSchemaVersion(after, version)
+		h.noteDocumentFields(after)
 		action := security.ActionUpdate
 		if before == nil {
 			action = security.ActionInsert
@@ -1059,6 +1341,7 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if err != nil {
 		return nil, err
 	}
+	impossibleFilter := h.filterImpossible(policy) || h.filterImpossible(userFilter)
 	var selectFields map[string]bool
 	projFields := map[string]bool(nil)
 	if projection != nil {
@@ -1089,30 +1372,38 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	}
 	snapshot := storage.SnapshotTS(h.snapshotVersion())
 	var next func() (storage.DocRecord, error)
-	id, hasID := filterID(userFilter)
-	if !hasID && userFilter != nil && userFilter.FilterDoc != nil {
-		if preds := extractFieldPredicates(*userFilter.FilterDoc); preds["_id"] != nil && len(preds["_id"].Eq) == 1 {
-			id, hasID = preds["_id"].Eq[0], true
-		}
-	}
 	sortSatisfied := false
-	if hasID {
-		next, err = h.indexLookupReader(id, snapshot)
-	} else if reader := h.Hooks.IndexRead; reader != nil && opts.FilterDoc != nil {
-		if !sortSpec.IsEmpty() && reader != nil {
-			next, err = h.orderedIndexNext(reader, *opts.FilterDoc, snapshot, sortSpec)
-			if err == nil && next != nil {
-				sortSatisfied = true
+	if impossibleFilter {
+		next = eofRecordReader()
+	} else {
+		id, hasID := filterID(userFilter)
+		if !hasID && userFilter != nil && userFilter.FilterDoc != nil {
+			if preds := extractFieldPredicates(*userFilter.FilterDoc); preds["_id"] != nil && len(preds["_id"].Eq) == 1 {
+				id, hasID = preds["_id"].Eq[0], true
 			}
 		}
-		if next == nil && err == nil {
-			next, err = h.secondaryLookupReader(reader, *opts.FilterDoc, snapshot, int(opts.Limit))
-		}
-		if err == nil && next == nil {
+		if hasID {
+			next, err = h.indexLookupReader(id, snapshot)
+		} else if reader := h.Hooks.IndexRead; reader != nil && opts.FilterDoc != nil {
+			if !sortSpec.IsEmpty() && reader != nil {
+				ordLimit := int(opts.Limit)
+				if ordLimit > 0 && opts.Skip > 0 && opts.Skip < uint64(math.MaxInt32) {
+					ordLimit += int(opts.Skip)
+				}
+				next, err = h.orderedIndexNext(reader, *opts.FilterDoc, snapshot, sortSpec, ordLimit)
+				if err == nil && next != nil {
+					sortSatisfied = true
+				}
+			}
+			if next == nil && err == nil {
+				next, err = h.secondaryLookupReader(reader, *opts.FilterDoc, snapshot, int(opts.Limit))
+			}
+			if err == nil && next == nil {
+				next, err = h.recordsAfter(snapshot, 0)
+			}
+		} else {
 			next, err = h.recordsAfter(snapshot, 0)
 		}
-	} else {
-		next, err = h.recordsAfter(snapshot, 0)
 	}
 	if err != nil {
 		return nil, err
@@ -1440,7 +1731,7 @@ func (h *CollectionHandle) UpdateOneWithOptions(ctx context.Context, filter *Fil
 			if err != nil {
 				return WriteResult{}, err
 			}
-			id, err := h.insert(ctx, after)
+			id, err := h.insert(ctx, after, true)
 			if err != nil {
 				return WriteResult{}, err
 			}
@@ -1755,12 +2046,21 @@ func (h *CollectionHandle) DeleteMany(ctx context.Context, filter *Filter) (Writ
 }
 
 func (h *CollectionHandle) CountDocuments(ctx context.Context, filter *Filter) (uint64, error) {
-	if filter != nil && filter.FilterDoc != nil && h.Hooks.IndexRead != nil {
+	if filter != nil && filter.FilterDoc != nil {
+		if err := h.ensureReady(ctx); err != nil {
+			return 0, err
+		}
 		authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
 		if err != nil {
 			return 0, err
 		}
+		if h.filterImpossible(authorized) || h.filterImpossible(filter) {
+			return 0, nil
+		}
 		if authorized.FilterDoc != nil && filterIsSimpleRange(*authorized.FilterDoc) {
+			if n, covered, serr := h.CountCoveredIndex(ctx, *authorized.FilterDoc); serr == nil && covered {
+				return n, nil
+			}
 			if _, rows, covered, serr := h.ScanCoveredIndex(ctx, *authorized.FilterDoc, nil); serr == nil && covered {
 				return uint64(len(rows)), nil
 			}
@@ -2233,7 +2533,7 @@ func (h *CollectionHandle) ReplaceOneWithOptions(ctx context.Context, filter *Fi
 					}
 				}
 			}
-			id, err := h.insert(ctx, after)
+			id, err := h.insert(ctx, after, true)
 			if err != nil {
 				return WriteResult{}, err
 			}

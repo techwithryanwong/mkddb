@@ -173,6 +173,14 @@ func (a *indexQueryAdapter) DistinctIndexValues(name string, field int, snapshot
 	return a.manager.DistinctIndexValues(name, field, snapshot)
 }
 
+func (a *indexQueryAdapter) DistinctFieldValuesInRange(name string, field int, lo, hi []core.Value, snapshot uint64, maxValues int) ([]core.Value, bool, error) {
+	loKey, hiKey, _, err := a.rangeKeys(name, lo, hi)
+	if err != nil || len(loKey.Bytes) == 0 || len(hiKey.Bytes) == 0 {
+		return nil, false, err
+	}
+	return a.manager.DistinctFieldValuesInRange(name, field, loKey.Bytes, hiKey.Bytes, snapshot, maxValues)
+}
+
 func (a *indexQueryAdapter) SecondaryScanAllEntries(name string, snapshot uint64) ([]doc.SecondaryDocEntry, error) {
 	idx, ok := a.manager.GetIndex(name)
 	if !ok {
@@ -221,13 +229,15 @@ func (a *indexQueryAdapter) scanEntries(name string, idx index.Index, lo, hi *in
 }
 
 type encodedConstraint struct {
-	field  int
-	hasEq  bool
-	eq     map[string]struct{}
-	hasLo  bool
-	hasHi  bool
-	lo, hi []byte
-	ranged bool
+	field    int
+	hasEq    bool
+	eq       map[string]struct{}
+	hasLo    bool
+	hasHi    bool
+	loStrict bool
+	hiStrict bool
+	lo, hi   []byte
+	ranged   bool
 }
 
 func encodeFieldBytes(v core.Value, dir index.SortDir) []byte {
@@ -271,9 +281,11 @@ func buildKeyMatcher(dirs []index.SortDir, constraints []doc.SecondaryKeyConstra
 				if desc {
 					ec.hasHi = true
 					ec.hi = b
+					ec.hiStrict = c.LowStrict
 				} else {
 					ec.hasLo = true
 					ec.lo = b
+					ec.loStrict = c.LowStrict
 				}
 			}
 			if c.HasHigh {
@@ -285,13 +297,16 @@ func buildKeyMatcher(dirs []index.SortDir, constraints []doc.SecondaryKeyConstra
 				if desc {
 					ec.hasLo = true
 					ec.lo = b
+					ec.loStrict = c.HighStrict
 				} else {
 					ec.hasHi = true
 					ec.hi = b
+					ec.hiStrict = c.HighStrict
 				}
 			}
 			if ec.hasLo && ec.hasHi && bytes.Compare(ec.lo, ec.hi) > 0 {
 				ec.lo, ec.hi = ec.hi, ec.lo
+				ec.loStrict, ec.hiStrict = ec.hiStrict, ec.loStrict
 			}
 		}
 		if ec.hasEq || ec.hasLo || ec.hasHi {
@@ -313,11 +328,17 @@ func buildKeyMatcher(dirs []index.SortDir, constraints []doc.SecondaryKeyConstra
 					return false
 				}
 			}
-			if ec.hasLo && bytes.Compare(seg, ec.lo) < 0 {
-				return false
+			if ec.hasLo {
+				cmp := bytes.Compare(seg, ec.lo)
+				if cmp < 0 || (cmp == 0 && ec.loStrict) {
+					return false
+				}
 			}
-			if ec.hasHi && bytes.Compare(seg, ec.hi) > 0 {
-				return false
+			if ec.hasHi {
+				cmp := bytes.Compare(seg, ec.hi)
+				if cmp > 0 || (cmp == 0 && ec.hiStrict) {
+					return false
+				}
 			}
 		}
 		return true
@@ -329,7 +350,35 @@ func (a *indexQueryAdapter) scanEntriesFiltered(idx index.Index, lo, hi *index.I
 }
 
 func (a *indexQueryAdapter) scanEntriesFilteredOrdered(idx index.Index, lo, hi *index.IndexKey, dirs []index.SortDir, snapshot uint64, constraints []doc.SecondaryKeyConstraint, decodeKeys bool, reverse bool) ([]doc.SecondaryDocEntry, error) {
+	return a.scanEntriesFilteredOrderedLimit(idx, lo, hi, dirs, snapshot, constraints, decodeKeys, reverse, 0)
+}
+
+func (a *indexQueryAdapter) scanEntriesFilteredOrderedLimit(idx index.Index, lo, hi *index.IndexKey, dirs []index.SortDir, snapshot uint64, constraints []doc.SecondaryKeyConstraint, decodeKeys bool, reverse bool, limit int) ([]doc.SecondaryDocEntry, error) {
 	matcher := buildKeyMatcher(dirs, constraints)
+	if limit > 0 {
+		if scanner, ok := idx.(interface {
+			ScanRangeLimitAt(lo, hi *index.IndexKey, reverse bool, snapshot uint64, visit func(index.IndexKey, index.DocRef) (bool, error)) error
+		}); ok {
+			var out []doc.SecondaryDocEntry
+			if limit > 1024 {
+				out = make([]doc.SecondaryDocEntry, 0, 1024)
+			} else {
+				out = make([]doc.SecondaryDocEntry, 0, limit)
+			}
+			err := scanner.ScanRangeLimitAt(lo, hi, reverse, snapshot, func(k index.IndexKey, r index.DocRef) (bool, error) {
+				if matcher != nil && !matcher(k) {
+					return true, nil
+				}
+				var vals []core.Value
+				if decodeKeys {
+					vals, _ = k.Decode(dirs)
+				}
+				out = append(out, doc.SecondaryDocEntry{DocID: core.DocID(r.DocID), Version: r.Version, Key: vals})
+				return len(out) < limit, nil
+			})
+			return out, err
+		}
+	}
 	if scanner, ok := idx.(interface {
 		ScanRangeAt(lo, hi *index.IndexKey, reverse bool, snapshot uint64, visit func(index.IndexKey, index.DocRef) error) error
 	}); ok {
@@ -393,6 +442,18 @@ func (a *indexQueryAdapter) SecondaryLookupRangeEntriesConstrainedOrdered(name s
 		return nil, err
 	}
 	return a.scanEntriesFilteredOrdered(idx, &loKey, &hiKey, dirs, snapshot, constraints, decodeKeys, reverse)
+}
+
+func (a *indexQueryAdapter) SecondaryLookupRangeEntriesConstrainedOrderedLimit(name string, lo, hi []core.Value, snapshot uint64, constraints []doc.SecondaryKeyConstraint, decodeKeys bool, reverse bool, limit int) ([]doc.SecondaryDocEntry, error) {
+	idx, ok := a.manager.GetIndex(name)
+	if !ok {
+		return nil, core.Newf(core.KindNotFound, "index %q not found", name)
+	}
+	loKey, hiKey, dirs, err := a.rangeKeys(name, lo, hi)
+	if err != nil || dirs == nil {
+		return nil, err
+	}
+	return a.scanEntriesFilteredOrderedLimit(idx, &loKey, &hiKey, dirs, snapshot, constraints, decodeKeys, reverse, limit)
 }
 
 func (a *indexQueryAdapter) SecondaryTextSearch(query string, limit int) ([]doc.SecondaryDocRef, error) {

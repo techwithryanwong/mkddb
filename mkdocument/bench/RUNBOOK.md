@@ -247,6 +247,15 @@ The runner uses `/tmp/wb` and `/tmp/mkdocumentd` by default (override with
 GOMEMLIMIT=8GiB` for host-matrix comparability; this is a host measurement, not
 the 1 vCPU / 1 GiB container target (see the gap report in `RESULTS.md`).
 
+### 6A.1 Tight-memory profile check (1 GiB container approximation)
+
+To approximate the container budget on a host, run mkdocument with
+`GOGC=100 GOMEMLIMIT=900MiB` (or the cgroup-derived `GOMEMLIMIT` on a Linux
+container) and a fresh seed. On the 2027-01-01 host this kept logging fast
+c=1 RSS at ~0.96–0.98 GB with a 20.45 s wall (single run), versus 3.55 GB
+under `GOGC=400 GOMEMLIMIT=8GiB`. The Linux 1 vCPU/1 GiB NVMe reference
+container run remains the authoritative gate.
+
 ### 6B. Phase 3 fresh-seed crash/restart proof
 
 ```bash

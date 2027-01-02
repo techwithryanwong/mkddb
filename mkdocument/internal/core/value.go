@@ -269,62 +269,61 @@ func (d Document) Clone() Document {
 // same key exactly when EqualBSON reports them equal. It is used by in-memory
 // primary maps to avoid retaining full Value structs per document.
 func CanonicalKey(v Value) string {
-	var b strings.Builder
-	b.Grow(32)
-	appendCanonicalKey(&b, v)
-	return b.String()
+	var stack [128]byte
+	b := appendCanonicalKey(stack[:0], v)
+	return string(b)
 }
 
-func appendCanonicalKey(b *strings.Builder, v Value) {
+func appendCanonicalKey(b []byte, v Value) []byte {
 	writeUvarint := func(u uint64) {
 		var tmp [binary.MaxVarintLen64]byte
 		n := binary.PutUvarint(tmp[:], u)
-		b.Write(tmp[:n])
+		b = append(b, tmp[:n]...)
 	}
 	writeBytes := func(p []byte) {
 		writeUvarint(uint64(len(p)))
-		b.Write(p)
+		b = append(b, p...)
 	}
 	if IsNumberKind(v.Kind) {
 		n, _ := numericOf(v)
 		switch n.class {
 		case numNaN:
-			b.WriteByte('q')
+			b = append(b, 'q')
 		case numNegInf:
-			b.WriteByte('m')
+			b = append(b, 'm')
 		case numPosInf:
-			b.WriteByte('p')
+			b = append(b, 'p')
 		default:
 			s := n.rat().RatString()
-			b.WriteByte('n')
+			b = append(b, 'n')
 			writeUvarint(uint64(len(s)))
-			b.WriteString(s)
+			b = append(b, s...)
 		}
-		return
+		return b
 	}
-	b.WriteByte(byte(TypeOrder(v.Kind)))
+	b = append(b, byte(TypeOrder(v.Kind)))
 	switch v.Kind {
 	case KindMinKey, KindMaxKey, KindNull:
 	case KindBool:
 		if v.Bool {
-			b.WriteByte(1)
+			b = append(b, 1)
 		} else {
-			b.WriteByte(0)
+			b = append(b, 0)
 		}
 	case KindString:
 		writeBytes([]byte(v.Str))
 	case KindObjectIDValue:
-		b.Write(v.OID[:])
+		b = append(b, v.OID[:]...)
 	case KindDateTime:
 		var tmp [8]byte
 		binary.LittleEndian.PutUint64(tmp[:], uint64(v.TimeMs))
-		b.Write(tmp[:])
+		b = append(b, tmp[:]...)
 	case KindTimestamp:
 		var tmp [8]byte
 		binary.LittleEndian.PutUint64(tmp[:], v.Timestamp)
-		b.Write(tmp[:])
+		b = append(b, tmp[:]...)
 	case KindBinary:
-		b.WriteByte(v.Subtype)
+		b = append(b, v.Subtype)
 		writeBytes(v.Bytes)
 	case KindRegex:
 		writeBytes([]byte(v.Regex))
@@ -333,14 +332,15 @@ func appendCanonicalKey(b *strings.Builder, v Value) {
 		writeUvarint(uint64(len(v.Doc)))
 		for _, f := range v.Doc {
 			writeBytes([]byte(f.Key))
-			appendCanonicalKey(b, f.Value)
+			b = appendCanonicalKey(b, f.Value)
 		}
 	case KindArray:
 		writeUvarint(uint64(len(v.Array)))
 		for _, e := range v.Array {
-			appendCanonicalKey(b, e)
+			b = appendCanonicalKey(b, e)
 		}
 	}
+	return b
 }
 
 func HashValue(v Value) uint64 {

@@ -2,10 +2,13 @@ package index
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,7 +16,6 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/collation"
@@ -68,6 +70,11 @@ type managedIndex struct {
 	lookups    atomic.Uint64
 	rangeScans atomic.Uint64
 	floor      uint64
+	// Low-cardinality distinct field cache for gap-aware range planning.
+	// Built lazily on first use and updated only for tracked fields.
+	distinctInit []bool
+	distinctVals []map[string]struct{}
+	distinctOver []bool
 }
 
 type indexVersion struct {
@@ -75,25 +82,117 @@ type indexVersion struct {
 	removed uint64
 }
 
-// indexEntry stores the common single-version case inline to avoid a slice
-// allocation per index key; additional MVCC versions spill to extra.
+// indexEntry keeps the common single-version case inline. Duplicate-key
+// versions and the per-key max DocID live in an optional side object so each
+// map entry stays compact (24 bytes + pointer) for unique keys.
 type indexEntry struct {
-	first  indexVersion
-	extra  []indexVersion
-	maxDoc uint64
+	first indexVersion
+	extra *indexExtra
+}
+
+type indexExtra struct {
+	versions []indexVersion
+	maxDoc   uint64
 }
 
 func (e indexEntry) each(fn func(indexVersion)) {
 	if e.first.ref.DocID != 0 {
 		fn(e.first)
 	}
-	for _, v := range e.extra {
-		fn(v)
+	if e.extra != nil {
+		for _, v := range e.extra.versions {
+			fn(v)
+		}
 	}
 }
 
 func (e indexEntry) hasVersions() bool {
-	return e.first.ref.DocID != 0 || len(e.extra) > 0
+	return e.first.ref.DocID != 0 || (e.extra != nil && len(e.extra.versions) > 0)
+}
+
+func (e indexEntry) maxDocID() uint64 {
+	if e.extra != nil && e.extra.maxDoc > e.first.ref.DocID {
+		return e.extra.maxDoc
+	}
+	return e.first.ref.DocID
+}
+
+func (e *indexEntry) noteMaxDoc(id uint64) {
+	if id <= e.maxDocID() {
+		return
+	}
+	if e.extra == nil {
+		e.extra = &indexExtra{}
+	}
+	e.extra.maxDoc = id
+}
+
+func (i *managedIndex) initDistinctCaches() {
+	i.distinctInit = make([]bool, len(i.paths))
+	i.distinctVals = make([]map[string]struct{}, len(i.paths))
+	i.distinctOver = make([]bool, len(i.paths))
+}
+
+const distinctCacheMax = 64
+
+func (i *managedIndex) recordDistinctLocked(key string) {
+	for field := 0; field < len(i.distinctInit); field++ {
+		if !i.distinctInit[field] || i.distinctOver[field] {
+			continue
+		}
+		m := i.distinctVals[field]
+		if m == nil {
+			m = make(map[string]struct{}, 8)
+			i.distinctVals[field] = m
+		}
+		seg, ok := FieldSegmentString(key, field, i.dirs)
+		if !ok {
+			continue
+		}
+		if _, exists := m[string(seg)]; !exists {
+			if len(m) >= distinctCacheMax {
+				i.distinctOver[field] = true
+				i.distinctVals[field] = nil
+				continue
+			}
+			m[string(seg)] = struct{}{}
+		}
+	}
+}
+
+func (i *managedIndex) buildDistinctLocked(field int) {
+	i.distinctInit[field] = true
+	i.distinctOver[field] = false
+	i.distinctVals[field] = make(map[string]struct{}, 8)
+	consider := func(key string) {
+		if i.distinctOver[field] {
+			return
+		}
+		seg, ok := FieldSegmentString(key, field, i.dirs)
+		if !ok {
+			return
+		}
+		if _, exists := i.distinctVals[field][string(seg)]; !exists {
+			if len(i.distinctVals[field]) >= distinctCacheMax {
+				i.distinctOver[field] = true
+				i.distinctVals[field] = nil
+				return
+			}
+			i.distinctVals[field][string(seg)] = struct{}{}
+		}
+	}
+	for _, key := range i.keys {
+		consider(key)
+		if i.distinctOver[field] {
+			return
+		}
+	}
+	for _, key := range i.pending {
+		consider(key)
+		if i.distinctOver[field] {
+			return
+		}
+	}
 }
 
 func OpenManager(collection, dir string, source IndexSource) (*Manager, error) {
@@ -177,6 +276,7 @@ func (m *Manager) openExisting(specs []IndexSpec) error {
 			i.paths = append(i.paths, path)
 			i.dirs = append(i.dirs, field.Dir)
 		}
+		i.initDistinctCaches()
 		if i.collation, err = cloned.keyCollation(); err != nil {
 			return err
 		}
@@ -308,6 +408,7 @@ func (m *Manager) create(spec IndexSpec, persist bool) error {
 		i.paths = append(i.paths, path)
 		i.dirs = append(i.dirs, field.Dir)
 	}
+	i.initDistinctCaches()
 	var err error
 	i.collation, err = spec.keyCollation()
 	if err != nil {
@@ -496,11 +597,39 @@ func (i *managedIndex) documentKeys(document core.Document) ([]string, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	values := make([]core.Value, len(i.paths))
+	var inline [8]core.Value
+	var values []core.Value
+	if len(i.paths) <= len(inline) {
+		values = inline[:len(i.paths)]
+	} else {
+		values = make([]core.Value, len(i.paths))
+	}
 	fanout := -1
 	var many []core.Value
 	present := false
 	for field, path := range i.paths {
+		if len(path.Segments) == 1 && !path.Wildcard {
+			v, found := codec.Get(document, path.Segments[0].Raw)
+			if !found {
+				values[field] = core.Value{Kind: core.KindNull}
+				continue
+			}
+			present = true
+			values[field] = v
+			if i.spec.ExpireAfterSecs != nil && v.Kind != core.KindDateTime {
+				return nil, nil
+			}
+			if i.spec.Kind == KindHash {
+				continue
+			}
+			if v.Kind == core.KindArray {
+				if fanout >= 0 {
+					return nil, core.Newf(core.KindValidation, "compound index %q has parallel array paths", i.spec.Name)
+				}
+				fanout, many = field, v.Array
+			}
+			continue
+		}
 		matches := codec.GetPathAll(document, path)
 		if len(matches) == 0 {
 			values[field] = core.Value{Kind: core.KindNull}
@@ -548,7 +677,7 @@ func (i *managedIndex) documentKeys(document core.Document) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		k := unsafe.String(unsafe.SliceData(key.Bytes), len(key.Bytes))
+		k := string(key.Bytes)
 		if !seen[k] {
 			out = append(out, k)
 			seen[k] = true
@@ -581,7 +710,7 @@ func (i *managedIndex) addLocked(key string, ref DocRef, ordered bool) bool {
 		// Fast path: new DocIDs are larger than every version already stored
 		// for this key, so no duplicate version can exist. Only out-of-order
 		// or replay/update additions need a full version scan.
-		if ref.DocID <= entry.maxDoc {
+		if ref.DocID <= entry.maxDocID() {
 			dup := false
 			entry.each(func(r indexVersion) {
 				if r.ref == ref {
@@ -592,31 +721,38 @@ func (i *managedIndex) addLocked(key string, ref DocRef, ordered bool) bool {
 				return false
 			}
 		}
-		if ref.DocID > entry.maxDoc {
-			entry.maxDoc = ref.DocID
-		}
-	} else {
-		entry.maxDoc = ref.DocID
+		entry.noteMaxDoc(ref.DocID)
 	}
 	emptyMarker := exists && !entry.hasVersions()
 	needMerge := false
-	if (!exists || emptyMarker) && i.spec.Kind != KindHash {
-		if ordered {
-			i.pending = append(i.pending, key)
-			threshold := max(4096, len(i.keys)/16)
-			if len(i.pending) >= threshold {
-				needMerge = true
+	if !exists || emptyMarker {
+		i.recordDistinctLocked(key)
+		if i.spec.Kind != KindHash {
+			if ordered {
+				i.pending = append(i.pending, key)
+				threshold := max(4096, len(i.keys)/16)
+				if len(i.pending) >= threshold {
+					needMerge = true
+				}
+			} else {
+				i.keys = append(i.keys, key)
 			}
-		} else {
-			i.keys = append(i.keys, key)
 		}
 	}
 	if !exists || emptyMarker {
 		entry.first = indexVersion{ref: ref}
+		entry.noteMaxDoc(ref.DocID)
 	} else if entry.first.ref.DocID == 0 {
 		entry.first = indexVersion{ref: ref}
+		entry.noteMaxDoc(ref.DocID)
 	} else {
-		entry.extra = append(entry.extra, indexVersion{ref: ref})
+		if entry.extra == nil {
+			entry.extra = &indexExtra{}
+		}
+		entry.extra.versions = append(entry.extra.versions, indexVersion{ref: ref})
+		if ref.DocID > entry.extra.maxDoc {
+			entry.extra.maxDoc = ref.DocID
+		}
 	}
 	i.entries[key] = entry
 	i.stats.Entries++
@@ -646,16 +782,18 @@ func (i *managedIndex) removeLocked(key string, ref DocRef) {
 		i.entries[key] = entry
 		return
 	}
-	for j := range entry.extra {
-		if removeFrom(&entry.extra[j]) {
-			// Compact empty slots in extra by swapping tail if zero marker.
-			if entry.extra[j].ref.DocID == 0 {
-				entry.extra[j] = entry.extra[len(entry.extra)-1]
-				entry.extra = entry.extra[:len(entry.extra)-1]
+	if entry.extra != nil {
+		for j := range entry.extra.versions {
+			if removeFrom(&entry.extra.versions[j]) {
+				// Compact empty slots in extra by swapping tail if zero marker.
+				if entry.extra.versions[j].ref.DocID == 0 {
+					entry.extra.versions[j] = entry.extra.versions[len(entry.extra.versions)-1]
+					entry.extra.versions = entry.extra.versions[:len(entry.extra.versions)-1]
+				}
+				i.stats.Entries--
+				i.entries[key] = entry
+				return
 			}
-			i.stats.Entries--
-			i.entries[key] = entry
-			return
 		}
 	}
 }
@@ -930,6 +1068,61 @@ func (m *Manager) DistinctIndexValues(name string, field int, snapshot uint64) (
 	return out, nil
 }
 
+// DistinctFieldValuesInRange returns up to maxValues distinct values of one
+// index field among entries whose full key lies in [lo, hi]. It scans the
+// ordered key list (not the whole entry map) and reports ok=false when the
+// cardinality exceeds maxValues so callers can fall back to a wide scan.
+func (m *Manager) DistinctFieldValuesInRange(name string, field int, lo, hi []byte, snapshot uint64, maxValues int) ([]core.Value, bool, error) {
+	m.mu.RLock()
+	idx := m.indexes[name]
+	m.mu.RUnlock()
+	if idx == nil {
+		return nil, false, core.Newf(core.KindNotFound, "index %q does not exist", name)
+	}
+	if field < 0 || field >= len(idx.paths) {
+		return nil, false, core.Newf(core.KindValidation, "index field %d out of range", field)
+	}
+	if maxValues <= 0 {
+		maxValues = distinctCacheMax
+	}
+	idx.mu.Lock()
+	if snapshot < idx.floor {
+		idx.mu.Unlock()
+		return nil, false, core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", idx.spec.Name)
+	}
+	if field >= len(idx.distinctInit) {
+		idx.initDistinctCaches()
+	}
+	if !idx.distinctInit[field] {
+		idx.buildDistinctLocked(field)
+	}
+	over := idx.distinctOver[field]
+	valsMap := idx.distinctVals[field]
+	if !over && len(valsMap) > maxValues {
+		over = true
+	}
+	if over {
+		idx.mu.Unlock()
+		return nil, false, nil
+	}
+	raws := make([]string, 0, len(valsMap))
+	for raw := range valsMap {
+		raws = append(raws, raw)
+	}
+	dirs := []SortDir{idx.dirs[field]}
+	idx.mu.Unlock()
+	out := make([]core.Value, 0, len(raws))
+	for _, raw := range raws {
+		vals, err := (IndexKey{Bytes: []byte(raw)}).Decode(dirs)
+		if err != nil || len(vals) != 1 {
+			continue
+		}
+		out = append(out, vals[0])
+	}
+	sort.Slice(out, func(a, b int) bool { return core.CompareBSON(out[a], out[b]) < 0 })
+	return out, true, nil
+}
+
 func (m *Manager) ReplayIndexOp(op wal.IndexOpPayload) error {
 	if op.Op != 1 && op.Op != 2 {
 		return core.Newf(core.KindCorrupt, "invalid index WAL operation %d", op.Op)
@@ -998,6 +1191,135 @@ func (i *managedIndex) Remove(k IndexKey, ref DocRef) error {
 	i.removeLocked(string(k.Bytes), ref)
 	return nil
 }
+
+// ScanRangeLimitAt streams visible entries in range order and stops as soon as
+// visit returns false. Unlike ScanRangeAt it does not materialize every hit in
+// memory, which makes index-ordered LIMIT queries proportional to the limit
+// rather than the full candidate range.
+func (i *managedIndex) ScanRangeLimitAt(lo, hi *IndexKey, reverse bool, snapshot uint64, visit func(IndexKey, DocRef) (bool, error)) error {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if lo != nil && hi != nil && Compare(*lo, *hi) == 0 {
+		i.lookups.Add(1)
+	} else {
+		i.rangeScans.Add(1)
+	}
+	if snapshot < i.floor {
+		return core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", i.spec.Name)
+	}
+	if i.spec.Kind == KindHash {
+		if lo == nil || hi == nil || Compare(*lo, *hi) != 0 {
+			return core.Newf(core.KindUnsupported, "hash index requires equality bounds")
+		}
+		key := string(lo.Bytes)
+		entry, ok := i.entries[key]
+		if !ok {
+			return nil
+		}
+		var stop bool
+		var verr error
+		entry.each(func(v indexVersion) {
+			if stop || verr != nil {
+				return
+			}
+			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+				var keep bool
+				keep, verr = visit(IndexKey{Bytes: []byte(key)}, v.ref)
+				if !keep {
+					stop = true
+				}
+			}
+		})
+		return verr
+	}
+	proc := func(key string) (bool, error) {
+		entry, ok := i.entries[key]
+		if !ok {
+			return true, nil
+		}
+		var stop bool
+		var verr error
+		entry.each(func(v indexVersion) {
+			if stop || verr != nil {
+				return
+			}
+			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+				keep, err := visit(IndexKey{Bytes: []byte(key)}, v.ref)
+				if err != nil {
+					verr = err
+					return
+				}
+				if !keep {
+					stop = true
+				}
+			}
+		})
+		return !stop, verr
+	}
+	var pending []string
+	if len(i.pending) > 0 {
+		pending = append([]string(nil), i.pending...)
+		sort.Strings(pending)
+	}
+	keys := i.keys
+	ks, ke := 0, len(keys)
+	if lo != nil {
+		ks = sort.SearchStrings(keys, string(lo.Bytes))
+	}
+	if hi != nil {
+		ke = sort.Search(len(keys), func(n int) bool { return keys[n] > string(hi.Bytes) })
+	}
+	ps, pe := 0, len(pending)
+	if lo != nil {
+		ps = sort.SearchStrings(pending, string(lo.Bytes))
+	}
+	if hi != nil {
+		pe = sort.Search(len(pending), func(n int) bool { return pending[n] > string(hi.Bytes) })
+	}
+	if !reverse {
+		ki, pi := ks, ps
+		for ki < ke || pi < pe {
+			var key string
+			if pi >= pe || (ki < ke && keys[ki] < pending[pi]) {
+				key = keys[ki]
+				ki++
+			} else if ki >= ke || pending[pi] < keys[ki] {
+				key = pending[pi]
+				pi++
+			} else {
+				key = keys[ki]
+				ki++
+				pi++
+			}
+			keep, err := proc(key)
+			if err != nil || !keep {
+				return err
+			}
+		}
+	} else {
+		ki, pi := ke-1, pe-1
+		for ki >= ks || pi >= ps {
+			var key string
+			if pi < ps || (ki >= ks && keys[ki] > pending[pi]) {
+				key = keys[ki]
+				ki--
+			} else if ki < ks || pending[pi] > keys[ki] {
+				key = pending[pi]
+				pi--
+			} else {
+				key = keys[ki]
+				ki--
+				pi--
+			}
+			keep, err := proc(key)
+			if err != nil || !keep {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (i *managedIndex) LookupEq(k IndexKey) ([]DocRef, error) {
 	var out []DocRef
 	err := i.scan(&k, &k, false, math.MaxUint64, func(_ IndexKey, r DocRef) error { out = append(out, r); return nil })
@@ -1139,6 +1461,48 @@ func (i *managedIndex) snapshotPath() string {
 	return filepath.Join(filepath.Dir(i.owner.path), "index", fmt.Sprintf("%08x.snapshot", i.id))
 }
 
+var indexSnapshotGzipMagic = [8]byte{'M', 'K', 'D', 'I', 'X', 'G', 'Z', '1'}
+
+func encodeIndexSnapshotBlob(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(data) / 4)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zw.Write(data); err != nil {
+		_ = zw.Close()
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	blob := make([]byte, 0, len(indexSnapshotGzipMagic)+4+buf.Len())
+	blob = append(blob, indexSnapshotGzipMagic[:]...)
+	var sum [4]byte
+	binary.LittleEndian.PutUint32(sum[:], storage.Checksum(data))
+	blob = append(blob, sum[:]...)
+	blob = append(blob, buf.Bytes()...)
+	return blob, nil
+}
+
+func decodeIndexSnapshotBlob(blob []byte) ([]byte, bool) {
+	if len(blob) < len(indexSnapshotGzipMagic)+4 || !bytes.Equal(blob[:len(indexSnapshotGzipMagic)], indexSnapshotGzipMagic[:]) {
+		return nil, false
+	}
+	want := binary.LittleEndian.Uint32(blob[len(indexSnapshotGzipMagic) : len(indexSnapshotGzipMagic)+4])
+	zr, err := gzip.NewReader(bytes.NewReader(blob[len(indexSnapshotGzipMagic)+4:]))
+	if err != nil {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(zr, int64(core.MaxIndexKeyBytes)*1_000_000))
+	cerr := zr.Close()
+	if err != nil || cerr != nil || storage.Checksum(data) != want {
+		return nil, false
+	}
+	return data, true
+}
+
 func (i *managedIndex) saveSnapshot(watermark uint64) error {
 	state := indexDiskSnapshot{Spec: i.spec, Watermark: watermark}
 	i.mu.RLock()
@@ -1164,11 +1528,33 @@ func (i *managedIndex) saveSnapshot(watermark uint64) error {
 	if err != nil {
 		return err
 	}
-	blob, err := json.Marshal(indexDiskEnvelope{Checksum: storage.Checksum(data), Data: data})
+	blob, err := encodeIndexSnapshotBlob(data)
 	if err != nil {
 		return err
 	}
 	return writeIndexFile(i.snapshotPath(), blob)
+}
+
+// VerifySnapshotBlob validates a checksummed compressed (or legacy JSON)
+// index snapshot file used by offline doctor/restore checks.
+func VerifySnapshotBlob(blob []byte) error {
+	if data, ok := decodeIndexSnapshotBlob(blob); ok {
+		if !json.Valid(data) {
+			return core.Newf(core.KindCorrupt, "snapshot payload is not valid JSON")
+		}
+		return nil
+	}
+	var env indexDiskEnvelope
+	if err := json.Unmarshal(blob, &env); err != nil {
+		return err
+	}
+	if len(env.Data) == 0 {
+		return core.Newf(core.KindCorrupt, "snapshot payload is empty")
+	}
+	if storage.Checksum(env.Data) != env.Checksum {
+		return core.Newf(core.KindCorrupt, "snapshot checksum mismatch")
+	}
+	return nil
 }
 
 func (i *managedIndex) loadSnapshot(watermark uint64) bool {
@@ -1176,12 +1562,19 @@ func (i *managedIndex) loadSnapshot(watermark uint64) bool {
 	if err != nil {
 		return false
 	}
-	var envelope indexDiskEnvelope
-	if json.Unmarshal(blob, &envelope) != nil || storage.Checksum(envelope.Data) != envelope.Checksum {
-		return false
+	var data []byte
+	if decoded, ok := decodeIndexSnapshotBlob(blob); ok {
+		data = decoded
+	} else {
+		// Backward compatibility with uncompressed JSON-envelope snapshots.
+		var envelope indexDiskEnvelope
+		if json.Unmarshal(blob, &envelope) != nil || storage.Checksum(envelope.Data) != envelope.Checksum {
+			return false
+		}
+		data = envelope.Data
 	}
 	var state indexDiskSnapshot
-	if json.Unmarshal(envelope.Data, &state) != nil || state.Watermark != watermark || !reflect.DeepEqual(state.Spec, i.spec) {
+	if json.Unmarshal(data, &state) != nil || state.Watermark != watermark || !reflect.DeepEqual(state.Spec, i.spec) {
 		return false
 	}
 	for _, entry := range state.Entries {
@@ -1246,13 +1639,16 @@ func (m *Manager) Compact(safe uint64) {
 				delete(i.entries, key)
 			} else {
 				ne := indexEntry{first: live[0]}
+				var maxDoc uint64
 				for _, v := range live {
-					if v.ref.DocID > ne.maxDoc {
-						ne.maxDoc = v.ref.DocID
+					if v.ref.DocID > maxDoc {
+						maxDoc = v.ref.DocID
 					}
 				}
 				if len(live) > 1 {
-					ne.extra = append([]indexVersion(nil), live[1:]...)
+					ne.extra = &indexExtra{versions: append([]indexVersion(nil), live[1:]...), maxDoc: maxDoc}
+				} else if maxDoc > ne.first.ref.DocID {
+					ne.extra = &indexExtra{maxDoc: maxDoc}
 				}
 				i.entries[key] = ne
 			}

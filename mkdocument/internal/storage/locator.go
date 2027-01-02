@@ -100,7 +100,11 @@ func newLocatorCache(budgetBytes int64) *locatorCache {
 	if budgetBytes <= 0 {
 		budgetBytes = defaultLocatorCacheBytes
 	}
-	maxEntries := int(budgetBytes / LocatorRecordSize)
+	// Size the cache by approximate resident bytes per entry (map bucket +
+	// list element + entry struct), not just the 24-byte on-disk record size.
+	// The old calculation ran ~3-4x over its nominal budget in real RSS.
+	const approxEntryBytes = 96
+	maxEntries := int(budgetBytes / approxEntryBytes)
 	if maxEntries < locatorCacheShards {
 		maxEntries = locatorCacheShards
 	}

@@ -141,7 +141,7 @@ func (g *walCommitGroup) run() {
 		if !g.fast && len(batch) < g.maxSize {
 			// Brief coalescing window so concurrent balanced commits share one
 			// WAL fsync. Sequential c=1 writes pay only this small delay.
-			time.Sleep(2 * time.Millisecond)
+			time.Sleep(500 * time.Microsecond)
 			g.mu.Lock()
 			extra := min(g.maxSize-len(batch), len(g.queue))
 			if extra > 0 {
@@ -239,30 +239,49 @@ func (b *walWriteBatch) add(rec *wal.Record) {
 }
 
 func (b *walWriteBatch) waitDurable(ctx context.Context) error {
+	pending, err := b.submit(ctx)
+	if err != nil {
+		return err
+	}
+	return waitWalPending(ctx, b.node, pending)
+}
+
+// submit enqueues all batched records into the WAL group-commit queue without
+// waiting for durability. Keeping enqueue separate lets transaction commits
+// preserve WAL ordering while releasing their apply lock before the fsync wait
+// so concurrent sessions share one group commit.
+func (b *walWriteBatch) submit(ctx context.Context) ([]*walCommitPending, error) {
 	b.mu.Lock()
 	recs := b.records
 	b.records = nil
 	b.mu.Unlock()
 	if len(recs) == 0 {
-		return nil
+		return nil, nil
 	}
 	n := b.node
 	if n == nil {
-		return core.Newf(core.KindInternal, "wal write batch has no node")
+		return nil, core.Newf(core.KindInternal, "wal write batch has no node")
 	}
 	n.ddlMu.RLock()
 	g := n.walGroup
 	if g == nil {
 		n.ddlMu.RUnlock()
 		if n.walErr != nil {
-			return n.walErr
+			return nil, n.walErr
 		}
-		return core.Newf(core.KindInternal, "node WAL is not open")
+		return nil, core.Newf(core.KindInternal, "node WAL is not open")
 	}
 	pending, err := g.submitBatch(recs)
 	n.ddlMu.RUnlock()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	return pending, nil
+}
+
+func waitWalPending(ctx context.Context, n *Node, pending []*walCommitPending) error {
+	if len(pending) == 0 {
+		return nil
 	}
 	var firstErr error
 	for _, p := range pending {
@@ -270,7 +289,7 @@ func (b *walWriteBatch) waitDurable(ctx context.Context) error {
 		if werr != nil && firstErr == nil {
 			firstErr = werr
 		}
-		if lsn > 0 {
+		if lsn > 0 && n != nil {
 			for {
 				cur := n.lastLSN.Load()
 				if uint64(lsn) <= cur || n.lastLSN.CompareAndSwap(cur, uint64(lsn)) {

@@ -290,7 +290,7 @@ func OpenHotTier(path string, class SizeClass, options ...HotTierOptions) (*HotT
 	if err != nil {
 		return fail(err)
 	}
-	if h.capacity == 0 || h.capacity&(h.capacity-1) != 0 || h.cursor > h.capacity || h.capacity > uint64((math.MaxInt64-FileHeaderSize)/int64(class.Width)) || size != int64(SlotOffset(h.capacity, class)) {
+	if h.capacity == 0 || h.cursor > h.capacity || h.capacity > uint64((math.MaxInt64-FileHeaderSize)/int64(class.Width)) || size != int64(SlotOffset(h.capacity, class)) {
 		return fail(core.Newf(core.KindCorrupt, "hot file geometry invalid"))
 	}
 	// Empty slots below the persisted cursor are the durable free list.
@@ -365,9 +365,24 @@ func (h *HotTier) grow() error {
 }
 
 func (h *HotTier) growLocked() error {
-	newCapacity := h.capacity * 2
+	var newCapacity uint64
 	if h.capacity == 0 {
 		newCapacity = uint64(max(1, PageSize/h.class.Width))
+	} else {
+		// Grow in ~25% increments rather than doubling: doubling leaves up to
+		// 2x unused capacity in the data file (hundreds of MB on large
+		// time-series collections) and zero-fills those pages during growth.
+		// Keep capacity a multiple of slots-per-page so the data file remains
+		// page aligned for full-page CRC reads.
+		slotsPerPage := uint64(max(1, PageSize/h.class.Width))
+		inc := h.capacity / 4
+		if inc < 64 {
+			inc = 64
+		}
+		if rem := inc % slotsPerPage; rem != 0 {
+			inc += slotsPerPage - rem
+		}
+		newCapacity = h.capacity + inc
 	}
 	if newCapacity <= h.capacity || newCapacity > uint64((math.MaxInt64-FileHeaderSize)/int64(h.class.Width)) {
 		return core.Newf(core.KindStorageFull, "hot tier capacity exhausted")
@@ -562,6 +577,11 @@ func (h *HotTier) ReadSlotRecord(slot uint64) (SlotHeader, []byte, error) {
 			return SlotHeader{}, nil, err
 		}
 		header, payload, derr := h.decodeSlotRecordBytes(page[within : within+h.class.Width])
+		if derr == nil && payload != nil {
+			// Batch writes mutate staged pages in place under the stripe lock;
+			// return an owned copy so callers may use it after unlocking.
+			payload = append([]byte(nil), payload...)
+		}
 		stripe.RUnlock()
 		return header, payload, derr
 	}
@@ -739,7 +759,67 @@ func (h *HotTier) writeInternal(slot uint64, header SlotHeader, payload []byte) 
 	end := int64(SlotOffset(slot+1, h.class))
 	width := h.class.Width
 	aligned := width >= PageSize && width%PageSize == 0
-	pages := make([]byte, (end-first+PageSize-1)/PageSize*PageSize)
+	nPages := int((end - first + PageSize - 1) / PageSize)
+	batchActive := h.batchActive.Load()
+	if batchActive && nPages == 1 {
+		// Batch writes reuse one mutable page buffer per touched page. Readers
+		// take the same stripe lock while copying/decoding a slot; pending
+		// pages are journaled once per batch before their first mutation.
+		pageOff := first
+		h.dataMu.Lock()
+		page, exists := h.pendingData[pageOff]
+		h.dataMu.Unlock()
+		created := false
+		if !exists || len(page) < PageSize {
+			page = make([]byte, PageSize)
+			if !aligned {
+				if rerr := h.readSlotPage(pageOff, page); rerr != nil {
+					return rerr
+				}
+			}
+			h.dataMu.Lock()
+			if h.pendingData == nil {
+				h.pendingData = make(map[int64][]byte)
+			}
+			if existing, ok := h.pendingData[pageOff]; ok && len(existing) >= PageSize {
+				page = existing
+			} else {
+				h.pendingData[pageOff] = page
+				created = true
+			}
+			h.dataMu.Unlock()
+			if created {
+				if jerr := h.journalBatchPages(first, page); jerr != nil {
+					h.dataMu.Lock()
+					failedPage, ok := h.pendingData[pageOff]
+					if ok && len(failedPage) > 0 && &failedPage[0] == &page[0] {
+						delete(h.pendingData, pageOff)
+					}
+					h.dataMu.Unlock()
+					return jerr
+				}
+			}
+		}
+		within := int(off - first)
+		b := page[within : within+width]
+		clear(b)
+		EncodeSlotHeaderTo(b, header)
+		copy(b[SlotHeaderBytes:], payload)
+		var crcBuf [8 * 4]byte
+		binary.LittleEndian.PutUint32(crcBuf[0:], Checksum(page))
+		if created && h.cache != nil {
+			h.cache.insertPageOwned(h.cacheKey(pageOff), page)
+		}
+		h.crcMu.Lock()
+		if h.crcDirty == nil {
+			h.crcDirty = make(map[int64]uint32)
+		}
+		h.crcDirty[pageOff] = binary.LittleEndian.Uint32(crcBuf[0:])
+		h.crcMu.Unlock()
+		h.markSlotUsed(slot, header.Status)
+		return nil
+	}
+	pages := make([]byte, nPages*PageSize)
 	if !aligned {
 		// Narrow classes pack multiple slots per page, so sibling slots on the
 		// same page must be preserved. Wide aligned classes cover whole pages
@@ -754,13 +834,12 @@ func (h *HotTier) writeInternal(slot uint64, header SlotHeader, payload []byte) 
 	clear(b)
 	EncodeSlotHeaderTo(b, header)
 	copy(b[SlotHeaderBytes:], payload)
-	batchActive := h.batchActive.Load()
 	if batchActive {
 		if err := h.journalBatchPages(first, pages); err != nil {
 			return err
 		}
 	} else {
-		offsets := make([]int64, 0, len(pages)/PageSize)
+		offsets := make([]int64, 0, nPages)
 		for i := 0; i < len(pages); i += PageSize {
 			offsets = append(offsets, first+int64(i))
 		}
@@ -777,7 +856,6 @@ func (h *HotTier) writeInternal(slot uint64, header SlotHeader, payload []byte) 
 	}
 	if len(pages) > 0 {
 		var crcBuf [8 * 4]byte
-		nPages := len(pages) / PageSize
 		if nPages > 8 {
 			return core.Newf(core.KindInternal, "hot write spans too many pages: %d", nPages)
 		}
@@ -809,42 +887,56 @@ func (h *HotTier) writeInternal(slot uint64, header SlotHeader, payload []byte) 
 			return err
 		}
 	}
+	h.markSlotUsed(slot, header.Status)
+	return nil
+}
+
+func (h *HotTier) markSlotUsed(slot uint64, status SlotStatus) {
 	h.bitmapMu.Lock()
+	defer h.bitmapMu.Unlock()
 	byteIdx := int(slot / 8)
 	if byteIdx >= len(h.usedBits) {
-		nb := make([]byte, byteIdx+1)
-		copy(nb, h.usedBits)
-		h.usedBits = nb
+		if byteIdx < cap(h.usedBits) {
+			oldLen := len(h.usedBits)
+			h.usedBits = h.usedBits[:byteIdx+1]
+			clear(h.usedBits[oldLen:])
+		} else {
+			newCap := max(64, cap(h.usedBits)*2)
+			if newCap < byteIdx+1 {
+				newCap = byteIdx + 1
+			}
+			nb := make([]byte, byteIdx+1, newCap)
+			copy(nb, h.usedBits)
+			h.usedBits = nb
+		}
 	}
 	mask := byte(1 << (slot % 8))
 	oldByte := h.usedBits[byteIdx]
 	newByte := oldByte &^ mask
-	if header.Status == SlotLive {
+	if status == SlotLive {
 		newByte |= mask
 	}
-	var berr error
-	if newByte != oldByte {
-		h.usedBits[byteIdx] = newByte
-		if batchActive {
-			if !h.bitmapDirty {
-				h.bitmapDirty = true
-				h.bitmapDirtyMin, h.bitmapDirtyMax = byteIdx, byteIdx
-			} else {
-				if byteIdx < h.bitmapDirtyMin {
-					h.bitmapDirtyMin = byteIdx
-				}
-				if byteIdx > h.bitmapDirtyMax {
-					h.bitmapDirtyMax = byteIdx
-				}
-			}
-		} else {
-			var bits [1]byte
-			bits[0] = newByte
-			berr = h.bitmap.WriteFull(bits[:], int64(byteIdx))
-		}
+	if newByte == oldByte {
+		return
 	}
-	h.bitmapMu.Unlock()
-	return berr
+	h.usedBits[byteIdx] = newByte
+	if h.batchActive.Load() {
+		if !h.bitmapDirty {
+			h.bitmapDirty = true
+			h.bitmapDirtyMin, h.bitmapDirtyMax = byteIdx, byteIdx
+		} else {
+			if byteIdx < h.bitmapDirtyMin {
+				h.bitmapDirtyMin = byteIdx
+			}
+			if byteIdx > h.bitmapDirtyMax {
+				h.bitmapDirtyMax = byteIdx
+			}
+		}
+	} else {
+		var bits [1]byte
+		bits[0] = newByte
+		_ = h.bitmap.WriteFull(bits[:], int64(byteIdx))
+	}
 }
 
 func (h *HotTier) DeleteSlot(slot uint64) (bool, error) {
