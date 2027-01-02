@@ -7,7 +7,6 @@ product case and [ARCHITECTURE.md](ARCHITECTURE.md) for normative design.
 |---|---|
 | [WHY_US.md](WHY_US.md) | Advantages, low-hardware story, built-in capabilities, client ecosystem |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Identity, storage layout, I/O + memory, MVCC/history, concurrency, failure model |
-| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Milestones M0–M13, tasks, owning packages, acceptance criteria |
 | [BENCHMARKS.md](BENCHMARKS.md) | Numeric targets, baseline MongoDB config, methodology |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | Mongo wire target, command and aggregation subset, driver matrix |
 | [SECURITY.md](SECURITY.md) | Secure defaults, auth, encryption, audit, supply chain |
@@ -17,7 +16,7 @@ product case and [ARCHITECTURE.md](ARCHITECTURE.md) for normative design.
 | [REST_API.md](REST_API.md) | REST/HTTP data API |
 | [SQL_FRONTEND.md](SQL_FRONTEND.md) | SQL-for-documents syntax and pgwire frontend |
 | [DECISIONS.md](DECISIONS.md) | Architecture decision records |
-| [PLAN_AUDIT.md](PLAN_AUDIT.md) | Plan audit gaps and follow-up tasks |
 
 CLI help (`mkdocument --help`) is the command reference; [OPERATIONS.md](OPERATIONS.md) §4
-lists the same commands and flags.
+lists the same commands and flags. Benchmark commands and committed results are in
+[../bench/RUNBOOK.md](../bench/RUNBOOK.md) and [../bench/RESULTS.md](../bench/RESULTS.md).

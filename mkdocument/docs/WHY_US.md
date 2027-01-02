@@ -156,5 +156,5 @@ search on a 1 GiB box — every one of them split by latency (c=1) and throughpu
 
 `mkdocument` is an ambitious build; the plan is phased from a solid single-node core to
 replication, search, tiering, edge and operations, with each step gated by the
-benchmark and correctness bars described in the docs. See
-[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the roadmap.
+benchmark and correctness bars described in [BENCHMARKS.md](BENCHMARKS.md) and
+[../bench/RESULTS.md](../bench/RESULTS.md).

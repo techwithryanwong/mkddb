@@ -3,9 +3,7 @@
 This guide is for anyone joining the `mkddb` project: what the code does, how to build and
 run it, how to test changes, how the admin app is structured, and what work is still open.
 
-> **New here?** Start with this guide and [README.md](README.md). `HANDOFF.md`, `TASKS.md`, and
-> `WRITEPATH_IMPL_TASKS.md` are historical working notes from earlier development passes, not
-> setup or onboarding instructions.
+> **New here?** Start with this guide and [README.md](README.md). The guides linked from this page and the [Documentation](#12-where-to-read-more) section are the current setup and onboarding references.
 
 ## 1. What are we building?
 
@@ -46,7 +44,7 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `internal/mkddb/query/` | SQL lexer/parser/AST |
 | `internal/mkddb/mysqlwire/` | MySQL wire-protocol server (handshake, auth, TLS, prepared stmts, binlog dump, connection pool, lifetime disconnect watcher, reusable buffered packet/row output) |
 | `internal/mkddb/correlated_agg.go`, `plan_cache.go`, `row_pipeline.go`, `stream_group.go`, `join_topk.go` | REALECOM performance pass: dependent scalar aggregates, compiled plan cache, raw-slot filtering, streaming general joins/grouped aggregates |
-| `bench/realecom/`, `cmd/realecomscale`, `REALECOM_PERF.md` | Fixed REALECOM 1,000-query manifest/seed/benchmark harness, container protocol, baselines and measured status |
+| `bench/realecom/`, `cmd/realecomscale` | Fixed REALECOM 1,000-query manifest/seed/benchmark harness and container protocol |
 | `internal/mkddb/kv/`, `rediswire/` | Redis-compatible in-memory KV engine + RESP server |
 | `cmd/mkadmin/` | Admin app entry point: `serve`, `desktop`, `account`, `hash-password`, `completion`, `version` (`main.go`), JSON config loader (`config.go`) |
 | `internal/mkadmin/` | Admin core: `types.go` (`Engine` interface, capabilities, errors), `engine_local.go`, `engine_wire.go`, `services.go` (tables/structure/users/processlist), `sqlutil.go` (splitting/quoting/coercion), `auth.go` (PBKDF2), `users.go` (multi-user account store/roles), `limiter.go` (login lockout) |
@@ -57,7 +55,7 @@ run it, how to test changes, how the admin app is structured, and what work is s
 | `bench/`, `testdata/` | Benchmark scripts/data, MySQL compat/syntax corpora |
 
 > Generated outputs and run archives under `.world/` and `bench/baseline/` are local, gitignored, and not shipped in this repository.
-| Docs | `ADMIN.md` (admin app), `WIDTH_OPTIMIZE.md` (table width optimizer CLI), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `HANDOFF.md` (current state/gaps), `LOADTEST*.md`, `MYSQL_*.md` |
+| Docs | `README.md` (quick start/docs index), `ADMIN.md` / `MKADMIN_GUIDE.md` (admin app), `install.md` (build/CLI reference), `HOW_IT_WORKS.md` (engine internals), `WIDTH_OPTIMIZE.md`, `KV_ENGINE.md`, `WHY_US.md`, `WHY_US_NOSQL.md`, `mkdocument/README.md` |
 
 ## 4. First 10 minutes
 
@@ -193,7 +191,7 @@ Notes:
 - If you add table-opening call sites, preserve the `historyDisabled` flag
   (`db.core.historyDisabled` → `openTableWithOptions`).
 - Add focused tests; verify both default history and `DisableHistory: true` paths, plus
-  `mkddb status`/`doctor`/`compact`/`optimize` smoke where relevant. Update `HOW_IT_WORKS.md`/`HANDOFF.md`.
+  `mkddb status`/`doctor`/`compact`/`optimize` smoke where relevant. Update `HOW_IT_WORKS.md` and the relevant user guide.
 
 ### Add an admin API endpoint (`internal/mkadmin/http`)
 
@@ -326,13 +324,12 @@ Remaining work, roughly in priority order:
       `--version` flag alias, richer `doctor`, backup scheduling (use cron/systemd timer with
       `--keep N` retention for now); `export --query`/backup verify/archive/retention/metrics
       auth/completions/history auto-prune are done.
-- [ ] **Validation/docs sweep**: docs were reconciled on 2026-12-28 (current/historical status
-      is recorded in `HANDOFF.md` §6); remaining: run the full `go test ./...` (long),
-      `go vet ./...`, fix the core `-race` failures tracked in `HANDOFF.md` §2/§13, and add
-      browser e2e tests (the `agent-browser` CLI was not installed in this environment; UI
-      checks were `node --check`, Go `httptest`, and curl).
-- [ ] **Broader engine/drop-in gaps** (not part of the admin scope; tracked in `HANDOFF.md`
-      §7): MySQL compatibility edge cases, optimizer/DDL/replication parity, KV residual work.
+- [ ] **Validation/docs sweep**: run the full `go test ./...` (long), `go vet ./...`,
+      focused `-race` runs, and keep the user guides and CLI reference current. Add browser
+      e2e tests where available; current UI checks are `node --check`, Go `httptest`, and curl.
+- [ ] **Broader engine/drop-in gaps** (not part of the admin scope; see `install.md` §6 and
+      `HOW_IT_WORKS.md` §6–§7): MySQL compatibility edge cases, optimizer/DDL/replication
+      parity, and KV residual work.
 
 ## 11. Deploying on a VPS (quick reference)
 
@@ -345,15 +342,14 @@ mkddb wire server authenticated/TLS-protected for remote clients, and monitor vi
 
 ## 12. Where to read more
 
+- [README.md](README.md) — quick start, credentials/fresh setup, examples, and docs index.
 - [ADMIN.md](ADMIN.md) — admin features, flags, security, HTTP API, architecture, tests.
+- [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md) — practical walkthrough for mkadmin desktop and web UI.
 - [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) — `mkddb optimize` table width shrink CLI plus `backfill_row`/`TRUNCATEROW` slot reclamation, rules, trade-offs.
 - [install.md](install.md) — build, CLI reference, server/wire options, tests/benchmarks.
 - [HOW_IT_WORKS.md](HOW_IT_WORKS.md) — engine internals, fixed-width storage, WAL/history,
   error codes, default memory/disk measurements.
-- [HANDOFF.md](HANDOFF.md) — historical implementation snapshot and change log from earlier
-  development passes (reference only; not required for setup).
-- [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [KV_ENGINE.md](KV_ENGINE.md),
-  [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) —
-  performance, comparisons, KV, and compatibility evidence.
-- Historical Change 001 specification (old product name `fixdb`) — external artifact not included
-  in this repository.
+- [KV_ENGINE.md](KV_ENGINE.md) — Redis-compatible KV engine commands and benchmark comparison.
+- [WHY_US.md](WHY_US.md) and [WHY_US_NOSQL.md](WHY_US_NOSQL.md) — SQL and NoSQL product stories.
+- [mkdocument/README.md](mkdocument/README.md) — NoSQL engine build, docs index, and benchmark runbook.
+- `bench/` and `testdata/` — reproducible benchmark harnesses, raw measurement JSON, and compatibility corpora.

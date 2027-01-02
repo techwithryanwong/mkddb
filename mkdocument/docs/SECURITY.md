@@ -1,7 +1,7 @@
 # mkdocument — Security model & defaults
 
 This document is the source of truth for mkdocument's security posture, defaults, and
-cryptographic caveats. Implementation tasks are in `IMPLEMENTATION_PLAN.md`
+cryptographic caveats. See ARCHITECTURE.md and DECISIONS.md for the design
 (M5 for authentication, M12 for the full suite).
 
 ## 1. Secure defaults (D22)

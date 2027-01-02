@@ -81,8 +81,8 @@ MongoDB 7.0 with matching durability (`fast` = `w:1,j:false` ↔ mkdocument
 
 Measured 2027-01-01 host results and the explicit logging c=1/RSS/offered-load
 gap report are in `bench/RESULTS.md`; the reference 1 vCPU / 1 GiB container run
-remains pending. Plan 2 (see `docs/PERFORMANCE_PLAN_2.md`) added a
-tight-memory profile check (`GOGC=100`, `GOMEMLIMIT=900MiB`) that brought
+remains pending. A tight-memory profile check (`GOGC=100`, `GOMEMLIMIT=900MiB`)
+added in the follow-up optimization pass brought
 logging fast c=1 RSS to ~0.96–0.98 GB with 1.016× median per-op ratio (single
 run, host) and improved balanced transaction/offered throughput; remaining
 gaps are documented in `bench/RESULTS.md`.

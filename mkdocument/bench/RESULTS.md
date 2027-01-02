@@ -249,18 +249,17 @@ python3 bench/workloads/phase3_proof.py
 ./scripts/bench-compare.sh --validate bench/results/2027-01-01-phase3-proof.json
 ```
 
-## Performance plan 2 verification (2027-01-01 host, tight-memory profile)
+## Follow-up optimization verification (2027-01-01 host, tight-memory profile)
 
-After the committed matrix, plan 2 targeted container memory, logging batch
-write contention, remaining logging query paths, balanced transaction fsync
-latency, allocation retention, and disk footprint. Details and the full
-change list are in `docs/PERFORMANCE_PLAN_2.md`. Measured single-run sanity
+After the committed matrix, a follow-up pass targeted container memory, logging
+batch write contention, remaining logging query paths, balanced transaction
+fsync latency, allocation retention, and disk footprint. Measured single-run sanity
 checks on the same host (fresh `--scale 0.04` seed, 50 warmup + 1000 ops,
 `GOGC=100 GOMEMLIMIT=900MiB` on mkdocument, `--background-maintenance=false`;
 host noise from other workloads makes these indicative rather than a
 replacement for a 5-run container matrix):
 
-| Check | 2027-01-01 matrix | Plan 2 tight profile |
+| Check | 2027-01-01 matrix | Follow-up tight profile |
 |---|---:|---:|
 | Logging fast c=1 wall | 27.17 s (GOGC400/8GiB) / ~40 s @850 MiB | **20.45 s** |
 | Logging fast c=1 RSS | 3.55 GB (GOGC400/8GiB) / 1.13 GB @850 MiB | **~0.96–0.98 GB** |

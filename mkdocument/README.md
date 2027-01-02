@@ -22,9 +22,8 @@ MongoDB / Couchbase / DynamoDB-class systems, especially on **low hardware**
   backup + PITR, security (TLS, RBAC/ABAC, audit, documented searchable
   encryption), observability, and opt-in AI features.
 
-This directory is the **skeleton + implementation plan**. It builds with Go 1.26
-and the standard library only. Every subsystem has stub types/interfaces and
-`TODO(Mx):` comments describing exactly what to build.
+This directory contains the complete Go implementation. It builds with Go
+1.26 and a small dependency set; run Go commands from this directory.
 
 ## Docs (sources of truth)
 
@@ -32,8 +31,6 @@ and the standard library only. Every subsystem has stub types/interfaces and
   low-hardware story, built-in capabilities, and client ecosystem.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — **normative design**: identity,
   storage layout, I/O + memory, MVCC/history, concurrency, failure model.
-- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — milestones M0–M13 (+ optional M11b)
-  with tasks, owning packages, acceptance criteria, indicative effort.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — **single source of truth** for all
   numeric targets, baseline MongoDB config, methodology.
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — Mongo wire target, command &
@@ -50,10 +47,11 @@ and the standard library only. Every subsystem has stub types/interfaces and
 - [docs/MIGRATION.md](docs/MIGRATION.md) — MongoDB `mongodump` / BSON import,
   index and schema mapping, and cutover.
 - [docs/README.md](docs/README.md) — documentation index.
-- [docs/REST_API.md](docs/REST_API.md) — planned REST/HTTP data API (M12).
-- [docs/SQL_FRONTEND.md](docs/SQL_FRONTEND.md) — planned SQL-for-documents
-  syntax, lowering to the shared IR, pgwire frontend (M4/M12).
-- [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs D1–D26.
+- [docs/REST_API.md](docs/REST_API.md) — planned REST/HTTP data API.
+- [docs/SQL_FRONTEND.md](docs/SQL_FRONTEND.md) — planned SQL-for-documents frontend.
+- [docs/DECISIONS.md](docs/DECISIONS.md) — architecture decision records.
+- [bench/RUNBOOK.md](bench/RUNBOOK.md) — benchmark and MongoDB comparison commands.
+- [bench/RESULTS.md](bench/RESULTS.md) — committed workload results, proof points, and known gaps.
 
 ## Layout
 
@@ -103,27 +101,25 @@ mkdocument/
 cd mkdocument
 go build ./...        # skeleton builds with zero external dependencies
 go vet ./...
-go test ./...         # 5 basic tests for now
-./scripts/check.sh    # gofmt + vet + build + test -race (CI-equivalent)
+go test ./...         # full test suite
+./scripts/check.sh    # gofmt + vet + build + test (local check helper)
 ```
 
 `mkdocument` is a **nested Go module**: run Go commands from `mkdocument/`. The repository
 root's `go test ./...` does not include it. CI must run (working directory
 `mkdocument/`): `gofmt -l ./cmd ./internal`, `go vet ./...`, `go build ./...`,
 `go test ./... -race -count=1` — run locally with `./scripts/check.sh`.
-CI workflows live in `.github/workflows/mkdocument.yml` and
-`.github/workflows/bench.yml` at the repository root.
+There are no committed CI workflow files in this checkout; run
+`mkdocument/scripts/check.sh` locally for the same checks.
 
 ## Dependencies policy
 
-The skeleton is stdlib-only so it builds offline. Planned third-party dependencies
-are listed per subsystem in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
-and must pass the supply-chain rules in [docs/SECURITY.md](docs/SECURITY.md)
-(e.g. `klauspost/compress/zstd`, `golang.org/x/crypto`, `golang.org/x/sys`,
-`tetratelabs/wazero`).
+Dependencies are declared in `go.mod`/`go.sum`. Supply-chain and security rules
+are in [docs/SECURITY.md](docs/SECURITY.md); architecture decisions are in
+[docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Status
 
-Implementation is tracked in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 Run and operate a node with [docs/OPERATIONS.md](docs/OPERATIONS.md). Move an
-existing MongoDB deployment with [docs/MIGRATION.md](docs/MIGRATION.md).
+existing MongoDB deployment with [docs/MIGRATION.md](docs/MIGRATION.md). See
+[bench/RESULTS.md](bench/RESULTS.md) for current measured performance and gaps.

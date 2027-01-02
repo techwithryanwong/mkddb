@@ -1,12 +1,12 @@
 # Application-shaped benchmark workloads
 
-Three realistic workload specifications for later execution once the engine and
-workload runner exist (bench M1-24 harness extension; see
-`docs/IMPLEMENTATION_PLAN.md` and `docs/BENCHMARKS.md`). See
-[`../RUNBOOK.md`](../RUNBOOK.md) for the run instructions and MongoDB
-comparison flow; note the execution/seeding adapter is not implemented yet, so
-`go test ./bench/workloads` currently validates the specs and runner contract
-only.
+Three realistic application-shaped workload specifications used by the
+`workloadbench` runner and the committed mkdocument-vs-MongoDB benchmark
+matrix. See [`../../docs/BENCHMARKS.md`](../../docs/BENCHMARKS.md) for targets
+and methodology, [`../RUNBOOK.md`](../RUNBOOK.md) for run instructions, and
+[`../RESULTS.md`](../RESULTS.md) for measured results. The adapter is
+implemented in `bench/workloads`; `go test ./bench/workloads` validates the
+specs, runner contract, and executor.
 
 - [`cms.json`](cms.json) — multi-tenant CMS: page render by slug, editorial
   edits/revisions, publish transactions, comments, assets, tag/text search,
@@ -40,7 +40,7 @@ Each file is a self-contained JSON workload spec:
 - `performance`: metrics and reporting rules (all numeric targets remain only in
   `docs/BENCHMARKS.md`)
 
-## Runner requirements (future task)
+## Runner requirements
 
 - Deterministic seeding from a fixed seed recorded in results.
 - Placeholder resolution per `parameterSources`; fixed run clock for `now`.

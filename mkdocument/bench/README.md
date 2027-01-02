@@ -1,4 +1,4 @@
-# mkdocument benchmarks (planned harness)
+# mkdocument benchmarks
 
 Numeric targets, baseline MongoDB config, dataset sizes, durability/fsync
 assumptions, and methodology are in [`../docs/BENCHMARKS.md`](../docs/BENCHMARKS.md)
@@ -29,4 +29,8 @@ CPU model, governor, filesystem, disk model, and fsync baseline in every results
 Measure process RSS and kernel page cache separately (mkdocument uses pread + a bounded
 PageCache, no mmap by default).
 
-Status: placeholder; M1 adds the first storage microbenchmarks and the YCSB runner.
+Status: implemented. Run `go test ./bench/... -count=1` for the suite
+acceptance tests, use [`RUNBOOK.md`](RUNBOOK.md) for server-backed and MongoDB
+comparison commands, and see [`RESULTS.md`](RESULTS.md) plus
+`results/2027-01-01-*-comparison.json` for committed 5-run results, proof points,
+measured gaps, and schema validation commands.

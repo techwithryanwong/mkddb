@@ -158,14 +158,15 @@ directly. The client story is deliberately "use the ecosystem you already know."
 
 ## 6. Current status (honest)
 
-`mkdocument` builds and vets clean (`go build ./...`, `go vet ./...`), and the
-core packages (`core`, `storage`, `txn`, `wal`, `codec`, `doc`, `query`,
-`index`) have passing, race-tested implementations. Remaining work is
-integration/ops-layer (server runtime actor-per-shard, protocol auth/RBAC/audit
-hooks, change streams, sharded router, sync client loop, FTS/IVF-PQ/vector,
-graph traversal, multi-doc txns, metrics, backup restore, CLI tooling, bench
-gate, etc.) — so the wire server is not yet end-to-end runnable, and the
-benchmark numbers above are **targets/gates**, not measured results yet.
+`mkdocument` builds and runs as a standalone MongoDB-wire server and embedded
+Go engine. The core storage, WAL/MVCC, document, query/aggregation, index
+(search/vector/geo), transaction, replication/sharding, offline-sync, backup,
+security, and operations packages are implemented and covered by the test
+suite (`go test ./...`). See [mkdocument/README.md](mkdocument/README.md) for
+build/run instructions, [bench/RESULTS.md](mkdocument/bench/RESULTS.md) for
+measured workload results and remaining gaps, and
+[mkdocument/docs/COMPATIBILITY.md](mkdocument/docs/COMPATIBILITY.md) for the
+supported Mongo wire/query surface.
 
 ---
 
@@ -174,7 +175,7 @@ benchmark numbers above are **targets/gates**, not measured results yet.
 - `mkdocument/docs/WHY_US.md` — full positive case
 - `mkdocument/docs/ARCHITECTURE.md` — normative design
 - `mkdocument/docs/BENCHMARKS.md` — single source of truth for numeric targets
-- `mkdocument/docs/IMPLEMENTATION_PLAN.md` — milestone/task checklist with evidence
+- [mkdocument/README.md](mkdocument/README.md) — build, run, docs index, and benchmark runbook
 - `mkdocument/docs/OPERATIONS.md` — config, limits, CLI, capacity tuning, runbooks
 - `mkdocument/docs/COMPATIBILITY.md` — Mongo wire subset + driver matrix
 - `mkdocument/docs/DECISIONS.md` — ADRs D1–D26

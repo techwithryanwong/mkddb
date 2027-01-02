@@ -2,7 +2,7 @@
 
 This directory contains the protocol fuzz targets, the live-server Go driver
 smoke test, the Node/Python/mongosh driver scripts and the 1M-row cursor
-constant-RSS measurement helper required by `IMPLEMENTATION_PLAN.md` M5-14.
+the constant-RSS measurement helper.
 
 ## Quick start
 

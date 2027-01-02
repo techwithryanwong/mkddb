@@ -14,4 +14,4 @@ go build -o /tmp/mysqlcompat ./cmd/mysqlcompat
   -mkddb-db mkddb -mysql-db compat -out testdata/mysql_compat/results.json
 ```
 
-See [MYSQL_COMPAT_1000.md](../../MYSQL_COMPAT_1000.md) for categories, reproduction containers, and scope/limitations.
+The checked-in `results.json` and `extended_results.json` files contain the latest differential summary; the runner source is `cmd/mysqlcompat/main.go`. See [HOW_IT_WORKS.md](../../HOW_IT_WORKS.md) for the current MySQL-wire compatibility scope and limitations.

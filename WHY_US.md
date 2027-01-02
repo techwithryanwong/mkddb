@@ -6,7 +6,7 @@ mkddb is a compact, modern SQL database written in Go. One static binary gives y
 
 This document highlights the biggest practical differences from MySQL 8.4.13 across memory, storage size, and performance, with measured results and pointers to the detailed reports in this repository.
 
-Measurement sources: fresh tests run for this document plus the repository's recorded runs in [`LOADTEST_1CPU_1GB.md`](LOADTEST_1CPU_1GB.md), [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md), [`WIDTH_OPTIMIZE.md`](WIDTH_OPTIMIZE.md), [`KV_ENGINE.md`](KV_ENGINE.md), and [`MKADMIN_GUIDE.md`](MKADMIN_GUIDE.md).
+Measurement sources: fresh tests run for this document plus the repository's recorded results in `bench/load_results*.json`, [HOW_IT_WORKS.md](HOW_IT_WORKS.md), [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md), [KV_ENGINE.md](KV_ENGINE.md), and [MKADMIN_GUIDE.md](MKADMIN_GUIDE.md).
 
 ## One binary, one data directory, two engines
 
@@ -67,7 +67,7 @@ mkddb does not need an external pooler like PgBouncer or ProxySQL. The MySQL wir
 - `--pool-size N` bounds how many of those open connections may **execute a command at the same time**. Default `0` = auto `4 × GOMAXPROCS` (minimum 4); negative disables the active-command limit. Excess commands wait up to `--pool-timeout` (default 30s) and then get `ERR 1205` if still no worker slot is free. The 1-CPU/1-GiB benchmark used `--pool-size 4`, which keeps the single core busy without context-switch thrash and holds p99 latency low at 32–128 concurrent clients.
 - Together they give two independent safety valves: `--max-clients` protects socket/session memory and file descriptors, while `--pool-size` protects CPU/query execution and controls queueing. An active transaction pins its own slot so it cannot be starved.
 
-The multiplexer was a major performance jump in the 1-CPU/1-GiB pass: at 128 concurrent clients, mkddb sustained **12,472 QPS with p99 23.8 ms** while keeping process memory tiny (`LOADTEST_1CPU_1GB.md` §3.4 and "What changed" §2).
+The multiplexer was a major performance jump in the 1-CPU/1-GiB pass: at 128 concurrent clients, mkddb sustained **12,472 QPS with p99 23.8 ms** while keeping process memory tiny (`bench/load_results_1cpu_1gb_v2.json`).
 
 ## 1. Memory footprint
 
@@ -77,7 +77,7 @@ The multiplexer was a major performance jump in the 1-CPU/1-GiB pass: at 128 con
 |---|---:|---:|---|
 | Fresh idle server in identical `--cpus=1 --memory=1g` containers (Docker memory) | **72.9 MiB** | **428.6 MiB** | Fresh test 2026-12-30, Alpine 3.22 vs `mysql:8.4` (8.4.13) |
 | Idle SQL server in 1-CPU/1-GiB Alpine container (`GOMAXPROCS=1`, ps RSS) | **~4.3 MiB RSS** | - | `HOW_IT_WORKS.md` §8 |
-| After 128-client stress run (1 CPU / 1 GiB) | **~37 MiB RSS** | **~647 MiB RSS** | `LOADTEST_1CPU_1GB.md` §3.4 |
+| After 128-client stress run (1 CPU / 1 GiB) | **~37 MiB RSS** | **~647 MiB RSS** | `bench/load_results_1cpu_1gb_v2.json` |
 | Typical tested 1M-row aggregate/query workload (1 CPU / 1 GiB) | **~140 MiB steady** | - | Streaming window/aggregate paths; `HOW_IT_WORKS.md` §8 |
 | Embedded/CLI use (`mkddb --db ... --exec` or Go API) | **no server process** | server + client process required | Same SQL engine in-process |
 | mkadmin desktop or web UI | **~9 MB RSS** | - | Fresh macOS measurement 2026-12-30 |
@@ -140,7 +140,7 @@ docker exec size-mysql du -sb /var/lib/mysql /var/lib/mysql/sizetest
 
 ## 3. Performance - 1 CPU / 1 GiB, MySQL 8.4.13 baseline
 
-Measured with `cmd/mkload` against 1M rows; the full matrix and reproduce steps are in [`LOADTEST_1CPU_1GB.md`](LOADTEST_1CPU_1GB.md) and [`bench/load_results_1cpu_1gb_v2.json`](bench/load_results_1cpu_1gb_v2.json).
+Measured with `cmd/mkload` against 1M rows; raw measurements are in [`bench/load_results_1cpu_1gb_v2.json`](bench/load_results_1cpu_1gb_v2.json) and the harness is in [`bench/`](bench).
 
 ### Reads: mkddb's biggest win
 
@@ -312,17 +312,10 @@ Everything you need to evaluate, run, and operate mkddb:
 | [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | Engine internals, fixed-width storage, WAL/history, indexes, default memory/disk measurements |
 | [`KV_ENGINE.md`](KV_ENGINE.md) | Redis-compatible KV engine flags, commands/storage, Redis 7 benchmark comparison |
 | [`WIDTH_OPTIMIZE.md`](WIDTH_OPTIMIZE.md) | `optimize` width right-sizing, `backfill_row`, `TRUNCATEROW` |
-| [`LOADTEST_1CPU_1GB.md`](LOADTEST_1CPU_1GB.md) | Full 1-CPU/1-GiB mkddb vs MySQL 8.4.13 load-test matrix and connection-multiplexer results |
-| [`LOADTEST.md`](LOADTEST.md) | Earlier 16-core baseline and methodology history |
-| [`REALECOM_PERF.md`](REALECOM_PERF.md) | REALECOM 1,000-query compatibility/performance harness and measured status |
-| [`HEAVYWRITE_BENCH.md`](HEAVYWRITE_BENCH.md) | Heavy-write corpus extraction, dense seeds, width variants, matrix runner |
-| [`MYSQL_COMPAT_1000.md`](MYSQL_COMPAT_1000.md) | 1,000-statement MySQL differential corpus (1,000/1,000 identical results) |
-| [`MYSQL_SYNTAX_TEST.md`](MYSQL_SYNTAX_TEST.md) | Vitess parser corpus: 1,614/1,614 valid accepted, 65/65 invalid rejected |
-| [`MYSQL_REPL_CERT.md`](MYSQL_REPL_CERT.md) | Replication/HA certification (mkddb ↔ MySQL 8.4, cluster metadata) |
-| [`OPTIMIZATION_TECHNIQUES.md`](OPTIMIZATION_TECHNIQUES.md) | Optimization catalog and techniques used |
 | [`ONBOARDING.md`](ONBOARDING.md) | Contributor guide, repository map, testing workflows |
+| [`WHY_US_NOSQL.md`](WHY_US_NOSQL.md) | NoSQL engine (mkdocument) story and documentation links |
 | [`bench/`](bench) | Raw benchmark data, baseline/suite scripts, harness results |
-| [`scripts/heavywrite/`](scripts/heavywrite) | Heavy-write matrix runner and recommended covering indexes |
+| `testdata/` | MySQL compatibility and parser corpora with checked-in result reports |
 
 ## 6. Best-fit summary
 

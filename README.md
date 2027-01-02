@@ -65,7 +65,8 @@ SQLite database) using native connectors.
 - [HOW_IT_WORKS.md](HOW_IT_WORKS.md) - engine internals, fixed-width storage, WAL/history, error codes, and memory/disk measurements.
 - [KV_ENGINE.md](KV_ENGINE.md) - Redis-compatible KV engine.
 - [WIDTH_OPTIMIZE.md](WIDTH_OPTIMIZE.md) - table width optimization, `backfill_row`, and `TRUNCATEROW`.
-- [LOADTEST_1CPU_1GB.md](LOADTEST_1CPU_1GB.md), [MYSQL_COMPAT_1000.md](MYSQL_COMPAT_1000.md), [MYSQL_SYNTAX_TEST.md](MYSQL_SYNTAX_TEST.md) - benchmark and compatibility evidence.
+- [mkdocument/README.md](mkdocument/README.md) - the mkdocument NoSQL engine, docs index, and benchmark runbook (`mkdocument/bench/RUNBOOK.md`).
+- [bench/](bench/) - benchmark harnesses and raw measurement data for the SQL/KV engines.
 
 ## Tests
 

@@ -130,5 +130,3 @@ Pipelined benchmark (`-P 16`, `-n 200000 -c 50 -q`):
 4. **Memory management:** active expiry, deterministic logical byte accounting, and exact allkeys LRU/LFU policies (`--kv-max-memory-policy`) are implemented, along with compact in-memory listpack ownership (small lists/hashes/sets promote to full maps above thresholds).
 5. **Concurrency:** the keyspace is split into 64 key-hash shards with per-shard maps (incremental rehashing), version maps, and mutexes; multi-key commands lock shards in ascending order. Thread-per-core ownership, Go GC tuning, and per-connection limits remain future work.
 6. **Ops:** master/replica full resync + live propagation, cluster slot helpers/MOVED-ASK redirects/FAILOVER command surface, keyspace notifications, SLOWLOG, MONITOR, command stats and CONFIG GET/SET are implemented; cluster-wide consensus/failover, full ACL semantics, and cross-process durability coordination remain.
-
-See [`OPTIMIZATION_TECHNIQUES.md`](OPTIMIZATION_TECHNIQUES.md) for the broader catalog of techniques used by other databases and how they map onto mkddb's SQL and KV engines.
