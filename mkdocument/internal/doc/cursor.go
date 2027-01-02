@@ -28,6 +28,9 @@ type findCursor struct {
 	deadline              time.Time
 	skip, limit, returned uint64
 	sorted                []core.Document
+	selectFields          map[string]bool
+	reuseDoc              bool
+	docBuf                core.Document
 	closed                bool
 }
 
@@ -60,7 +63,13 @@ func (c *findCursor) match(ctx context.Context) (core.Document, bool, error) {
 		if r.Deleted {
 			continue
 		}
-		d, err := c.handle.decodeRecord(r)
+		var d core.Document
+		if c.reuseDoc {
+			d, err = c.handle.decodeRecordSelectInto(r, c.selectFields, c.docBuf)
+			c.docBuf = d
+		} else {
+			d, err = c.handle.decodeRecordSelect(r, c.selectFields)
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -141,7 +150,35 @@ func singleRecordReader(rec storage.DocRecord) func() (storage.DocRecord, error)
 
 // decodeRecord is shared by cursors and point lookups.
 func (h *CollectionHandle) decodeRecord(rec storage.DocRecord) (core.Document, error) {
-	d, err := codec.DecodeBSON(rec.Bytes)
+	return h.decodeRecordSelect(rec, nil)
+}
+
+func (h *CollectionHandle) decodeRecordSelectInto(rec storage.DocRecord, fields map[string]bool, buf core.Document) (core.Document, error) {
+	var (
+		d   core.Document
+		err error
+	)
+	if len(fields) == 0 {
+		d, err = codec.DecodeBSON(rec.Bytes)
+	} else {
+		d, err = codec.DecodeBSONProjectionInto(rec.Bytes, fields, buf)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return h.upcast(d)
+}
+
+func (h *CollectionHandle) decodeRecordSelect(rec storage.DocRecord, fields map[string]bool) (core.Document, error) {
+	var (
+		d   core.Document
+		err error
+	)
+	if len(fields) == 0 {
+		d, err = codec.DecodeBSON(rec.Bytes)
+	} else {
+		d, err = codec.DecodeBSONProjection(rec.Bytes, fields)
+	}
 	if err != nil {
 		return nil, err
 	}

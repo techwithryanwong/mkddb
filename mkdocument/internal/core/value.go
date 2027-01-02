@@ -265,6 +265,84 @@ func (d Document) Clone() Document {
 // HashValue returns a stable canonical hash for grouping and hash tables.
 // Values that are EqualBSON produce the same hash (in particular 1, 1.0, 1L and
 // Decimal128(1) all hash identically). The hash is process-independent.
+// CanonicalKey returns a byte-string key such that two values produce the
+// same key exactly when EqualBSON reports them equal. It is used by in-memory
+// primary maps to avoid retaining full Value structs per document.
+func CanonicalKey(v Value) string {
+	var b strings.Builder
+	b.Grow(32)
+	appendCanonicalKey(&b, v)
+	return b.String()
+}
+
+func appendCanonicalKey(b *strings.Builder, v Value) {
+	writeUvarint := func(u uint64) {
+		var tmp [binary.MaxVarintLen64]byte
+		n := binary.PutUvarint(tmp[:], u)
+		b.Write(tmp[:n])
+	}
+	writeBytes := func(p []byte) {
+		writeUvarint(uint64(len(p)))
+		b.Write(p)
+	}
+	if IsNumberKind(v.Kind) {
+		n, _ := numericOf(v)
+		switch n.class {
+		case numNaN:
+			b.WriteByte('q')
+		case numNegInf:
+			b.WriteByte('m')
+		case numPosInf:
+			b.WriteByte('p')
+		default:
+			s := n.rat().RatString()
+			b.WriteByte('n')
+			writeUvarint(uint64(len(s)))
+			b.WriteString(s)
+		}
+		return
+	}
+	b.WriteByte(byte(TypeOrder(v.Kind)))
+	switch v.Kind {
+	case KindMinKey, KindMaxKey, KindNull:
+	case KindBool:
+		if v.Bool {
+			b.WriteByte(1)
+		} else {
+			b.WriteByte(0)
+		}
+	case KindString:
+		writeBytes([]byte(v.Str))
+	case KindObjectIDValue:
+		b.Write(v.OID[:])
+	case KindDateTime:
+		var tmp [8]byte
+		binary.LittleEndian.PutUint64(tmp[:], uint64(v.TimeMs))
+		b.Write(tmp[:])
+	case KindTimestamp:
+		var tmp [8]byte
+		binary.LittleEndian.PutUint64(tmp[:], v.Timestamp)
+		b.Write(tmp[:])
+	case KindBinary:
+		b.WriteByte(v.Subtype)
+		writeBytes(v.Bytes)
+	case KindRegex:
+		writeBytes([]byte(v.Regex))
+		writeBytes([]byte(v.RegexOptions))
+	case KindDocument:
+		writeUvarint(uint64(len(v.Doc)))
+		for _, f := range v.Doc {
+			writeBytes([]byte(f.Key))
+			appendCanonicalKey(b, f.Value)
+		}
+	case KindArray:
+		writeUvarint(uint64(len(v.Array)))
+		for _, e := range v.Array {
+			appendCanonicalKey(b, e)
+		}
+	}
+}
+
 func HashValue(v Value) uint64 {
 	h := fnv64a{state: 14695981039346656037}
 	hashValueInto(&h, v)

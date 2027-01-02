@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -103,30 +104,93 @@ var hotCacheNamespace atomic.Uint64
 
 // HotTier owns one size class. All calls, including reads, must be serialized
 // by the caller. Tombstones become reusable only after ReclaimSlot.
-type HotTier struct {
-	class                   SizeClass
-	cache                   *PageCache
-	namespace               uint64
-	vfs                     VFS
-	path                    string
-	data, crc, bitmap       *PagedFile
-	capacity, cursor, epoch uint64
-	free                    []uint64
-	failed                  error
+type hotFailure struct{ err error }
 
-	// Write-batch state: while active, old page images are journaled once per
-	// page (instead of once per slot write) and pages that only contain fresh
-	// slots beyond batchStartCursor are not journaled at all. The undo file is
-	// kept until EndWriteBatch syncs data and clears it.
-	batchActive      bool
+type HotTier struct {
+	class             SizeClass
+	cache             *PageCache
+	namespace         uint64
+	vfs               VFS
+	path              string
+	data, crc, bitmap *PagedFile
+	capacity, cursor  uint64
+	epoch             uint64
+	free              []uint64
+	failed            atomic.Pointer[hotFailure]
+
+	// Concurrency: metaMu guards capacity/cursor/free; stripes serialize page
+	// access by page-group (slots never share a stripe with a different slot
+	// whose pages overlap); bitmapMu guards the derived used bitmap. Non-batch
+	// writes use legacyMu to serialize sharing of the single undo file.
+	metaMu         sync.RWMutex
+	stripes        [hotStripes]sync.RWMutex
+	bitmapMu       sync.Mutex
+	usedBits       []byte
+	bitmapDirty    bool
+	bitmapDirtyMin int
+	bitmapDirtyMax int
+	crcMu          sync.Mutex
+	crcDirty       map[int64]uint32
+	dataMu         sync.Mutex
+	pendingData    map[int64][]byte
+	legacyMu       sync.Mutex
+	// modeMu is a read lock held for the duration of a slot write and a write
+	// lock taken when a batch begins/ends so the persistent undo file is never
+	// truncated underneath an in-flight write.
+	modeMu sync.RWMutex
+
+	// Write-batch state: while active, page images are journaled once per page
+	// into a persistent append-only undo file. A single file handle is reused
+	// across batches and truncation clears stale entries.
+	batchMu          sync.Mutex
+	batchActive      atomic.Bool
 	batchStartCursor uint64
-	batchOld         map[int64][]byte
+	batchOld         map[int64]struct{}
+	undoFile         File
+	undoSize         int64
+	headerDirty      atomic.Bool
 	dirty            atomic.Bool
 	noSync           *atomic.Bool
 }
 
+const hotStripes = 256
+
+func (h *HotTier) failedErr() error {
+	if p := h.failed.Load(); p != nil {
+		return p.err
+	}
+	return nil
+}
+
+func (h *HotTier) setFailed(err error) {
+	if err != nil {
+		h.failed.CompareAndSwap(nil, &hotFailure{err: err})
+	}
+}
+
+func (h *HotTier) stripeForSlot(slot uint64) *sync.RWMutex {
+	firstPage := int64(SlotOffset(slot, h.class)) / PageSize
+	return &h.stripes[uint64(firstPage)%hotStripes]
+}
+
+func (h *HotTier) cursorValue() uint64 {
+	h.metaMu.RLock()
+	cur := h.cursor
+	h.metaMu.RUnlock()
+	return cur
+}
+
 const hotUndoMagic = "MKDUND01"
 const hotBatchUndoMagic = "MKDUBAT1"
+const hotBatchLogMagic = "MKBA0001"
+const batchLogRecordSize = 8 + PageSize + 4
+
+var undoBufPool = sync.Pool{New: func() any { b := make([]byte, 0, 32<<10); return &b }}
+
+type batchPageRecord struct {
+	off  int64
+	page []byte
+}
 
 func (h *HotTier) skipSync() bool { return h.noSync != nil && h.noSync.Load() }
 
@@ -261,6 +325,12 @@ func (h *HotTier) sealPage(off int64, page []byte) error {
 }
 
 func (h *HotTier) header() error {
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
+	return h.headerLocked()
+}
+
+func (h *HotTier) headerLocked() error {
 	var buf [FileHeaderSize]byte
 	le := binary.LittleEndian
 	copy(buf[:], HotMagic)
@@ -269,7 +339,7 @@ func (h *HotTier) header() error {
 	le.PutUint64(buf[24:], h.cursor)
 	le.PutUint64(buf[32:], h.epoch)
 	le.PutUint32(buf[40:], Checksum(buf[:40]))
-	if h.batchActive {
+	if h.batchActive.Load() {
 		if err := h.journalBatchPage(0, nil); err != nil {
 			return err
 		}
@@ -282,13 +352,19 @@ func (h *HotTier) header() error {
 	if err := h.sealPage(0, buf[:]); err != nil {
 		return err
 	}
-	if h.batchActive {
+	if h.batchActive.Load() {
 		return nil
 	}
 	return h.clearUndo()
 }
 
 func (h *HotTier) grow() error {
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
+	return h.growLocked()
+}
+
+func (h *HotTier) growLocked() error {
 	newCapacity := h.capacity * 2
 	if h.capacity == 0 {
 		newCapacity = uint64(max(1, PageSize/h.class.Width))
@@ -299,7 +375,7 @@ func (h *HotTier) grow() error {
 	end := int64(SlotOffset(newCapacity, h.class))
 	// Journal the old file header before growing so a crash after truncate but
 	// before the new header is written can restore geometry on open.
-	if h.batchActive {
+	if h.batchActive.Load() {
 		if err := h.journalBatchPage(0, nil); err != nil {
 			return err
 		}
@@ -319,7 +395,7 @@ func (h *HotTier) grow() error {
 		}
 	}
 	h.capacity = newCapacity
-	return h.header()
+	return h.headerLocked()
 }
 
 func (h *HotTier) cacheKey(offset int64) PageKey {
@@ -327,18 +403,17 @@ func (h *HotTier) cacheKey(offset int64) PageKey {
 }
 
 func (h *HotTier) readSlotPage(off int64, dst []byte) error {
+	if p, ok := h.pendingPage(off); ok {
+		copy(dst, p)
+		return nil
+	}
 	if h.cache == nil {
 		return h.readPage(off, dst, true)
 	}
-	page, err := h.cache.GetOrLoad(h.cacheKey(off), func() ([]byte, error) {
+	return h.cache.GetOrLoadInto(h.cacheKey(off), dst, func() ([]byte, error) {
 		b := make([]byte, PageSize)
 		return b, h.readPage(off, b, true)
 	})
-	if err != nil {
-		return err
-	}
-	copy(dst, page)
-	return nil
 }
 
 func (h *HotTier) slotBytes(slot uint64) ([]byte, error) {
@@ -354,28 +429,179 @@ func (h *HotTier) slotBytes(slot uint64) ([]byte, error) {
 	return pages[off-first : end-first], nil
 }
 
+func (h *HotTier) pendingPage(off int64) ([]byte, bool) {
+	h.dataMu.Lock()
+	p, ok := h.pendingData[off]
+	h.dataMu.Unlock()
+	return p, ok
+}
+
+func (h *HotTier) queueDataPages(first int64, pages []byte) error {
+	h.dataMu.Lock()
+	if h.pendingData == nil {
+		h.pendingData = make(map[int64][]byte)
+	}
+	for i := 0; i < len(pages); i += PageSize {
+		off := first + int64(i)
+		h.pendingData[off] = pages[i : i+PageSize]
+	}
+	h.dataMu.Unlock()
+	return nil
+}
+
+func (h *HotTier) flushBatchData() error {
+	h.dataMu.Lock()
+	if len(h.pendingData) == 0 {
+		h.dataMu.Unlock()
+		return nil
+	}
+	offsets := make([]int64, 0, len(h.pendingData))
+	for off := range h.pendingData {
+		offsets = append(offsets, off)
+	}
+	pending := h.pendingData
+	h.pendingData = nil
+	h.dataMu.Unlock()
+	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
+	var errs []error
+	for i := 0; i < len(offsets); {
+		j := i + 1
+		for j < len(offsets) && offsets[j] == offsets[j-1]+PageSize {
+			j++
+		}
+		n := j - i
+		if n == 1 {
+			if err := h.data.WriteFull(pending[offsets[i]], offsets[i]); err != nil {
+				errs = append(errs, err)
+				break
+			}
+		} else {
+			buf := make([]byte, n*PageSize)
+			for k := i; k < j; k++ {
+				copy(buf[(k-i)*PageSize:], pending[offsets[k]])
+			}
+			if err := h.data.WriteFull(buf, offsets[i]); err != nil {
+				errs = append(errs, err)
+				break
+			}
+		}
+		i = j
+	}
+	return errors.Join(errs...)
+}
+
+func (h *HotTier) readSlotPageImmutable(off int64) ([]byte, error) {
+	if p, ok := h.pendingPage(off); ok {
+		return p, nil
+	}
+	if h.cache != nil {
+		return h.cache.GetOrLoadPage(h.cacheKey(off), func() ([]byte, error) {
+			b := make([]byte, PageSize)
+			if err := h.readPage(off, b, true); err != nil {
+				return nil, err
+			}
+			return b, nil
+		})
+	}
+	b := make([]byte, PageSize)
+	if err := h.readPage(off, b, true); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 func (h *HotTier) ReadSlotHeader(slot uint64) (SlotHeader, error) {
-	if h.failed != nil {
-		return SlotHeader{}, h.failed
-	}
-	if slot >= h.cursor {
-		return SlotHeader{}, nil
-	}
-	b, err := h.slotBytes(slot)
-	if err != nil {
+	if err := h.failedErr(); err != nil {
 		return SlotHeader{}, err
 	}
-	return DecodeSlotHeader(b, h.class.Width)
+	if slot >= h.cursorValue() {
+		return SlotHeader{}, nil
+	}
+	stripe := h.stripeForSlot(slot)
+	stripe.RLock()
+	defer stripe.RUnlock()
+	off := int64(SlotOffset(slot, h.class))
+	pageOff := off / PageSize * PageSize
+	within := int(off - pageOff)
+	if within+h.class.Width <= PageSize {
+		page, err := h.readSlotPageImmutable(pageOff)
+		if err != nil {
+			return SlotHeader{}, err
+		}
+		return DecodeSlotHeader(page[within:within+h.class.Width], h.class.Width)
+	}
+	var page [PageSize]byte
+	if err := h.readSlotPage(pageOff, page[:]); err != nil {
+		return SlotHeader{}, err
+	}
+	return DecodeSlotHeader(page[within:], h.class.Width)
+}
+
+// ReadSlotRecord reads a slot once and returns its header plus the live
+// payload (nil for tombstone/empty/reclaimed slots) without re-reading the
+// slot pages for the header check.
+func (h *HotTier) ReadSlotRecord(slot uint64) (SlotHeader, []byte, error) {
+	if err := h.failedErr(); err != nil {
+		return SlotHeader{}, nil, err
+	}
+	if slot >= h.cursorValue() {
+		return SlotHeader{}, nil, nil
+	}
+	stripe := h.stripeForSlot(slot)
+	stripe.RLock()
+	off := int64(SlotOffset(slot, h.class))
+	pageOff := off / PageSize * PageSize
+	within := int(off - pageOff)
+	if within+h.class.Width <= PageSize {
+		// Wide classes are aligned page multiples; narrow classes divide a
+		// page. Either way a slot contained in one page can borrow the
+		// immutable cached page without a per-document copy.
+		page, err := h.readSlotPageImmutable(pageOff)
+		if err != nil {
+			stripe.RUnlock()
+			return SlotHeader{}, nil, err
+		}
+		header, payload, derr := h.decodeSlotRecordBytes(page[within : within+h.class.Width])
+		stripe.RUnlock()
+		return header, payload, derr
+	}
+	b, err := h.slotBytes(slot)
+	stripe.RUnlock()
+	if err != nil {
+		return SlotHeader{}, nil, err
+	}
+	return h.decodeSlotRecordBytes(b)
+}
+
+func (h *HotTier) decodeSlotRecordBytes(b []byte) (SlotHeader, []byte, error) {
+	if err := h.failedErr(); err != nil {
+		return SlotHeader{}, nil, err
+	}
+	header, err := DecodeSlotHeader(b, h.class.Width)
+	if err != nil {
+		return SlotHeader{}, nil, err
+	}
+	if header.Status != SlotLive {
+		return header, nil, nil
+	}
+	end := SlotHeaderBytes + int(header.PayloadLen)
+	if end > len(b) {
+		return SlotHeader{}, nil, core.Newf(core.KindCorrupt, "hot slot payload length %d exceeds slot", header.PayloadLen)
+	}
+	return header, b[SlotHeaderBytes:end], nil
 }
 
 func (h *HotTier) ReadSlot(slot uint64) ([]byte, bool, error) {
-	if h.failed != nil {
-		return nil, false, h.failed
+	if err := h.failedErr(); err != nil {
+		return nil, false, err
 	}
-	if slot >= h.cursor {
+	if slot >= h.cursorValue() {
 		return nil, false, nil
 	}
+	stripe := h.stripeForSlot(slot)
+	stripe.RLock()
 	b, err := h.slotBytes(slot)
+	stripe.RUnlock()
 	if err != nil {
 		return nil, false, err
 	}
@@ -400,117 +626,225 @@ func (h *HotTier) WriteSlot(slot *uint64, b []byte) (uint64, error) {
 }
 
 func (h *HotTier) WriteSlotWithHeader(slot *uint64, header SlotHeader, b []byte) (uint64, error) {
-	if h.failed != nil {
-		return 0, h.failed
+	return h.writeSlotWithHeader(slot, header, b, true)
+}
+
+// WriteSlotWithHeaderExisting overwrites a slot the caller already verified is
+// allocated and non-empty (for example from ReadSlotIntoWithHeader). It avoids
+// a second page read on the hot update path.
+func (h *HotTier) WriteSlotWithHeaderExisting(slot uint64, header SlotHeader, b []byte) (uint64, error) {
+	return h.writeSlotWithHeader(&slot, header, b, false)
+}
+
+func (h *HotTier) writeSlotWithHeader(slot *uint64, header SlotHeader, b []byte, checkExisting bool) (uint64, error) {
+	if err := h.failedErr(); err != nil {
+		return 0, err
 	}
+	h.modeMu.RLock()
+	defer h.modeMu.RUnlock()
 	if len(b) > h.class.Width-SlotHeaderBytes || header.Reserved != 0 || header.Status != SlotLive {
 		return 0, core.Newf(core.KindValidation, "invalid hot slot payload or header")
 	}
-	target := h.cursor
-	reuse := slot == nil && len(h.free) > 0
+	if !h.batchActive.Load() {
+		h.legacyMu.Lock()
+		defer h.legacyMu.Unlock()
+	}
+	var target uint64
+	reuse := false
 	if slot != nil {
 		target = *slot
-		if target >= h.cursor {
+		if target >= h.cursorValue() {
 			return 0, core.Newf(core.KindNotFound, "hot slot %d unallocated", target)
 		}
-		old, err := h.ReadSlotHeader(target)
-		if err != nil {
-			return 0, err
+		if checkExisting {
+			old, err := h.ReadSlotHeader(target)
+			if err != nil {
+				return 0, err
+			}
+			if old.Status == SlotEmpty {
+				return 0, core.Newf(core.KindNotFound, "hot slot %d reclaimed", target)
+			}
 		}
-		if old.Status == SlotEmpty {
-			return 0, core.Newf(core.KindNotFound, "hot slot %d reclaimed", target)
+	} else {
+		h.metaMu.Lock()
+		if len(h.free) > 0 {
+			target = h.free[len(h.free)-1]
+			h.free = h.free[:len(h.free)-1]
+			reuse = true
+		} else {
+			target = h.cursor
+			if target == h.capacity {
+				if err := h.growLocked(); err != nil {
+					h.metaMu.Unlock()
+					h.setFailed(err)
+					return 0, err
+				}
+			}
+			h.cursor++
 		}
-	} else if reuse {
-		target = h.free[len(h.free)-1]
-	}
-	if target == h.capacity {
-		if err := h.grow(); err != nil {
-			h.failed = err
-			return 0, err
-		}
+		h.metaMu.Unlock()
 	}
 	header.PayloadLen = uint16(len(b))
-	if err := h.write(target, header, b); err != nil {
+	if err := h.writeInternal(target, header, b); err != nil {
+		h.setFailed(err)
 		return 0, err
 	}
-	if reuse {
-		h.free = h.free[:len(h.free)-1]
-	}
-	if target == h.cursor {
-		h.cursor++
-		if err := h.header(); err != nil {
-			h.failed = err
-			return 0, err
+	if slot == nil && !reuse {
+		if h.batchActive.Load() {
+			// Persist the allocation watermark once at batch end instead of
+			// rewriting page 0 for every allocated slot.
+			h.headerDirty.Store(true)
+		} else {
+			h.metaMu.Lock()
+			err := h.headerLocked()
+			h.metaMu.Unlock()
+			if err != nil {
+				h.setFailed(err)
+				return 0, err
+			}
 		}
 	}
 	h.dirty.Store(true)
 	return target, nil
 }
 
-func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) (err error) {
+func (h *HotTier) write(slot uint64, header SlotHeader, payload []byte) error {
+	h.modeMu.RLock()
+	defer h.modeMu.RUnlock()
+	if !h.batchActive.Load() {
+		h.legacyMu.Lock()
+		defer h.legacyMu.Unlock()
+	}
+	if err := h.writeInternal(slot, header, payload); err != nil {
+		h.setFailed(err)
+		return err
+	}
+	return nil
+}
+
+func (h *HotTier) writeInternal(slot uint64, header SlotHeader, payload []byte) (err error) {
+	if err := h.failedErr(); err != nil {
+		return err
+	}
+	stripe := h.stripeForSlot(slot)
+	stripe.Lock()
+	defer stripe.Unlock()
 	defer func() {
 		if err != nil {
-			h.failed = err
+			h.setFailed(err)
 		}
 	}()
 	off := int64(SlotOffset(slot, h.class))
 	first := off / PageSize * PageSize
 	end := int64(SlotOffset(slot+1, h.class))
+	width := h.class.Width
+	aligned := width >= PageSize && width%PageSize == 0
 	pages := make([]byte, (end-first+PageSize-1)/PageSize*PageSize)
-	for i := 0; i < len(pages); i += PageSize {
-		if err := h.readPage(first+int64(i), pages[i:i+PageSize], true); err != nil {
-			return err
+	if !aligned {
+		// Narrow classes pack multiple slots per page, so sibling slots on the
+		// same page must be preserved. Wide aligned classes cover whole pages
+		// exclusively and are overwritten in full; skip the old-page reads.
+		for i := 0; i < len(pages); i += PageSize {
+			if err := h.readSlotPage(first+int64(i), pages[i:i+PageSize]); err != nil {
+				return err
+			}
 		}
 	}
 	b := pages[off-first : end-first]
 	clear(b)
 	EncodeSlotHeaderTo(b, header)
 	copy(b[SlotHeaderBytes:], payload)
-	offsets := make([]int64, 0, len(pages)/PageSize)
-	for i := 0; i < len(pages); i += PageSize {
-		offsets = append(offsets, first+int64(i))
-	}
-	if h.batchActive {
-		for i, pageOff := range offsets {
-			if err := h.journalBatchPage(pageOff, pages[i*PageSize:(i+1)*PageSize]); err != nil {
-				return err
-			}
-		}
-	} else if err := h.persistUndo(offsets); err != nil {
-		return err
-	}
-	if err := h.data.WriteFull(b, off); err != nil {
-		return err
-	}
-	for i := 0; i < len(pages); i += PageSize {
-		if err := h.sealPage(first+int64(i), pages[i:i+PageSize]); err != nil {
+	batchActive := h.batchActive.Load()
+	if batchActive {
+		if err := h.journalBatchPages(first, pages); err != nil {
 			return err
 		}
-		if h.cache != nil {
-			h.cache.Insert(h.cacheKey(first+int64(i)), pages[i:i+PageSize])
+	} else {
+		offsets := make([]int64, 0, len(pages)/PageSize)
+		for i := 0; i < len(pages); i += PageSize {
+			offsets = append(offsets, first+int64(i))
+		}
+		if err := h.persistUndo(offsets); err != nil {
+			return err
 		}
 	}
-	if !h.batchActive {
+	if batchActive {
+		if err := h.queueDataPages(first, pages); err != nil {
+			return err
+		}
+	} else if err := h.data.WriteFull(b, off); err != nil {
+		return err
+	}
+	if len(pages) > 0 {
+		var crcBuf [8 * 4]byte
+		nPages := len(pages) / PageSize
+		if nPages > 8 {
+			return core.Newf(core.KindInternal, "hot write spans too many pages: %d", nPages)
+		}
+		for i := 0; i < nPages; i++ {
+			page := pages[i*PageSize : (i+1)*PageSize]
+			binary.LittleEndian.PutUint32(crcBuf[i*4:], Checksum(page))
+			if h.cache != nil {
+				// The page buffer is freshly allocated for this write and no
+				// longer mutated after sealing; transfer ownership to the cache
+				// instead of copying another PageSize per touched page.
+				h.cache.insertPageOwned(h.cacheKey(first+int64(i*PageSize)), page)
+			}
+		}
+		if batchActive {
+			h.crcMu.Lock()
+			if h.crcDirty == nil {
+				h.crcDirty = make(map[int64]uint32)
+			}
+			for i := 0; i < nPages; i++ {
+				h.crcDirty[first+int64(i*PageSize)] = binary.LittleEndian.Uint32(crcBuf[i*4:])
+			}
+			h.crcMu.Unlock()
+		} else if err := h.crc.WriteFull(crcBuf[:nPages*4], first/PageSize*4); err != nil {
+			return err
+		}
+	}
+	if !batchActive {
 		if err := h.clearUndo(); err != nil {
 			return err
 		}
 	}
-	var bits [1]byte
-	n, err := h.bitmap.Size()
-	if err != nil {
-		return err
-	}
-	if int64(slot/8) < n {
-		if err := h.bitmap.ReadFull(bits[:], int64(slot/8)); err != nil {
-			return err
-		}
+	h.bitmapMu.Lock()
+	byteIdx := int(slot / 8)
+	if byteIdx >= len(h.usedBits) {
+		nb := make([]byte, byteIdx+1)
+		copy(nb, h.usedBits)
+		h.usedBits = nb
 	}
 	mask := byte(1 << (slot % 8))
-	bits[0] &^= mask
+	oldByte := h.usedBits[byteIdx]
+	newByte := oldByte &^ mask
 	if header.Status == SlotLive {
-		bits[0] |= mask
+		newByte |= mask
 	}
-	return h.bitmap.WriteFull(bits[:], int64(slot/8))
+	var berr error
+	if newByte != oldByte {
+		h.usedBits[byteIdx] = newByte
+		if batchActive {
+			if !h.bitmapDirty {
+				h.bitmapDirty = true
+				h.bitmapDirtyMin, h.bitmapDirtyMax = byteIdx, byteIdx
+			} else {
+				if byteIdx < h.bitmapDirtyMin {
+					h.bitmapDirtyMin = byteIdx
+				}
+				if byteIdx > h.bitmapDirtyMax {
+					h.bitmapDirtyMax = byteIdx
+				}
+			}
+		} else {
+			var bits [1]byte
+			bits[0] = newByte
+			berr = h.bitmap.WriteFull(bits[:], int64(byteIdx))
+		}
+	}
+	h.bitmapMu.Unlock()
+	return berr
 }
 
 func (h *HotTier) DeleteSlot(slot uint64) (bool, error) {
@@ -534,21 +868,24 @@ func (h *HotTier) ReclaimSlot(slot uint64) error {
 	if err = h.write(slot, SlotHeader{}, nil); err != nil {
 		return err
 	}
+	h.metaMu.Lock()
 	h.free = append(h.free, slot)
+	h.metaMu.Unlock()
 	return nil
 }
 
 // ScanSlots visits every allocated slot, including tombstones and reclaimed
 // slots. The callback must not modify the tier.
 func (h *HotTier) ScanSlots(visit func(uint64, SlotHeader, []byte) error) error {
-	if h.failed != nil {
-		return h.failed
+	if err := h.failedErr(); err != nil {
+		return err
 	}
 	// Retain pages shared by adjacent narrow slots during a scan.
 	width := h.class.Width
 	size := max(PageSize, width)
 	page := make([]byte, size)
-	for slot := uint64(0); slot < h.cursor; slot++ {
+	cursor := h.cursorValue()
+	for slot := uint64(0); slot < cursor; slot++ {
 		off := int64(SlotOffset(slot, h.class)) - FileHeaderSize
 		within := int(off % int64(size))
 		if within == 0 {
@@ -571,7 +908,8 @@ func (h *HotTier) ScanSlots(visit func(uint64, SlotHeader, []byte) error) error 
 }
 
 func (h *HotTier) RebuildBitmap() error {
-	bits := make([]byte, (h.cursor+7)/8)
+	cursor := h.cursorValue()
+	bits := make([]byte, (cursor+7)/8)
 	var free []uint64
 	if err := h.ScanSlots(func(slot uint64, header SlotHeader, _ []byte) error {
 		if header.Status == SlotLive {
@@ -592,7 +930,12 @@ func (h *HotTier) RebuildBitmap() error {
 			return err
 		}
 	}
+	h.bitmapMu.Lock()
+	h.usedBits = bits
+	h.bitmapMu.Unlock()
+	h.metaMu.Lock()
 	h.free = free
+	h.metaMu.Unlock()
 	return nil
 }
 
@@ -601,28 +944,202 @@ func (h *HotTier) undoPath() string {
 }
 
 func (h *HotTier) beginBatch() {
-	h.batchActive = true
-	h.batchStartCursor = h.cursor
-	h.batchOld = make(map[int64][]byte)
+	h.modeMu.Lock()
+	defer h.modeMu.Unlock()
+	cursor := h.cursorValue()
+	h.batchMu.Lock()
+	defer h.batchMu.Unlock()
+	h.batchStartCursor = cursor
+	if h.batchOld == nil {
+		h.batchOld = make(map[int64]struct{})
+	} else {
+		clear(h.batchOld)
+	}
+	if err := h.ensureUndoFileLocked(); err != nil {
+		h.setFailed(err)
+		return
+	}
+	if err := h.truncateUndoLocked(); err != nil {
+		h.setFailed(err)
+		return
+	}
+	h.batchActive.Store(true)
+}
+
+func (h *HotTier) flushBatchDerived() error {
+	var errs []error
+	h.crcMu.Lock()
+	if len(h.crcDirty) > 0 {
+		offsets := make([]int64, 0, len(h.crcDirty))
+		for off := range h.crcDirty {
+			offsets = append(offsets, off)
+		}
+		sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
+		i := 0
+		for i < len(offsets) {
+			j := i + 1
+			for j < len(offsets) && offsets[j] == offsets[j-1]+PageSize {
+				j++
+			}
+			buf := make([]byte, (j-i)*4)
+			for k := i; k < j; k++ {
+				binary.LittleEndian.PutUint32(buf[(k-i)*4:], h.crcDirty[offsets[k]])
+			}
+			if err := h.crc.WriteFull(buf, offsets[i]/PageSize*4); err != nil {
+				errs = append(errs, err)
+				break
+			}
+			i = j
+		}
+		clear(h.crcDirty)
+	}
+	h.crcMu.Unlock()
+	h.bitmapMu.Lock()
+	if h.bitmapDirty {
+		buf := append([]byte(nil), h.usedBits[h.bitmapDirtyMin:h.bitmapDirtyMax+1]...)
+		if err := h.bitmap.WriteFull(buf, int64(h.bitmapDirtyMin)); err != nil {
+			errs = append(errs, err)
+		}
+		h.bitmapDirty = false
+	}
+	h.bitmapMu.Unlock()
+	return errors.Join(errs...)
 }
 
 func (h *HotTier) endBatch() error {
-	if !h.batchActive {
-		return nil
+	h.modeMu.Lock()
+	defer h.modeMu.Unlock()
+	var errs []error
+	headerDirty := h.headerDirty.Swap(false)
+	if h.batchActive.Load() {
+		if err := h.flushBatchData(); err != nil {
+			errs = append(errs, err)
+			h.setFailed(err)
+		}
+		if err := h.flushBatchDerived(); err != nil {
+			errs = append(errs, err)
+			h.setFailed(err)
+		}
 	}
-	h.batchActive = false
-	h.batchOld = nil
-	return h.clearUndo()
+	if headerDirty && h.batchActive.Load() {
+		h.metaMu.Lock()
+		if h.batchActive.Load() {
+			if err := h.headerLocked(); err != nil {
+				errs = append(errs, err)
+				h.setFailed(err)
+			}
+		}
+		h.metaMu.Unlock()
+	}
+	h.batchMu.Lock()
+	if h.batchActive.Load() {
+		if err := h.truncateUndoLocked(); err != nil {
+			errs = append(errs, err)
+		}
+		h.batchActive.Store(false)
+		h.batchOld = nil
+		h.batchStartCursor = 0
+	}
+	h.batchMu.Unlock()
+	return errors.Join(errs...)
 }
 
-// journalBatchPage records the pre-batch image of a page at most once per
-// batch. Page 0 (file header) and any page covering slots that existed before
-// the batch are journaled; pages consisting only of fresh slots beyond the
-// batch-start cursor are skipped because restoring the header cursor makes
-// them unreachable, and recoverBatchUndo repairs any torn tail pages.
+func (h *HotTier) ensureUndoFileLocked() error {
+	if h.undoFile != nil {
+		return nil
+	}
+	if h.vfs == nil || h.path == "" {
+		return nil
+	}
+	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return MapStorageError(err)
+	}
+	h.undoFile = f
+	h.undoSize = 0
+	if info, serr := f.Stat(); serr == nil {
+		h.undoSize = info.Size()
+	}
+	return nil
+}
+
+func (h *HotTier) truncateUndoLocked() error {
+	if h.undoFile == nil || h.undoSize == 0 {
+		h.undoSize = 0
+		return nil
+	}
+	if err := h.undoFile.Truncate(0); err != nil {
+		return MapStorageError(err)
+	}
+	h.undoSize = 0
+	return nil
+}
+
+func (h *HotTier) appendBatchRecordsLocked(recs []batchPageRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if err := h.ensureUndoFileLocked(); err != nil {
+		return err
+	}
+	if h.undoFile == nil {
+		return nil
+	}
+	prefix := 0
+	if h.undoSize == 0 {
+		prefix = len(hotBatchLogMagic)
+	}
+	need := prefix + len(recs)*batchLogRecordSize
+	bufp := undoBufPool.Get().(*[]byte)
+	if cap(*bufp) < need {
+		*bufp = make([]byte, need)
+	} else {
+		*bufp = (*bufp)[:need]
+	}
+	buf := *bufp
+	pos := 0
+	if prefix > 0 {
+		copy(buf, hotBatchLogMagic)
+		pos = prefix
+	}
+	for _, r := range recs {
+		binary.LittleEndian.PutUint64(buf[pos:pos+8], uint64(r.off))
+		copy(buf[pos+8:pos+8+PageSize], r.page)
+		binary.LittleEndian.PutUint32(buf[pos+8+PageSize:], Checksum(buf[pos:pos+8+PageSize]))
+		pos += batchLogRecordSize
+	}
+	err := writeFullAt(h.undoFile, buf, h.undoSize)
+	undoBufPool.Put(bufp)
+	if err != nil {
+		return MapStorageError(err)
+	}
+	h.undoSize += int64(need)
+	return nil
+}
+
+// syncBatchUndo flushes the batch undo log once before the batch's data files
+// are synced. Per-page fsyncs inside a batch would otherwise dominate balanced
+// durability latency.
+func (h *HotTier) syncBatchUndo() error {
+	h.batchMu.Lock()
+	defer h.batchMu.Unlock()
+	if h.undoFile == nil || h.undoSize == 0 || h.skipSync() {
+		return nil
+	}
+	if err := h.undoFile.Sync(); err != nil {
+		return MapStorageError(err)
+	}
+	return nil
+}
+
 func (h *HotTier) journalBatchPage(off int64, old []byte) error {
+	h.batchMu.Lock()
+	defer h.batchMu.Unlock()
+	if !h.batchActive.Load() {
+		return nil
+	}
 	if h.batchOld == nil {
-		h.batchOld = make(map[int64][]byte)
+		h.batchOld = make(map[int64]struct{})
 	}
 	if _, ok := h.batchOld[off]; ok {
 		return nil
@@ -633,62 +1150,87 @@ func (h *HotTier) journalBatchPage(off int64, old []byte) error {
 		if start >= 0 {
 			firstSlot := uint64(start) / width
 			if firstSlot >= h.batchStartCursor {
-				// Keep the batch undo file present (with the pre-batch file
-				// header) before any fresh-tail page is modified, so crash
-				// recovery can restore the cursor and repair torn tail pages.
-				return h.journalBatchPage(0, nil)
+				return nil
 			}
 		}
 	}
-	page := old
-	if page == nil {
-		page = make([]byte, PageSize)
+	if old == nil {
+		bufp := undoBufPool.Get().(*[]byte)
+		if cap(*bufp) < PageSize {
+			*bufp = make([]byte, PageSize)
+		} else {
+			*bufp = (*bufp)[:PageSize]
+		}
+		page := *bufp
 		if err := h.data.ReadFull(page, off); err != nil {
 			clear(page)
 		}
-	} else {
-		page = append([]byte(nil), page...)
+		err := h.appendBatchRecordsLocked([]batchPageRecord{{off: off, page: page}})
+		// appendBatchRecordsLocked has copied the page into its buffer.
+		undoBufPool.Put(bufp)
+		if err != nil {
+			return err
+		}
+	} else if err := h.appendBatchRecordsLocked([]batchPageRecord{{off: off, page: old}}); err != nil {
+		return err
 	}
-	h.batchOld[off] = page
-	return h.persistBatchUndo()
+	h.batchOld[off] = struct{}{}
+	return nil
 }
 
-func (h *HotTier) persistBatchUndo() error {
-	if h.vfs == nil || h.path == "" || len(h.batchOld) == 0 {
+// journalBatchPages journals all not-yet-recorded pages of a slot write in one
+// append (and one fsync in balanced mode) instead of one syscall per page.
+func (h *HotTier) journalBatchPages(first int64, pages []byte) error {
+	h.batchMu.Lock()
+	defer h.batchMu.Unlock()
+	if !h.batchActive.Load() {
 		return nil
 	}
-	offsets := make([]int64, 0, len(h.batchOld))
-	for off := range h.batchOld {
-		offsets = append(offsets, off)
+	if h.batchOld == nil {
+		h.batchOld = make(map[int64]struct{})
 	}
-	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
-	buf := make([]byte, 12+len(offsets)*(8+PageSize)+4)
-	copy(buf[:8], hotBatchUndoMagic)
-	binary.LittleEndian.PutUint32(buf[8:], uint32(len(offsets)))
-	pos := 12
-	for _, off := range offsets {
-		binary.LittleEndian.PutUint64(buf[pos:], uint64(off))
-		pos += 8
-		copy(buf[pos:pos+PageSize], h.batchOld[off])
-		pos += PageSize
+	var arr [8]batchPageRecord
+	recs := arr[:0]
+	width := uint64(h.class.Width)
+	for i := 0; i < len(pages); i += PageSize {
+		off := first + int64(i)
+		if _, ok := h.batchOld[off]; ok {
+			continue
+		}
+		if off != 0 {
+			start := off - FileHeaderSize
+			if start >= 0 && uint64(start)/width >= h.batchStartCursor {
+				continue
+			}
+		}
+		recs = append(recs, batchPageRecord{off: off, page: pages[i : i+PageSize]})
 	}
-	binary.LittleEndian.PutUint32(buf[pos:], Checksum(buf[:pos]))
-	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return MapStorageError(err)
+	if len(recs) == 0 {
+		return nil
 	}
-	_, err = f.WriteAt(buf, 0)
-	if err == nil && !h.skipSync() {
-		err = f.Sync()
+	if err := h.appendBatchRecordsLocked(recs); err != nil {
+		return err
 	}
-	return MapStorageError(errors.Join(err, f.Close()))
+	for _, r := range recs {
+		h.batchOld[r.off] = struct{}{}
+	}
+	return nil
 }
 
 func (h *HotTier) persistUndo(offsets []int64) error {
 	if h.vfs == nil || h.path == "" || len(offsets) == 0 {
 		return nil
 	}
-	buf := make([]byte, 12+len(offsets)*(8+PageSize)+4)
+	h.batchMu.Lock()
+	defer h.batchMu.Unlock()
+	need := 12 + len(offsets)*(8+PageSize) + 4
+	bufp := undoBufPool.Get().(*[]byte)
+	if cap(*bufp) < need {
+		*bufp = make([]byte, need)
+	} else {
+		*bufp = (*bufp)[:need]
+	}
+	buf := *bufp
 	copy(buf[:8], hotUndoMagic)
 	binary.LittleEndian.PutUint32(buf[8:], uint32(len(offsets)))
 	pos := 12
@@ -702,25 +1244,38 @@ func (h *HotTier) persistUndo(offsets []int64) error {
 		pos += PageSize
 	}
 	binary.LittleEndian.PutUint32(buf[pos:], Checksum(buf[:pos]))
-	f, err := h.vfs.Open(h.undoPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return MapStorageError(err)
+	if err := h.ensureUndoFileLocked(); err != nil {
+		undoBufPool.Put(bufp)
+		return err
 	}
-	_, err = f.WriteAt(buf, 0)
-	if err == nil && !h.skipSync() {
-		err = f.Sync()
+	if h.undoFile != nil {
+		err := writeFullAt(h.undoFile, buf, 0)
+		if err != nil {
+			undoBufPool.Put(bufp)
+			return MapStorageError(err)
+		}
+		if h.undoSize > int64(need) {
+			if terr := h.undoFile.Truncate(int64(need)); terr != nil {
+				undoBufPool.Put(bufp)
+				return MapStorageError(terr)
+			}
+		}
+		h.undoSize = int64(need)
+		if !h.skipSync() {
+			if serr := h.undoFile.Sync(); serr != nil {
+				undoBufPool.Put(bufp)
+				return MapStorageError(serr)
+			}
+		}
 	}
-	return MapStorageError(errors.Join(err, f.Close()))
+	undoBufPool.Put(bufp)
+	return nil
 }
 
 func (h *HotTier) clearUndo() error {
-	if h.vfs == nil || h.path == "" {
-		return nil
-	}
-	err := h.vfs.Remove(h.undoPath())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return MapStorageError(err)
-	}
+	// The persistent undo file is left in place; recovery treats a record
+	// whose pages all still pass their stored checksums as a completed write.
+	// Truncation happens at the next write/batch boundary and on Close.
 	return nil
 }
 
@@ -735,52 +1290,128 @@ func (h *HotTier) recoverUndo() error {
 		}
 		return MapStorageError(err)
 	}
-	defer f.Close()
+	truncateAndClose := func() error {
+		terr := f.Truncate(0)
+		cerr := f.Close()
+		return MapStorageError(errors.Join(terr, cerr))
+	}
 	info, err := f.Stat()
 	if err != nil {
+		_ = f.Close()
 		return MapStorageError(err)
+	}
+	if info.Size() == 0 {
+		return truncateAndClose()
 	}
 	raw := make([]byte, info.Size())
 	if _, err = f.ReadAt(raw, 0); err != nil && info.Size() > 0 {
+		_ = f.Close()
 		return MapStorageError(err)
+	}
+	if len(raw) >= len(hotBatchLogMagic) && string(raw[:len(hotBatchLogMagic)]) == hotBatchLogMagic {
+		// Append-only batch log: replay each complete checksummed page image;
+		// a torn trailing record (crash during append) is ignored.
+		pos := len(hotBatchLogMagic)
+		for pos+batchLogRecordSize <= len(raw) {
+			rec := raw[pos : pos+batchLogRecordSize]
+			if binary.LittleEndian.Uint32(rec[8+PageSize:]) != Checksum(rec[:8+PageSize]) {
+				break
+			}
+			off := int64(binary.LittleEndian.Uint64(rec[0:8]))
+			old := rec[8 : 8+PageSize]
+			if off < 0 || off%PageSize != 0 {
+				break
+			}
+			if err = h.data.WriteFull(old, off); err != nil {
+				_ = f.Close()
+				return err
+			}
+			if err = h.sealPage(off, old); err != nil {
+				_ = f.Close()
+				return err
+			}
+			pos += batchLogRecordSize
+		}
+		if err = h.repairBatchTail(true); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return truncateAndClose()
 	}
 	batchUndo := false
 	if len(raw) >= 8 && string(raw[:8]) == hotBatchUndoMagic {
 		batchUndo = true
 	} else if len(raw) < 16 || string(raw[:8]) != hotUndoMagic {
-		return h.clearUndo()
+		return truncateAndClose()
 	}
 	if len(raw) < 16 {
-		return h.clearUndo()
+		return truncateAndClose()
 	}
-	count := int(binary.LittleEndian.Uint32(raw[8:]))
+	// count lives at bytes [8:12] for both formats.
+	count := int(binary.LittleEndian.Uint32(raw[8:12]))
 	need := 12 + count*(8+PageSize) + 4
 	if count < 0 || need != len(raw) || binary.LittleEndian.Uint32(raw[need-4:]) != Checksum(raw[:need-4]) {
-		return h.clearUndo()
+		return truncateAndClose()
 	}
+	type undoEntry struct {
+		off  int64
+		page []byte
+	}
+	entries := make([]undoEntry, 0, count)
 	pos := 12
 	for range count {
 		off := int64(binary.LittleEndian.Uint64(raw[pos:]))
 		pos += 8
-		old := raw[pos : pos+PageSize]
+		page := raw[pos : pos+PageSize]
 		pos += PageSize
-		if !batchUndo {
-			var current [PageSize]byte
-			if err = h.readPage(off, current[:], true); err == nil {
-				continue
+		entries = append(entries, undoEntry{off: off, page: page})
+	}
+	if batchUndo {
+		// Legacy batch undo file: page images are rolled forward.
+		for _, e := range entries {
+			if err = h.data.WriteFull(e.page, e.off); err != nil {
+				_ = f.Close()
+				return err
+			}
+			if err = h.sealPage(e.off, e.page); err != nil {
+				_ = f.Close()
+				return err
 			}
 		}
-		if err = h.data.WriteFull(old, off); err != nil {
+		if err = h.repairBatchTail(true); err != nil {
+			_ = f.Close()
 			return err
 		}
-		if err = h.sealPage(off, old); err != nil {
+		return truncateAndClose()
+	}
+	// Single-write undo record: if every page still verifies, the write
+	// completed and the record is stale. If any page is torn/missing its
+	// checksum, roll all pages back atomically to the pre-write images.
+	allValid := true
+	var scratch [PageSize]byte
+	for _, e := range entries {
+		if err = h.readPage(e.off, scratch[:], true); err != nil {
+			allValid = false
+			break
+		}
+	}
+	if !allValid {
+		for _, e := range entries {
+			if err = h.data.WriteFull(e.page, e.off); err != nil {
+				_ = f.Close()
+				return err
+			}
+			if err = h.sealPage(e.off, e.page); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		if err = h.repairBatchTail(false); err != nil {
+			_ = f.Close()
 			return err
 		}
 	}
-	if err = h.repairBatchTail(batchUndo); err != nil {
-		return err
-	}
-	return h.clearUndo()
+	return truncateAndClose()
 }
 
 // repairBatchTail restores the geometry implied by the recovered header (a
@@ -832,8 +1463,8 @@ func (h *HotTier) repairBatchTail(forceTail bool) error {
 }
 
 func (h *HotTier) Sync() error {
-	if h.failed != nil {
-		return h.failed
+	if err := h.failedErr(); err != nil {
+		return err
 	}
 	if h.skipSync() {
 		return nil
@@ -843,6 +1474,16 @@ func (h *HotTier) Sync() error {
 
 func (h *HotTier) Close() error {
 	var err error
+	h.modeMu.Lock()
+	h.batchMu.Lock()
+	if h.undoFile != nil {
+		err = errors.Join(err, h.undoFile.Truncate(0))
+		err = errors.Join(err, h.undoFile.Close())
+		h.undoFile = nil
+		h.undoSize = 0
+	}
+	h.batchMu.Unlock()
+	h.modeMu.Unlock()
 	for _, f := range []*PagedFile{h.data, h.crc, h.bitmap} {
 		if f != nil {
 			err = errors.Join(err, f.Close())
@@ -854,15 +1495,18 @@ func (h *HotTier) Close() error {
 // ReadSlotInto reads a live payload into caller-owned buffers. scratch must
 // fit one page. The cache hit path reuses the buffers without allocations.
 func (h *HotTier) ReadSlotInto(slot uint64, dst, scratch []byte) (int, bool, error) {
-	if h.failed != nil {
-		return 0, false, h.failed
+	if err := h.failedErr(); err != nil {
+		return 0, false, err
 	}
-	if slot >= h.cursor {
+	if slot >= h.cursorValue() {
 		return 0, false, nil
 	}
 	if len(scratch) < PageSize {
 		return 0, false, io.ErrShortBuffer
 	}
+	stripe := h.stripeForSlot(slot)
+	stripe.RLock()
+	defer stripe.RUnlock()
 	scratch = scratch[:PageSize]
 	start := int64(SlotOffset(slot, h.class))
 	offset, index := start/PageSize*PageSize, int(start%PageSize)
@@ -886,6 +1530,50 @@ func (h *HotTier) ReadSlotInto(slot uint64, dst, scratch []byte) (int, bool, err
 		n += copy(dst[n:size], scratch)
 	}
 	return n, true, nil
+}
+
+// ReadSlotIntoWithHeader is the buffer-reuse variant of ReadSlotRecord. It
+// writes the live payload into dst and returns its length. scratch must fit
+// one page. The returned header is always decoded.
+func (h *HotTier) ReadSlotIntoWithHeader(slot uint64, dst, scratch []byte) (SlotHeader, int, bool, error) {
+	if err := h.failedErr(); err != nil {
+		return SlotHeader{}, 0, false, err
+	}
+	if slot >= h.cursorValue() {
+		return SlotHeader{}, 0, false, nil
+	}
+	if len(scratch) < PageSize {
+		return SlotHeader{}, 0, false, io.ErrShortBuffer
+	}
+	stripe := h.stripeForSlot(slot)
+	stripe.RLock()
+	defer stripe.RUnlock()
+	scratch = scratch[:PageSize]
+	start := int64(SlotOffset(slot, h.class))
+	offset, index := start/PageSize*PageSize, int(start%PageSize)
+	if err := h.copySlotPage(offset, scratch); err != nil {
+		return SlotHeader{}, 0, false, err
+	}
+	header, err := DecodeSlotHeader(scratch[index:], h.class.Width)
+	if err != nil {
+		return SlotHeader{}, 0, false, err
+	}
+	if header.Status != SlotLive {
+		return header, 0, false, nil
+	}
+	size := int(header.PayloadLen)
+	if len(dst) < size {
+		return header, 0, false, io.ErrShortBuffer
+	}
+	n := copy(dst[:size], scratch[index+SlotHeaderBytes:])
+	for n < size {
+		offset += PageSize
+		if err = h.copySlotPage(offset, scratch); err != nil {
+			return SlotHeader{}, 0, false, err
+		}
+		n += copy(dst[n:size], scratch)
+	}
+	return header, size, true, nil
 }
 
 func (h *HotTier) copySlotPage(offset int64, dst []byte) error {

@@ -1698,6 +1698,36 @@ func parseListDatabasesRequest(r *argReader, env *CommandEnvelope) (*ListDatabas
 	return req, nil
 }
 
+func parseCollStatsRequest(r *argReader, cmd string) (string, error) {
+	v, err := r.require(cmd)
+	if err != nil {
+		return "", err
+	}
+	name, err := wantNonEmptyString(cmd, v)
+	if err != nil {
+		return "", err
+	}
+	if cmd == "collStats" {
+		if err := validateCollectionArg(cmd, name); err != nil {
+			return "", err
+		}
+	}
+	if sv, ok := r.get("scale"); ok {
+		if _, err := wantInt64(cmd+".scale", sv); err != nil {
+			return "", err
+		}
+	}
+	for _, k := range []string{"storageStats", "indexDetails", "queryExecStats", "freeStorage"} {
+		if _, ok := r.get(k); ok {
+			r.used[k] = true
+		}
+	}
+	if err := r.finish(); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
 func parseDropRequest(r *argReader, env *CommandEnvelope) (*DropRequest, error) {
 	v, err := r.require("drop")
 	if err != nil {

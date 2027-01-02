@@ -319,6 +319,9 @@ func (r *Runtime) Start() error {
 		return nil
 	}
 	r.started = true
+	if r.Mongo.Cursors == nil {
+		r.Mongo.Cursors = protocol.NewCursorRegistry(protocol.DefaultCursorConfig())
+	}
 	for _, a := range r.actors {
 		a.start()
 	}

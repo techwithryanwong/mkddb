@@ -70,9 +70,14 @@ type CursorMetrics struct {
 	Documents uint64
 }
 
+type cursorOwner struct{ id uint64 }
+
+var nextCursorOwnerID atomic.Uint64
+
 type cursorEntry struct {
 	id           CursorID
 	source       CursorSource
+	owner        *cursorOwner
 	mu           sync.Mutex
 	closed       bool
 	exhausted    bool
@@ -81,14 +86,14 @@ type cursorEntry struct {
 	lastAccessMs atomic.Int64
 }
 
-// CursorRegistry manages open cursors. It is safe for concurrent use.
-type CursorRegistry struct {
-	Config CursorConfig
-
+// cursorStore holds the server-wide cursor table. Per-connection registries are
+// lightweight views that only tag the cursors they open so a connection can
+// close its own cursors without disturbing cursors opened on other connections
+// (MongoDB allows getMore on any connection of the server).
+type cursorStore struct {
 	mu        sync.Mutex
 	cursors   map[CursorID]*cursorEntry
 	expired   map[CursorID]struct{}
-	clock     core.Clock
 	opened    atomic.Uint64
 	closed    atomic.Uint64
 	killed    atomic.Uint64
@@ -97,6 +102,15 @@ type CursorRegistry struct {
 	getMore   atomic.Uint64
 	batches   atomic.Uint64
 	documents atomic.Uint64
+}
+
+// CursorRegistry manages open cursors. It is safe for concurrent use.
+type CursorRegistry struct {
+	Config CursorConfig
+
+	store *cursorStore
+	clock core.Clock
+	owner *cursorOwner // non-nil for a per-connection view
 }
 
 // NewCursorRegistry creates a registry with defaults filled for zero fields.
@@ -111,11 +125,26 @@ func NewCursorRegistryWithClock(cfg CursorConfig, clock core.Clock) *CursorRegis
 		clock = core.SystemClock{}
 	}
 	return &CursorRegistry{
-		Config:  normalizeCursorConfig(cfg),
-		cursors: make(map[CursorID]*cursorEntry),
-		expired: make(map[CursorID]struct{}),
-		clock:   clock,
+		Config: normalizeCursorConfig(cfg),
+		store: &cursorStore{
+			cursors: make(map[CursorID]*cursorEntry),
+			expired: make(map[CursorID]struct{}),
+		},
+		clock: clock,
 	}
+}
+
+// view returns a per-connection handle over the same server-wide cursor table.
+// Cursors opened through the view are tagged with the view owner and are closed
+// by the view's KillAll; getMore/kill may access any cursor in the shared table.
+func (r *CursorRegistry) view() *CursorRegistry {
+	v := &CursorRegistry{
+		Config: r.Config,
+		store:  r.store,
+		clock:  r.clock,
+		owner:  &cursorOwner{id: nextCursorOwnerID.Add(1)},
+	}
+	return v
 }
 
 func (r *CursorRegistry) nowMs() int64 {
@@ -163,52 +192,52 @@ func (r *CursorRegistry) Open(sources ...CursorSource) (CursorID, error) {
 	} else {
 		src = &emptyCursorSource{}
 	}
+	s := r.store
 	now := r.nowMs()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.cursors == nil {
-		r.cursors = make(map[CursorID]*cursorEntry)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cursors == nil {
+		s.cursors = make(map[CursorID]*cursorEntry)
 	}
-	if r.expired == nil {
-		r.expired = make(map[CursorID]struct{})
+	if s.expired == nil {
+		s.expired = make(map[CursorID]struct{})
 	}
-	if r.Config.MaxOpenCursors <= 0 {
-		r.Config = normalizeCursorConfig(r.Config)
-	}
-	if len(r.cursors) >= r.Config.MaxOpenCursors {
-		return 0, core.Newf(core.KindOverloaded, "maximum open cursors %d reached", r.Config.MaxOpenCursors)
+	cfg := normalizeCursorConfig(r.Config)
+	if len(s.cursors) >= cfg.MaxOpenCursors {
+		return 0, core.Newf(core.KindOverloaded, "maximum open cursors %d reached", cfg.MaxOpenCursors)
 	}
 	var id CursorID
 	for {
 		id = randomCursorID()
-		if _, exists := r.cursors[id]; !exists {
-			if _, exp := r.expired[id]; !exp {
+		if _, exists := s.cursors[id]; !exists {
+			if _, exp := s.expired[id]; !exp {
 				break
 			}
 		}
 	}
-	c := &cursorEntry{id: id, source: src}
+	c := &cursorEntry{id: id, source: src, owner: r.owner}
 	c.lastAccessMs.Store(now)
 	if ts, ok := src.(TailableCursorSource); ok {
 		c.tailable = ts.Tailable()
 		c.awaitData = ts.AwaitData()
 	}
-	r.cursors[id] = c
-	r.opened.Add(1)
+	s.cursors[id] = c
+	s.opened.Add(1)
 	return id, nil
 }
 
 // removeEntry deletes c from the active map if it is still the registered entry.
 // It appends to the expired tombstone set when markExpired is true.
 func (r *CursorRegistry) removeEntry(c *cursorEntry, markExpired bool, closedCounter *atomic.Uint64) {
-	r.mu.Lock()
-	if cur, ok := r.cursors[c.id]; ok && cur == c {
-		delete(r.cursors, c.id)
+	s := r.store
+	s.mu.Lock()
+	if cur, ok := s.cursors[c.id]; ok && cur == c {
+		delete(s.cursors, c.id)
 		if markExpired {
-			r.expired[c.id] = struct{}{}
+			s.expired[c.id] = struct{}{}
 		}
 	}
-	r.mu.Unlock()
+	s.mu.Unlock()
 	if closedCounter != nil {
 		closedCounter.Add(1)
 	}
@@ -246,17 +275,18 @@ func (r *CursorRegistry) GetMoreContext(ctx context.Context, id CursorID, batchS
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	r.mu.Lock()
-	c, ok := r.cursors[id]
+	s := r.store
+	s.mu.Lock()
+	c, ok := s.cursors[id]
 	if !ok {
-		_, wasExpired := r.expired[id]
-		r.mu.Unlock()
+		_, wasExpired := s.expired[id]
+		s.mu.Unlock()
 		if wasExpired {
 			return nil, core.Newf(core.KindTimeout, "cursor %d expired", uint64(id))
 		}
 		return nil, core.Newf(core.KindNotFound, "cursor %d not found", uint64(id))
 	}
-	r.mu.Unlock()
+	s.mu.Unlock()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -266,36 +296,36 @@ func (r *CursorRegistry) GetMoreContext(ctx context.Context, id CursorID, batchS
 	}
 	now := r.nowMs()
 	if r.idleExpiredLocked(c, now) {
-		r.closeEntryLocked(c, &r.expiredCt)
-		r.removeEntry(c, true, &r.closed)
+		r.closeEntryLocked(c, &s.expiredCt)
+		r.removeEntry(c, true, &s.closed)
 		return nil, core.Newf(core.KindTimeout, "cursor %d idle timeout", uint64(id))
 	}
 	c.lastAccessMs.Store(now)
 	if err := ctx.Err(); err != nil {
 		r.closeEntryLocked(c, nil)
-		r.removeEntry(c, false, &r.closed)
+		r.removeEntry(c, false, &s.closed)
 		return nil, core.Wrap(core.KindTimeout, err, "cursor %d canceled", uint64(id))
 	}
-	r.getMore.Add(1)
+	s.getMore.Add(1)
 	if batchSize == 0 {
-		batchSize = r.Config.DefaultBatchSize
+		batchSize = normalizeCursorConfig(r.Config).DefaultBatchSize
 	}
 	batch := make([][]byte, 0, min(int(batchSize), 1024))
 	for uint32(len(batch)) < batchSize {
 		if err := ctx.Err(); err != nil {
 			r.closeEntryLocked(c, nil)
-			r.removeEntry(c, false, &r.closed)
+			r.removeEntry(c, false, &s.closed)
 			return nil, core.Wrap(core.KindTimeout, err, "cursor %d canceled", uint64(id))
 		}
 		doc, ok, err := c.source.Next(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				r.closeEntryLocked(c, nil)
-				r.removeEntry(c, false, &r.closed)
+				r.removeEntry(c, false, &s.closed)
 				return nil, core.Wrap(core.KindTimeout, ctx.Err(), "cursor %d canceled", uint64(id))
 			}
 			r.closeEntryLocked(c, nil)
-			r.removeEntry(c, false, &r.closed)
+			r.removeEntry(c, false, &s.closed)
 			return nil, err
 		}
 		if !ok {
@@ -305,54 +335,61 @@ func (r *CursorRegistry) GetMoreContext(ctx context.Context, id CursorID, batchS
 				break
 			}
 			c.exhausted = true
-			r.exhausted.Add(1)
+			s.exhausted.Add(1)
 			r.closeEntryLocked(c, nil)
-			r.removeEntry(c, false, &r.closed)
+			r.removeEntry(c, false, &s.closed)
 			break
 		}
 		batch = append(batch, doc)
 	}
 	c.lastAccessMs.Store(r.nowMs())
 	if len(batch) > 0 {
-		r.batches.Add(1)
-		r.documents.Add(uint64(len(batch)))
+		s.batches.Add(1)
+		s.documents.Add(uint64(len(batch)))
 	}
 	return batch, nil
 }
 
 // Kill closes a cursor and removes it from the registry.
 func (r *CursorRegistry) Kill(id CursorID) error {
-	r.mu.Lock()
-	c, ok := r.cursors[id]
-	r.mu.Unlock()
+	s := r.store
+	s.mu.Lock()
+	c, ok := s.cursors[id]
+	s.mu.Unlock()
 	if !ok {
 		return core.Newf(core.KindNotFound, "cursor %d not found", uint64(id))
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
-		r.closeEntryLocked(c, &r.killed)
+		r.closeEntryLocked(c, &s.killed)
 	}
-	r.removeEntry(c, false, &r.closed)
+	r.removeEntry(c, false, &s.closed)
 	return nil
 }
 
-// KillAll closes every open cursor and returns how many were closed.
+// KillAll closes every open cursor owned by this registry and returns how many
+// were closed. A base registry has no owner filter; a connection view only
+// closes cursors it opened.
 func (r *CursorRegistry) KillAll() int {
-	r.mu.Lock()
-	entries := make([]*cursorEntry, 0, len(r.cursors))
-	for _, c := range r.cursors {
+	s := r.store
+	s.mu.Lock()
+	entries := make([]*cursorEntry, 0, len(s.cursors))
+	for _, c := range s.cursors {
+		if r.owner != nil && c.owner != r.owner {
+			continue
+		}
 		entries = append(entries, c)
 	}
-	r.mu.Unlock()
+	s.mu.Unlock()
 	n := 0
 	for _, c := range entries {
 		c.mu.Lock()
 		if !c.closed {
-			r.closeEntryLocked(c, &r.killed)
+			r.closeEntryLocked(c, &s.killed)
 		}
 		c.mu.Unlock()
-		r.removeEntry(c, false, &r.closed)
+		r.removeEntry(c, false, &s.closed)
 		n++
 	}
 	return n
@@ -363,19 +400,23 @@ func (r *CursorRegistry) Close() int { return r.KillAll() }
 
 // Sweep closes cursors whose idle timeout has elapsed and returns the count.
 func (r *CursorRegistry) Sweep() int {
+	s := r.store
 	now := r.nowMs()
-	r.mu.Lock()
-	entries := make([]*cursorEntry, 0, len(r.cursors))
-	for _, c := range r.cursors {
+	s.mu.Lock()
+	entries := make([]*cursorEntry, 0, len(s.cursors))
+	for _, c := range s.cursors {
+		if r.owner != nil && c.owner != r.owner {
+			continue
+		}
 		entries = append(entries, c)
 	}
-	r.mu.Unlock()
+	s.mu.Unlock()
 	n := 0
 	for _, c := range entries {
 		c.mu.Lock()
 		if !c.closed && r.idleExpiredLocked(c, now) {
-			r.closeEntryLocked(c, &r.expiredCt)
-			r.removeEntry(c, true, &r.closed)
+			r.closeEntryLocked(c, &s.expiredCt)
+			r.removeEntry(c, true, &s.closed)
 			n++
 		}
 		c.mu.Unlock()
@@ -414,30 +455,43 @@ func (r *CursorRegistry) StartSweeper(interval time.Duration) func() {
 	}
 }
 
-// ActiveCount returns the number of open cursors.
+// ActiveCount returns the number of open cursors owned by this registry view
+// (or all open cursors for a base registry).
 func (r *CursorRegistry) ActiveCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.cursors)
+	s := r.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.owner == nil {
+		return len(s.cursors)
+	}
+	n := 0
+	for _, c := range s.cursors {
+		if c.owner == r.owner {
+			n++
+		}
+	}
+	return n
 }
 
 // Contains reports whether a live (non-closed, non-exhausted) cursor with id
 // exists in the registry.
 func (r *CursorRegistry) Contains(id CursorID) bool {
-	if r == nil {
+	if r == nil || r.store == nil {
 		return false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	c, ok := r.cursors[id]
+	s := r.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.cursors[id]
 	return ok && c != nil && !c.closed && !c.exhausted
 }
 
 // Tailable reports whether a cursor is tailable.
 func (r *CursorRegistry) Tailable(id CursorID) bool {
-	r.mu.Lock()
-	c, ok := r.cursors[id]
-	r.mu.Unlock()
+	s := r.store
+	s.mu.Lock()
+	c, ok := s.cursors[id]
+	s.mu.Unlock()
 	if !ok {
 		return false
 	}
@@ -448,9 +502,10 @@ func (r *CursorRegistry) Tailable(id CursorID) bool {
 
 // AwaitData reports whether a cursor's source requested awaitData behavior.
 func (r *CursorRegistry) AwaitData(id CursorID) bool {
-	r.mu.Lock()
-	c, ok := r.cursors[id]
-	r.mu.Unlock()
+	s := r.store
+	s.mu.Lock()
+	c, ok := s.cursors[id]
+	s.mu.Unlock()
 	if !ok {
 		return false
 	}
@@ -461,19 +516,20 @@ func (r *CursorRegistry) AwaitData(id CursorID) bool {
 
 // Metrics returns a snapshot of cursor counters.
 func (r *CursorRegistry) Metrics() CursorMetrics {
-	r.mu.Lock()
-	open := len(r.cursors)
-	r.mu.Unlock()
+	s := r.store
+	s.mu.Lock()
+	open := len(s.cursors)
+	s.mu.Unlock()
 	return CursorMetrics{
 		Open:      open,
-		Opened:    r.opened.Load(),
-		Closed:    r.closed.Load(),
-		Killed:    r.killed.Load(),
-		Expired:   r.expiredCt.Load(),
-		Exhausted: r.exhausted.Load(),
-		GetMore:   r.getMore.Load(),
-		Batches:   r.batches.Load(),
-		Documents: r.documents.Load(),
+		Opened:    s.opened.Load(),
+		Closed:    s.closed.Load(),
+		Killed:    s.killed.Load(),
+		Expired:   s.expiredCt.Load(),
+		Exhausted: s.exhausted.Load(),
+		GetMore:   s.getMore.Load(),
+		Batches:   s.batches.Load(),
+		Documents: s.documents.Load(),
 	}
 }
 

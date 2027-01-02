@@ -64,9 +64,11 @@ func (p *Path) addSegment(raw string, last bool) error {
 	return nil
 }
 
+var dottedPathEscaper = strings.NewReplacer(`\`, `\\`, `.`, `\.`)
+
 func (p Path) Dotted() string {
 	var parts []string
-	esc := strings.NewReplacer(`\`, `\\`, `.`, `\.`)
+	esc := dottedPathEscaper
 	for _, seg := range p.Segments {
 		parts = append(parts, esc.Replace(seg.Raw))
 	}

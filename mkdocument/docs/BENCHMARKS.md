@@ -60,7 +60,30 @@ compare p50 across different concurrency levels.
 | Time-series ingest (batched 1 000 points/write) | ≥ 100 k points/s/core (stretch ≥ 250 k) |
 | Time-series range aggregate (1 M points, bucket span 1 h) | ≥ 2× MongoDB time-series equivalent where comparable |
 
-### 2.1 Offline sync targets (container + simulated clients)
+### 2.1 Application-shaped workload targets (`--scale 0.04`, c=1/16/64, both durability tiers)
+
+Comparisons use the primary workload mixes `cms/balanced`,
+`reddit/mixed_session`, `logging_analytics/balanced_observability` against
+MongoDB 7.0 with matching durability (`fast` = `w:1,j:false` ↔ mkdocument
+`Fast`; `balanced` = `w:1,j:true` ↔ mkdocument `Balanced`), 5 measured runs ×
+1000 ops after ≥50 warmup ops, fresh seeded state per run, and
+`--background-maintenance=false`.
+
+| Scenario | Target |
+|---|---|
+| Median mk/Mongo per-operation throughput ratio, c=1 and c=16, all three workloads, both tiers | ≥ 1.0× (or explicit measured gap report with root cause) |
+| `cms/balanced` c=16 `archive_content`, `content_edit_save`, `view_counter_increment`, `create_content_draft` | each ≥ 0.8× MongoDB |
+| `cms/balanced` c=16 `aggregate_top_tags`, `aggregate_author_publish_counts` | each ≥ 0.7× MongoDB |
+| `logging_analytics/balanced_observability` c=1 median throughput ratio | ≥ 0.8× MongoDB |
+| `logging_analytics` c=16 | completes 5×1000 ops without GC saturation/errors |
+| Reporting | median throughput/p50/p95/p99 ratios, offered wall throughput, RSS, disk bytes, 5-run significance (p<0.05), `retention_expiry_sweep` as `skipped: true` + `skip_reason` |
+| Durability/correctness | 0 failed ops/errors; phase 3 fresh-seed restart <10 s, exact collection counts, 0 WAL corruption across 3 fresh seeds per workload |
+
+Measured 2027-01-01 host results and the explicit logging c=1/RSS/offered-load
+gap report are in `bench/RESULTS.md`; the reference 1 vCPU/1 GiB container run
+remains pending (host run used `GOGC=400 GOMEMLIMIT=8GiB`, RSS 1.2–8.0 GB).
+
+### 2.2 Offline sync targets (container + simulated clients)
 
 Server runs on the container matrix (1 vCPU / 1 GiB / Linux NVMe) with a local
 embedded client harness over loopback; scope = one collection, filter on an
@@ -150,8 +173,11 @@ or a larger RAM budget — never the 1 GiB container. The 1 GiB container target
 8. **Application-shaped workloads** — `bench/workloads/{cms,reddit,logging_analytics}.json`
    define realistic CMS, Reddit-like social, and logging/analytics query mixes
    (queries, dataset generators, indexes, transaction ops, correctness checks).
-   Run them via the `bench/workloads` runner once the engine supports the required
-   features; no numeric targets are added here until measured.
+   Run them via `bench/workloads/cmd/workloadbench` and the matrix helpers in
+   `bench/workloads/` (`matrix_runner.py`, `matrix_summary.py`,
+   `phase3_proof.py`); targets are in §2.1, committed 5-run medians in
+   `bench/RESULTS.md`. `retention_expiry_sweep` remains unsupported and must be
+   reported as `skipped: true` + `skip_reason`.
 
 ## 6. Metrics captured
 Throughput (ops/s or docs/s), p50/p95/p99 latency, process RSS, kernel page cache,

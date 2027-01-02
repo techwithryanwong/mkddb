@@ -41,7 +41,8 @@ type InvertedIndex struct {
 	segments []*immutableSegment
 	mem      *memSegment
 
-	live           map[uint64]*liveTextDoc
+	live           sync.Map // docID -> *liveTextDoc
+	liveCount      atomic.Int64
 	gens           map[uint64]uint64
 	fieldTokenSum  []uint64
 	tombstones     uint64
@@ -66,10 +67,18 @@ type postingKey struct {
 }
 
 type textPosting struct {
-	DocID     uint64
-	Version   uint64
-	Gen       uint64
-	Positions []uint32
+	DocID         uint64
+	Version       uint64
+	Gen           uint64
+	Positions     []uint32
+	PositionCount int
+}
+
+func (p textPosting) positionCount() int {
+	if p.Positions != nil {
+		return len(p.Positions)
+	}
+	return p.PositionCount
 }
 
 type immutableSegment struct {
@@ -89,8 +98,8 @@ func newMemSegment() *memSegment {
 }
 
 const (
-	textDefaultFlushThreshold = 4096
-	textMaxSegments           = 32
+	textDefaultFlushThreshold = 65536
+	textMaxSegments           = 64
 	postingSkipInterval       = 16
 	bm25K1                    = 1.2
 	bm25B                     = 0.75
@@ -130,7 +139,6 @@ func NewInvertedIndex(spec IndexSpec) (*InvertedIndex, error) {
 		weights:         make([]float32, len(fields)),
 		defaultLanguage: strings.ToLower(spec.DefaultLanguage),
 		mem:             newMemSegment(),
-		live:            make(map[uint64]*liveTextDoc),
 		gens:            make(map[uint64]uint64),
 		fieldTokenSum:   make([]uint64, len(fields)),
 		flushThreshold:  textDefaultFlushThreshold,
@@ -197,14 +205,18 @@ func (i *InvertedIndex) SearchStage(req SearchStageRequest) ([]TextHit, error) {
 	})
 }
 
+func (i *InvertedIndex) loadLive(docID uint64) *liveTextDoc {
+	if v, ok := i.live.Load(docID); ok {
+		return v.(*liveTextDoc)
+	}
+	return nil
+}
+
+func (i *InvertedIndex) liveLen() int { return int(i.liveCount.Load()) }
+
 // SearchOptions runs a BM25 query with structured options.
 func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]TextHit, error) {
 	i.lookups.Add(1)
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	if len(i.live) == 0 {
-		return nil, nil
-	}
 	lang := opts.Language
 	if lang == "" {
 		lang = i.defaultLanguage
@@ -217,8 +229,9 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 	if len(clauses) == 0 {
 		return nil, nil
 	}
-	fieldFilter := make(map[int]bool)
+	var fieldFilter map[int]bool
 	if len(opts.Fields) > 0 {
+		fieldFilter = make(map[int]bool)
 		for _, f := range opts.Fields {
 			fi, ok := i.fieldIndex[f]
 			if !ok {
@@ -228,73 +241,195 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 		}
 	}
 	allowed := func(field int) bool { return len(fieldFilter) == 0 || fieldFilter[field] }
-
-	dfCache := make(map[string]int)
-	df := func(term string) int {
-		if v, ok := dfCache[term]; ok {
-			return v
+	needPositions := opts.Highlight
+	for _, cl := range clauses {
+		if cl.kind == clausePhrase {
+			needPositions = true
 		}
-		seen := make(map[uint64]struct{})
-		i.forEachLivePosting(term, nil, func(_ int, p textPosting, _ *liveTextDoc) {
-			seen[p.DocID] = struct{}{}
-		})
-		dfCache[term] = len(seen)
-		return len(seen)
 	}
 
-	type accumulator struct {
-		score float64
-		terms map[string]struct{}
+	type searchPost struct {
+		field     int
+		docID     uint64
+		tf        int
+		positions []uint32
+		live      *liveTextDoc
 	}
-	acc := make(map[uint64]*accumulator)
+	type termSnapshot struct {
+		posts []searchPost
+		df    int
+	}
+	snaps := make(map[string]*termSnapshot)
+
+	// Take a brief consistent snapshot of immutable metadata and the segment
+	// list. Posting blocks in segments are immutable; mem postings are copied
+	// per term under a short read lock. Live-document state is loaded from a
+	// concurrent map so writers never wait behind a long posting scan.
+	i.mu.RLock()
+	nDocs := i.liveLen()
+	if nDocs == 0 {
+		i.mu.RUnlock()
+		return nil, nil
+	}
+	segs := append([]*immutableSegment(nil), i.segments...)
+	tokenSum := append([]uint64(nil), i.fieldTokenSum...)
+	weights := append([]float32(nil), i.weights...)
+	numFields := len(i.fields)
+	i.mu.RUnlock()
+
+	collectTerm := func(term string) *termSnapshot {
+		if ts, ok := snaps[term]; ok {
+			return ts
+		}
+		ts := &termSnapshot{}
+		seen := make(map[uint64]struct{})
+		add := func(field int, p textPosting, positions []uint32) {
+			live := i.livePosting(p)
+			if live == nil {
+				return
+			}
+			ts.posts = append(ts.posts, searchPost{field: field, docID: p.DocID, tf: p.positionCount(), positions: positions, live: live})
+			seen[p.DocID] = struct{}{}
+		}
+		type memEntry struct {
+			field int
+			p     textPosting
+		}
+		var memPosts []memEntry
+		i.mu.RLock()
+		for field := 0; field < numFields; field++ {
+			if fieldFilter != nil && !fieldFilter[field] {
+				continue
+			}
+			for _, p := range i.mem.postings[postingKey{term: term, field: field}] {
+				memPosts = append(memPosts, memEntry{field: field, p: p})
+			}
+		}
+		i.mu.RUnlock()
+		for _, seg := range segs {
+			for field := 0; field < numFields; field++ {
+				if fieldFilter != nil && !fieldFilter[field] {
+					continue
+				}
+				blk, ok := seg.blocks[postingKey{term: term, field: field}]
+				if !ok {
+					continue
+				}
+				if needPositions {
+					_ = blk.forEach(func(p textPosting) error {
+						add(field, p, p.Positions)
+						return nil
+					})
+				} else {
+					_ = blk.forEachMeta(func(p textPosting) error {
+						add(field, p, nil)
+						return nil
+					})
+				}
+			}
+		}
+		for _, e := range memPosts {
+			var positions []uint32
+			if needPositions {
+				positions = e.p.Positions
+			}
+			add(e.field, e.p, positions)
+		}
+		ts.df = len(seen)
+		snaps[term] = ts
+		return ts
+	}
+	expansions := make([][]string, len(clauses))
+	for ci, cl := range clauses {
+		switch cl.kind {
+		case clauseTerm:
+			collectTerm(cl.term)
+		case clausePhrase:
+			for _, t := range cl.terms {
+				collectTerm(t)
+			}
+		case clausePrefix:
+			i.mu.RLock()
+			ex := i.expandPrefix(cl.term, textMaxExpansions)
+			i.mu.RUnlock()
+			expansions[ci] = ex
+			for _, t := range ex {
+				collectTerm(t)
+			}
+		case clauseFuzzy:
+			i.mu.RLock()
+			ex := i.expandFuzzy(cl.term, cl.fuzziness, textMaxExpansions)
+			i.mu.RUnlock()
+			expansions[ci] = ex
+			for _, t := range ex {
+				collectTerm(t)
+			}
+		}
+	}
+
+	df := func(term string) int {
+		if ts := snaps[term]; ts != nil {
+			return ts.df
+		}
+		return 0
+	}
+	scores := make(map[uint64]float64)
+	liveByDoc := make(map[uint64]*liveTextDoc)
+	var matched map[uint64]map[string]struct{}
+	if opts.Highlight {
+		matched = make(map[uint64]map[string]struct{})
+	}
 	excluded := make(map[uint64]struct{})
 	addScore := func(docID uint64, score float64, term string) {
-		a := acc[docID]
-		if a == nil {
-			a = &accumulator{terms: make(map[string]struct{})}
-			acc[docID] = a
-		}
-		a.score += score
-		if term != "" {
-			a.terms[term] = struct{}{}
+		scores[docID] += score
+		if opts.Highlight && term != "" {
+			tm := matched[docID]
+			if tm == nil {
+				tm = make(map[string]struct{})
+				matched[docID] = tm
+			}
+			tm[term] = struct{}{}
 		}
 	}
-	scoreFieldPosting := func(term string, field int, p textPosting, live *liveTextDoc) float64 {
-		n := len(i.live)
+	scorePosting := func(term string, field int, tf int, live *liveTextDoc) float64 {
 		d := df(term)
-		if d == 0 {
+		if d == 0 || nDocs == 0 {
 			return 0
 		}
-		idf := math.Log(1 + (float64(n-d)+0.5)/(float64(d)+0.5))
-		tf := float64(len(p.Positions))
+		idf := math.Log(1 + (float64(nDocs-d)+0.5)/(float64(d)+0.5))
+		tff := float64(tf)
 		dl := float64(live.lens[field])
-		avgdl := float64(i.fieldTokenSum[field]) / float64(n)
+		avgdl := float64(tokenSum[field]) / float64(nDocs)
 		if avgdl <= 0 {
 			avgdl = 1
 		}
-		denom := tf + bm25K1*(1-bm25B+bm25B*dl/avgdl)
+		denom := tff + bm25K1*(1-bm25B+bm25B*dl/avgdl)
 		if denom <= 0 {
 			return 0
 		}
-		return float64(i.weights[field]) * idf * tf * (bm25K1 + 1) / denom
+		return float64(weights[field]) * idf * tff * (bm25K1 + 1) / denom
 	}
 	scoreTerm := func(term string, into map[uint64]struct{}) {
 		if term == "" {
 			return
 		}
-		if df(term) == 0 {
+		ts := snaps[term]
+		if ts == nil || ts.df == 0 {
 			return
 		}
-		i.forEachLivePosting(term, nil, func(field int, p textPosting, live *liveTextDoc) {
-			if !allowed(field) {
-				return
+		for _, p := range ts.posts {
+			if !allowed(p.field) {
+				continue
 			}
 			if into != nil {
-				into[p.DocID] = struct{}{}
-				return
+				into[p.docID] = struct{}{}
+				continue
 			}
-			addScore(p.DocID, scoreFieldPosting(term, field, p, live), term)
-		})
+			if _, ok := liveByDoc[p.docID]; !ok {
+				liveByDoc[p.docID] = p.live
+			}
+			addScore(p.docID, scorePosting(term, p.field, p.tf, p.live), term)
+		}
 	}
 	scoreExpanded := func(expanded []string, into map[uint64]struct{}) {
 		for _, t := range expanded {
@@ -302,26 +437,32 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 		}
 	}
 	phraseMatches := func(terms []string) map[uint64][]int {
-		// docID -> per-field match flags encoded as field indices (which fields matched)
 		matches := make(map[uint64][]int)
-		for field := range i.fields {
+		for field := 0; field < numFields; field++ {
 			if !allowed(field) {
 				continue
 			}
-			// docID -> term index -> positions
 			byDoc := make(map[uint64][][]uint32)
 			complete := true
 			for ti, t := range terms {
 				found := false
-				i.forEachLivePostingField(t, field, func(p textPosting) {
+				ts := snaps[t]
+				if ts == nil {
+					complete = false
+					break
+				}
+				for _, p := range ts.posts {
+					if p.field != field {
+						continue
+					}
 					found = true
-					perDoc := byDoc[p.DocID]
+					perDoc := byDoc[p.docID]
 					if perDoc == nil {
 						perDoc = make([][]uint32, len(terms))
-						byDoc[p.DocID] = perDoc
+						byDoc[p.docID] = perDoc
 					}
-					perDoc[ti] = p.Positions
-				})
+					perDoc[ti] = p.positions
+				}
 				if !found {
 					complete = false
 					break
@@ -329,7 +470,7 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 			}
 			if complete {
 				for docID, perDoc := range byDoc {
-					ok := true
+					ok := false
 					for _, pos := range perDoc[0] {
 						valid := true
 						for ti := 1; ti < len(terms); ti++ {
@@ -342,7 +483,6 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 							ok = true
 							break
 						}
-						ok = false
 					}
 					if ok {
 						matches[docID] = append(matches[docID], field)
@@ -353,7 +493,7 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 		return matches
 	}
 
-	for _, cl := range clauses {
+	for ci, cl := range clauses {
 		switch cl.kind {
 		case clauseTerm:
 			if cl.negated {
@@ -362,64 +502,63 @@ func (i *InvertedIndex) SearchOptions(query string, opts TextSearchOptions) ([]T
 				scoreTerm(cl.term, nil)
 			}
 		case clausePrefix:
-			expanded := i.expandPrefix(cl.term, textMaxExpansions)
 			if cl.negated {
-				scoreExpanded(expanded, excluded)
+				scoreExpanded(expansions[ci], excluded)
 			} else {
-				scoreExpanded(expanded, nil)
+				scoreExpanded(expansions[ci], nil)
 			}
 		case clauseFuzzy:
-			expanded := i.expandFuzzy(cl.term, cl.fuzziness, textMaxExpansions)
 			if cl.negated {
-				scoreExpanded(expanded, excluded)
+				scoreExpanded(expansions[ci], excluded)
 			} else {
-				scoreExpanded(expanded, nil)
+				scoreExpanded(expansions[ci], nil)
 			}
 		case clausePhrase:
-			matched := phraseMatches(cl.terms)
+			matchedPhrase := phraseMatches(cl.terms)
 			if cl.negated {
-				for docID := range matched {
+				for docID := range matchedPhrase {
 					excluded[docID] = struct{}{}
 				}
 				continue
 			}
-			for docID, fieldIndexes := range matched {
-				// Score the phrase by summing each phrase term's BM25 for matching fields.
+			for docID, fieldIndexes := range matchedPhrase {
 				for _, field := range fieldIndexes {
 					for _, term := range cl.terms {
-						i.forEachLivePostingField(term, field, func(p textPosting) {
-							if p.DocID != docID {
-								return
+						ts := snaps[term]
+						if ts == nil {
+							continue
+						}
+						for _, p := range ts.posts {
+							if p.docID != docID || p.field != field {
+								continue
 							}
-							live := i.live[p.DocID]
-							if live == nil {
-								return
-							}
-							addScore(docID, scoreFieldPosting(term, field, p, live), term)
-						})
+							liveByDoc[docID] = p.live
+							addScore(docID, scorePosting(term, field, p.tf, p.live), term)
+						}
 					}
 				}
 			}
 		}
 	}
-	if len(acc) == 0 {
+	if len(scores) == 0 {
 		return nil, nil
 	}
-	hits := make([]TextHit, 0, len(acc))
-	for docID, a := range acc {
+	hits := make([]TextHit, 0, len(scores))
+	for docID, score := range scores {
 		if _, bad := excluded[docID]; bad {
 			continue
 		}
-		live := i.live[docID]
+		live := liveByDoc[docID]
 		if live == nil {
 			continue
 		}
-		hit := TextHit{Doc: live.ref, Score: float32(a.score)}
+		hit := TextHit{Doc: live.ref, Score: float32(score)}
 		if opts.Highlight {
-			hit.MatchedTerms = sortedSetKeys(a.terms)
-			hit.Highlights = i.highlightLocked(live, a.terms, lang)
-		} else if len(a.terms) > 0 {
-			hit.MatchedTerms = sortedSetKeys(a.terms)
+			terms := matched[docID]
+			if terms != nil {
+				hit.MatchedTerms = sortedSetKeys(terms)
+				hit.Highlights = i.highlightLocked(live, terms, lang)
+			}
 		}
 		hits = append(hits, hit)
 	}
@@ -522,11 +661,8 @@ func (i *InvertedIndex) Delete(doc DocRef) error {
 }
 
 func (i *InvertedIndex) removeLocked(doc DocRef) {
-	live, ok := i.live[doc.DocID]
-	if !ok {
-		return
-	}
-	if doc.Version != 0 && live.ref.Version != 0 && doc.Version != live.ref.Version {
+	live := i.loadLive(doc.DocID)
+	if live == nil {
 		return
 	}
 	for f, n := range live.lens {
@@ -536,8 +672,75 @@ func (i *InvertedIndex) removeLocked(doc DocRef) {
 			i.fieldTokenSum[f] = 0
 		}
 	}
-	delete(i.live, doc.DocID)
+	if _, loaded := i.live.LoadAndDelete(doc.DocID); loaded {
+		i.liveCount.Add(-1)
+	}
 	i.tombstones++
+}
+
+// Touch updates the document version stored on the live entry after a change
+// that does not modify any indexed text field, keeping postings valid without
+// re-tokenizing the document.
+func (i *InvertedIndex) Touch(doc DocRef) error {
+	if doc.DocID == 0 {
+		return core.Newf(core.KindValidation, "text index document id must be non-zero")
+	}
+	i.mu.Lock()
+	if live := i.loadLive(doc.DocID); live != nil {
+		cp := *live
+		cp.ref = doc
+		i.live.Store(doc.DocID, &cp)
+	}
+	i.mu.Unlock()
+	return nil
+}
+
+// TextUnchanged reports whether the indexed text fields (and language) are
+// identical between before and after, allowing an update that only changes
+// non-indexed fields to skip re-tokenizing and re-posting the document.
+func (i *InvertedIndex) TextUnchanged(before, after core.Document) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	lb := ""
+	if v, ok := codec.Get(before, "language"); ok && v.Kind == core.KindString {
+		lb = v.Str
+	}
+	la := ""
+	if v, ok := codec.Get(after, "language"); ok && v.Kind == core.KindString {
+		la = v.Str
+	}
+	if lb != la {
+		return false
+	}
+	for _, path := range i.paths {
+		if textPathValue(before, path) != textPathValue(after, path) {
+			return false
+		}
+	}
+	return true
+}
+
+func textPathValue(doc core.Document, path codec.Path) string {
+	vals := codec.GetPathAll(doc, path)
+	if len(vals) == 1 && vals[0].Kind == core.KindString {
+		return vals[0].Str
+	}
+	if len(vals) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(vals))
+	for _, v := range vals {
+		appendTextValues(&parts, v)
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	out := parts[0]
+	for _, p := range parts[1:] {
+		out += " " + p
+	}
+	return out
 }
 
 // AddDocument extracts text values for the configured field paths and indexes
@@ -582,13 +785,44 @@ func appendTextValues(parts *[]string, v core.Value) {
 	}
 }
 
+type analyzedTextField struct {
+	idx       int
+	text      string
+	tokens    []string
+	positions map[string][]uint32
+	order     []string
+}
+
 func (i *InvertedIndex) addFieldsLocked(doc DocRef, fields map[string]string, language string) error {
 	if doc.DocID == 0 {
 		return core.Newf(core.KindValidation, "text index document id must be non-zero")
 	}
+	lang := normalizeLanguage(language)
+	if lang == "" {
+		lang = normalizeLanguage(i.defaultLanguage)
+	}
+	// Tokenize and build term positions before taking the write lock so
+	// concurrent inserts/updates to different documents tokenize in parallel.
+	analyzed := make([]analyzedTextField, len(i.fields))
+	for idx, field := range i.fields {
+		text := fields[field]
+		tokens := analyzeTokens(text, lang)
+		af := analyzedTextField{idx: idx, text: text, tokens: tokens}
+		if len(tokens) > 0 {
+			af.positions = make(map[string][]uint32)
+			af.order = make([]string, 0)
+			for pos, term := range tokens {
+				if _, ok := af.positions[term]; !ok {
+					af.order = append(af.order, term)
+				}
+				af.positions[term] = append(af.positions[term], uint32(pos))
+			}
+		}
+		analyzed[idx] = af
+	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if old, ok := i.live[doc.DocID]; ok {
+	if old := i.loadLive(doc.DocID); old != nil {
 		for f, n := range old.lens {
 			if uint64(n) <= i.fieldTokenSum[f] {
 				i.fieldTokenSum[f] -= uint64(n)
@@ -597,10 +831,6 @@ func (i *InvertedIndex) addFieldsLocked(doc DocRef, fields map[string]string, la
 			}
 		}
 		i.tombstones++
-	}
-	lang := normalizeLanguage(language)
-	if lang == "" {
-		lang = normalizeLanguage(i.defaultLanguage)
 	}
 	gen := i.gens[doc.DocID] + 1
 	i.gens[doc.DocID] = gen
@@ -611,24 +841,12 @@ func (i *InvertedIndex) addFieldsLocked(doc DocRef, fields map[string]string, la
 		lens: make([]uint32, len(i.fields)),
 		text: make(map[int]string, len(i.fields)),
 	}
-	for idx, field := range i.fields {
-		text := fields[field]
-		tokens := analyzeTokens(text, lang)
-		live.lens[idx] = uint32(len(tokens))
-		i.fieldTokenSum[idx] += uint64(len(tokens))
-		live.text[idx] = text
-		if len(tokens) == 0 {
-			continue
-		}
-		positions := make(map[string][]uint32)
-		order := make([]string, 0)
-		for pos, term := range tokens {
-			if _, ok := positions[term]; !ok {
-				order = append(order, term)
-			}
-			positions[term] = append(positions[term], uint32(pos))
-		}
-		for _, term := range order {
+	for _, af := range analyzed {
+		idx := af.idx
+		live.lens[idx] = uint32(len(af.tokens))
+		i.fieldTokenSum[idx] += uint64(len(af.tokens))
+		live.text[idx] = af.text
+		for _, term := range af.order {
 			key := postingKey{term: term, field: idx}
 			byDoc := i.mem.postings[key]
 			if byDoc == nil {
@@ -642,11 +860,15 @@ func (i *InvertedIndex) addFieldsLocked(doc DocRef, fields map[string]string, la
 				DocID:     doc.DocID,
 				Version:   doc.Version,
 				Gen:       gen,
-				Positions: positions[term],
+				Positions: af.positions[term],
 			}
 		}
 	}
-	i.live[doc.DocID] = live
+	if _, loaded := i.live.Swap(doc.DocID, live); loaded {
+		_ = loaded
+	} else {
+		i.liveCount.Add(1)
+	}
 	if i.mem.count >= i.flushThreshold {
 		i.flushLocked()
 		if len(i.segments) >= textMaxSegments {
@@ -870,6 +1092,60 @@ func (b *postingBlock) forEach(fn func(textPosting) error) error {
 
 // forEachFromDocID uses the skip list to jump near targetDocID and iterates
 // postings with DocID >= targetDocID until fn returns false.
+// forEachMeta iterates postings without materializing position slices; only
+// the position count is decoded. Scoring only needs the term frequency.
+func (b *postingBlock) forEachMeta(fn func(textPosting) error) error {
+	body, err := b.body()
+	if err != nil {
+		return err
+	}
+	off := 0
+	prev := uint64(0)
+	for n := 0; n < b.count; n++ {
+		p := textPosting{}
+		read := func() (uint64, error) {
+			if off >= len(body) {
+				return 0, core.Newf(core.KindCorrupt, "truncated posting entry")
+			}
+			v, k := binary.Uvarint(body[off:])
+			if k <= 0 {
+				return 0, core.Newf(core.KindCorrupt, "invalid posting varint")
+			}
+			off += k
+			return v, nil
+		}
+		delta, err := read()
+		if err != nil {
+			return err
+		}
+		p.DocID = prev + delta
+		if p.Version, err = read(); err != nil {
+			return err
+		}
+		if p.Gen, err = read(); err != nil {
+			return err
+		}
+		posCount, err := read()
+		if err != nil {
+			return err
+		}
+		if posCount > textMaxPositions || posCount > uint64(len(body)-off) {
+			return core.Newf(core.KindCorrupt, "posting positions out of range")
+		}
+		for j := uint64(0); j < posCount; j++ {
+			if _, err = read(); err != nil {
+				return err
+			}
+		}
+		p.PositionCount = int(posCount)
+		prev = p.DocID
+		if err := fn(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *postingBlock) forEachFromDocID(targetDocID uint64, fn func(textPosting) bool) error {
 	if b.count == 0 {
 		return nil
@@ -920,8 +1196,8 @@ func (b *postingBlock) forEachFromDocID(targetDocID uint64, fn func(textPosting)
 // --- segment maintenance ---
 
 func (i *InvertedIndex) livePosting(p textPosting) *liveTextDoc {
-	live := i.live[p.DocID]
-	if live == nil || live.gen != p.Gen || live.ref.Version != p.Version {
+	live := i.loadLive(p.DocID)
+	if live == nil || live.gen != p.Gen {
 		return nil
 	}
 	return live
@@ -937,7 +1213,7 @@ func (i *InvertedIndex) forEachLivePosting(term string, fieldFilter map[int]bool
 			if !ok {
 				continue
 			}
-			_ = blk.forEach(func(p textPosting) error {
+			_ = blk.forEachMeta(func(p textPosting) error {
 				if live := i.livePosting(p); live != nil {
 					fn(field, p, live)
 				}
@@ -1217,7 +1493,7 @@ func (i *InvertedIndex) Merges() uint64 {
 func (i *InvertedIndex) LiveDocuments() int {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	return len(i.live)
+	return i.liveLen()
 }
 
 // TermCount returns the number of distinct live terms.
@@ -1298,13 +1574,15 @@ func (i *InvertedIndex) Stats() IndexStats {
 	for _, seg := range i.segments {
 		bytes += uint64(seg.bytes)
 	}
-	for _, live := range i.live {
+	i.live.Range(func(_, v any) bool {
+		live := v.(*liveTextDoc)
 		for _, text := range live.text {
 			bytes += uint64(len(text))
 		}
-	}
+		return true
+	})
 	return IndexStats{
-		Entries:    uint64(len(i.live)),
+		Entries:    uint64(i.liveLen()),
 		Bytes:      bytes,
 		Lookups:    i.lookups.Load(),
 		RangeScans: i.rangeScans.Load(),
@@ -1750,5 +2028,5 @@ func (i *InvertedIndex) MarshalJSON() ([]byte, error) {
 		Segments   int      `json:"segments"`
 		Terms      int      `json:"terms"`
 		Tombstones uint64   `json:"tombstones"`
-	}{Fields: i.fields, Documents: len(i.live), Segments: len(i.segments), Terms: len(i.liveTermsLocked()), Tombstones: i.tombstones})
+	}{Fields: i.fields, Documents: i.liveLen(), Segments: len(i.segments), Terms: len(i.liveTermsLocked()), Tombstones: i.tombstones})
 }

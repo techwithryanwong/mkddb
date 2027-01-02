@@ -18,6 +18,7 @@ type SecondaryIndexInfo struct {
 	Name          string
 	Keys          []SecondaryKeyField
 	Unique        bool
+	Sparse        bool
 	Kind          string
 	PartialFilter string
 }
@@ -26,6 +27,16 @@ type SecondaryIndexInfo struct {
 type SecondaryDocRef struct {
 	DocID   core.DocID
 	Version uint64
+}
+
+// SecondaryDocEntry is an index entry together with its decoded key values
+// (aligned with the index's key field order). Callers use the key values to
+// discard entries that cannot satisfy indexed predicates before fetching the
+// full document.
+type SecondaryDocEntry struct {
+	DocID   core.DocID
+	Version uint64
+	Key     []core.Value
 }
 
 // SecondaryIndexReader is implemented by the server's index manager adapter to
@@ -42,14 +53,56 @@ type SecondaryIndexReader interface {
 	SecondaryTextSearch(query string, limit int) ([]SecondaryDocRef, error)
 }
 
+// SecondaryEntryReader is an optional extension of SecondaryIndexReader that// SecondaryKeyConstraint is a predicate bound on one index key field. The
+// server adapter uses it to discard non-matching index entries from their raw
+// encoded bytes before decoding keys or fetching documents.
+type SecondaryKeyConstraint struct {
+	Field           int
+	Eq              []core.Value
+	Range           bool
+	Low, High       core.Value
+	HasLow, HasHigh bool
+}
+
+// ConstrainedEntryReader extends SecondaryEntryReader with pre-decoding key
+// predicate filtering.
+// FullIndexScanner scans every visible entry of a named index without
+// fetching documents.
+type FullIndexScanner interface {
+	SecondaryScanAllEntries(name string, snapshot uint64) ([]SecondaryDocEntry, error)
+}
+
+// DistinctIndexReader returns the distinct values of one index key field
+// without materializing document entries.
+type DistinctIndexReader interface {
+	DistinctIndexValues(name string, field int, snapshot uint64) ([]core.Value, error)
+}
+
+type ConstrainedEntryReader interface {
+	SecondaryLookupEqEntriesConstrained(name string, values []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)
+	SecondaryLookupRangeEntriesConstrained(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool) ([]SecondaryDocEntry, error)
+}
+
+// OrderedConstrainedEntryReader adds reverse-order range scans so a Find with
+// a compatible sort can consume index order lazily and stop at its limit.
+type OrderedConstrainedEntryReader interface {
+	SecondaryLookupRangeEntriesConstrainedOrdered(name string, lo, hi []core.Value, snapshot uint64, constraints []SecondaryKeyConstraint, decodeKeys bool, reverse bool) ([]SecondaryDocEntry, error)
+}
+
+// yields index keys alongside document refs and honors a visibility snapshot.
+type SecondaryEntryReader interface {
+	SecondaryLookupEqEntries(name string, values []core.Value, snapshot uint64) ([]SecondaryDocEntry, error)
+	SecondaryLookupRangeEntries(name string, lo, hi []core.Value, snapshot uint64) ([]SecondaryDocEntry, error)
+}
+
 // secondaryPred is one top-level conjunctive condition extracted from a filter.
 type secondaryPred struct {
-	Path   string
-	Eq     []core.Value // equality values ($eq or scalar; $in expands to many)
-	Range  bool
-	Low    core.Value
-	High   core.Value
-	HasLow bool
+	Path    string
+	Eq      []core.Value // equality values ($eq or scalar; $in expands to many)
+	Range   bool
+	Low     core.Value
+	High    core.Value
+	HasLow  bool
 	HasHigh bool
 }
 
@@ -130,28 +183,90 @@ func textSearchQuery(d core.Document) (string, bool) {
 }
 
 // secondaryPlan picks the best usable secondary index for preds.
+type secondaryBounds struct {
+	Lo, Hi []core.Value
+}
+
 type secondaryPlan struct {
 	Index       SecondaryIndexInfo
 	EqPrefix    int
+	Prefix      int
 	Constrained int
 	Values      []core.Value // full exact tuple
 	Range       bool
 	Lo, Hi      []core.Value
-	InValues    [][]core.Value // one full lower-bound tuple per $in branch
+	InBounds    []secondaryBounds // one full bound pair per $in branch
 }
 
 func chooseSecondaryIndex(indexes []SecondaryIndexInfo, preds map[string]*secondaryPred) *secondaryPlan {
 	var best *secondaryPlan
 	score := func(s *secondaryPlan) int {
-		// Prefer more constrained keys, more equalities, unique indexes, and
-		// tighter (non-wildcard) range bounds.
-		return s.Constrained*10000 + s.EqPrefix*1000 + boolToInt(s.Index.Unique)*100 - boolToInt(s.Range)*10
+		// Strongly prefer indexes whose leading keys are constrained without a
+		// gap: gap keys force a wider scan prefix and only key-level residual
+		// filtering can recover the later constraints.
+		return s.Prefix*1000000 + s.Constrained*10000 + s.EqPrefix*1000 + boolToInt(s.Index.Unique)*100 - boolToInt(s.Range)*10
 	}
 	for _, idx := range indexes {
 		if idx.Kind == "text" || idx.Kind == "hash" || len(idx.Keys) == 0 {
 			continue
 		}
 		if !partialIndexUsable(idx.PartialFilter, preds) {
+			continue
+		}
+		plan := matchSecondaryIndex(idx, preds)
+		if plan == nil {
+			continue
+		}
+		if best == nil || score(plan) > score(best) {
+			best = plan
+		}
+	}
+	return best
+}
+
+// chooseCoveringIndex selects an index that contains every predicate path and
+// every required output path so a grouped aggregate can be answered from index
+// keys alone.
+func chooseCoveringIndex(indexes []SecondaryIndexInfo, preds map[string]*secondaryPred, required []string) *secondaryPlan {
+	var best *secondaryPlan
+	score := func(s *secondaryPlan) int {
+		return s.Prefix*1000000 + s.Constrained*10000 + s.EqPrefix*1000 + boolToInt(s.Index.Unique)*100
+	}
+	for _, idx := range indexes {
+		if idx.Kind == "text" || idx.Kind == "hash" || len(idx.Keys) == 0 {
+			continue
+		}
+		if !partialIndexUsable(idx.PartialFilter, preds) {
+			continue
+		}
+		have := make(map[string]bool, len(idx.Keys))
+		hasKeyPred := false
+		for _, k := range idx.Keys {
+			have[k.Path] = true
+			if preds[k.Path] != nil {
+				hasKeyPred = true
+			}
+		}
+		if idx.Sparse && !hasKeyPred {
+			continue
+		}
+		covered := true
+		for p := range preds {
+			if !have[p] {
+				covered = false
+				break
+			}
+		}
+		if !covered {
+			continue
+		}
+		for _, p := range required {
+			if !have[p] {
+				covered = false
+				break
+			}
+		}
+		if !covered {
 			continue
 		}
 		plan := matchSecondaryIndex(idx, preds)
@@ -198,6 +313,52 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+// filterIsSimpleRange reports whether every conjunctive predicate is an
+// equality, $in, or simple range that the index-entry filter can evaluate
+// exactly (no $or/$regex/$ne/$exists or nested-document equality).
+func filterIsSimpleRange(d core.Document) bool {
+	for _, f := range d {
+		if f.Key == "$and" && f.Value.Kind == core.KindArray {
+			for _, v := range f.Value.Array {
+				if v.Kind != core.KindDocument || !filterIsSimpleRange(v.Doc) {
+					return false
+				}
+			}
+			continue
+		}
+		if len(f.Key) == 0 || f.Key[0] == '$' {
+			return false
+		}
+		v := f.Value
+		if v.Kind == core.KindDocument && isOperatorDoc(v.Doc) {
+			for _, op := range v.Doc {
+				switch op.Key {
+				case "$eq", "$gt", "$gte", "$lt", "$lte":
+					if op.Value.Kind == core.KindDocument || op.Value.Kind == core.KindArray || op.Value.Kind == core.KindRegex {
+						return false
+					}
+				case "$in":
+					if op.Value.Kind != core.KindArray {
+						return false
+					}
+					for _, e := range op.Value.Array {
+						if e.Kind == core.KindDocument || e.Kind == core.KindArray || e.Kind == core.KindRegex {
+							return false
+						}
+					}
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if v.Kind == core.KindDocument || v.Kind == core.KindArray || v.Kind == core.KindRegex {
+			return false
+		}
+	}
+	return true
+}
+
 // matchSecondaryIndex builds full-tuple inclusive bounds for an ordered index.
 // Unconstrained middle keys are filled with MinKey..MaxKey so indexes whose
 // leading key is constrained can still serve queries with gaps or ranges on
@@ -241,21 +402,92 @@ func matchSecondaryIndex(idx SecondaryIndexInfo, preds map[string]*secondaryPred
 	if constrained == 0 {
 		return nil
 	}
+	prefix := 0
+	for i := range idx.Keys {
+		if preds[idx.Keys[i].Path] != nil {
+			prefix++
+			continue
+		}
+		break
+	}
 	if inPos >= 0 {
-		branches := make([][]core.Value, 0, len(preds[idx.Keys[inPos].Path].Eq))
-		for _, v := range preds[idx.Keys[inPos].Path].Eq {
+		vals := preds[idx.Keys[inPos].Path].Eq
+		branches := make([]secondaryBounds, 0, len(vals))
+		for _, v := range vals {
 			loB := append([]core.Value{}, lo...)
 			hiB := append([]core.Value{}, hi...)
 			loB[inPos], hiB[inPos] = v, v
-			branches = append(branches, loB)
-			_ = hiB
+			branches = append(branches, secondaryBounds{Lo: loB, Hi: hiB})
 		}
-		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Range: true, Lo: lo, Hi: hi, InValues: branches}
+		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Prefix: prefix, Constrained: constrained, Range: true, Lo: lo, Hi: hi, InBounds: branches}
 	}
 	if eqCount == n {
-		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Values: lo}
+		return &secondaryPlan{Index: idx, EqPrefix: eqCount, Prefix: prefix, Constrained: constrained, Values: lo}
 	}
-	return &secondaryPlan{Index: idx, EqPrefix: eqCount, Constrained: constrained, Range: rangeCount > 0, Lo: lo, Hi: hi}
+	return &secondaryPlan{Index: idx, EqPrefix: eqCount, Prefix: prefix, Constrained: constrained, Range: rangeCount > 0, Lo: lo, Hi: hi}
+}
+
+func predMatchesKeyValue(p *secondaryPred, v core.Value) bool {
+	if p == nil {
+		return true
+	}
+	// An index key carrying an array (non-multikey index over an array field)
+	// cannot be safely compared element-wise here; keep the entry and let the
+	// residual filter decide.
+	if v.Kind == core.KindArray {
+		return true
+	}
+	if len(p.Eq) > 0 {
+		matched := false
+		for _, e := range p.Eq {
+			if core.EqualBSON(v, e) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if p.Range {
+		if p.HasLow && core.CompareBSON(v, p.Low) < 0 {
+			return false
+		}
+		if p.HasHigh && core.CompareBSON(v, p.High) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// filterSecondaryEntries removes entries whose decoded key values cannot
+// satisfy the indexed predicates. It never removes an entry that might match;
+// the residual filter still evaluates the complete filter after fetching.
+func filterSecondaryEntries(entries []SecondaryDocEntry, plan *secondaryPlan, preds map[string]*secondaryPred) []SecondaryDocRef {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]SecondaryDocRef, 0, len(entries))
+	for _, e := range entries {
+		if len(e.Key) == len(plan.Index.Keys) {
+			ok := true
+			for i, kf := range plan.Index.Keys {
+				p := preds[kf.Path]
+				if p == nil {
+					continue
+				}
+				if !predMatchesKeyValue(p, e.Key[i]) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, SecondaryDocRef{DocID: e.DocID, Version: e.Version})
+	}
+	return out
 }
 
 func minKeyValue() core.Value {

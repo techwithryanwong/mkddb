@@ -292,3 +292,40 @@ func TestCursorRegistryConcurrentRace(t *testing.T) {
 		t.Fatalf("active after KillAll=%d", r.ActiveCount())
 	}
 }
+
+func TestCursorRegistryConnectionViewsShareCursors(t *testing.T) {
+	base := NewCursorRegistry(CursorConfig{DefaultBatchSize: 1, IdleTimeoutMS: 60_000, MaxOpenCursors: 16})
+	conn1 := base.view()
+	conn2 := base.view()
+	docs := [][]byte{[]byte("a"), []byte("b")}
+	id, err := conn1.Open(NewSliceSource(docs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn1.ActiveCount() != 1 || conn2.ActiveCount() != 0 || base.ActiveCount() != 1 {
+		t.Fatalf("counts conn1=%d conn2=%d base=%d", conn1.ActiveCount(), conn2.ActiveCount(), base.ActiveCount())
+	}
+	// getMore may arrive on another pooled connection for the same server.
+	batch, err := conn2.GetMore(id, 1)
+	if err != nil || len(batch) != 1 || string(batch[0]) != "a" {
+		t.Fatalf("conn2 getMore batch=%q err=%v", batch, err)
+	}
+	// Closing conn2 must not close cursors opened by conn1.
+	if killed := conn2.KillAll(); killed != 0 {
+		t.Fatalf("conn2 KillAll killed %d", killed)
+	}
+	if conn1.ActiveCount() != 1 {
+		t.Fatalf("conn1 cursor closed by conn2: active=%d", conn1.ActiveCount())
+	}
+	batch, err = conn2.GetMore(id, 1)
+	if err != nil || len(batch) != 1 || string(batch[0]) != "b" {
+		t.Fatalf("conn2 final getMore batch=%q err=%v", batch, err)
+	}
+	batch, err = conn2.GetMore(id, 1)
+	if err != nil || len(batch) != 0 {
+		t.Fatalf("final empty getMore batch=%q err=%v", batch, err)
+	}
+	if conn1.ActiveCount() != 0 || base.ActiveCount() != 0 {
+		t.Fatalf("cursor not exhausted: conn1=%d base=%d", conn1.ActiveCount(), base.ActiveCount())
+	}
+}

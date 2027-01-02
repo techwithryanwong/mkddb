@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/collation"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -574,4 +575,204 @@ func PrefixUpperBound(prefix IndexKey) (IndexKey, bool) {
 		}
 	}
 	return IndexKey{}, false
+}
+
+// FieldSegment returns the raw encoded bytes (value plus trailing separator)
+// of one field in a compound index key without decoding or allocating. It is
+// used to evaluate indexed predicates directly against stored key bytes.
+func FieldSegmentString(key string, field int, dirs []SortDir) ([]byte, bool) {
+	if len(key) == 0 {
+		return nil, false
+	}
+	b := unsafe.Slice(unsafe.StringData(key), len(key))
+	return FieldSegment(IndexKey{Bytes: b}, field, dirs)
+}
+
+func FieldSegment(k IndexKey, field int, dirs []SortDir) ([]byte, bool) {
+	if len(k.Bytes) == 0 || field < 0 {
+		return nil, false
+	}
+	pos := 0
+	for i := 0; ; i++ {
+		dir := direction(dirs, i)
+		if dir != Asc && dir != Desc {
+			return nil, false
+		}
+		mask := byte(0)
+		if dir == Desc {
+			mask = 255
+		}
+		start := pos
+		end, ok := skipKeyValue(k.Bytes, pos, mask, 0)
+		if !ok || end >= len(k.Bytes) || k.Bytes[end] != mask {
+			return nil, false
+		}
+		end++
+		if i == field {
+			return k.Bytes[start:end], true
+		}
+		pos = end
+		if pos >= len(k.Bytes) {
+			return nil, false
+		}
+		if len(dirs) > 0 && i+1 >= len(dirs) {
+			return nil, false
+		}
+	}
+}
+
+func skipKeyValue(b []byte, pos int, mask byte, depth int) (int, bool) {
+	if depth > core.MaxBSONNestingDepth {
+		return 0, false
+	}
+	read := func() (byte, bool) {
+		if pos >= len(b) {
+			return 0, false
+		}
+		v := b[pos] ^ mask
+		pos++
+		return v, true
+	}
+	need := func(n int) bool {
+		if n < 0 || pos+n > len(b) {
+			return false
+		}
+		pos += n
+		return true
+	}
+	var skipText func() bool
+	skipText = func() bool {
+		for {
+			c, ok := read()
+			if !ok {
+				return false
+			}
+			if c == 0 {
+				suffix, ok := read()
+				if !ok {
+					return false
+				}
+				if suffix == 0 {
+					return true
+				}
+				if suffix != 255 {
+					return false
+				}
+			}
+		}
+	}
+	tag, ok := read()
+	if !ok {
+		return 0, false
+	}
+	switch tag {
+	case 1, 2, 255: // MinKey, Null, MaxKey
+		return pos, true
+	case 3: // number
+		class, ok := read()
+		if !ok {
+			return 0, false
+		}
+		switch class {
+		case 0, 1, 3, 5:
+			return pos, true
+		case 2, 4:
+			m := mask
+			if class == 2 {
+				m ^= 255
+			}
+			if pos+2 > len(b) {
+				return 0, false
+			}
+			pos += 2
+			for {
+				if pos >= len(b) {
+					return 0, false
+				}
+				d := b[pos] ^ m
+				pos++
+				if d == 0 {
+					break
+				}
+				if d < '0' || d > '9' {
+					return 0, false
+				}
+			}
+			return pos, true
+		default:
+			return 0, false
+		}
+	case 4: // string
+		if !skipText() {
+			return 0, false
+		}
+		return pos, true
+	case 5: // document
+		for {
+			marker, ok := read()
+			if !ok {
+				return 0, false
+			}
+			if marker == 0 {
+				return pos, true
+			}
+			if marker != 1 {
+				return 0, false
+			}
+			if !skipText() {
+				return 0, false
+			}
+			next, ok := skipKeyValue(b, pos, mask, depth+1)
+			if !ok {
+				return 0, false
+			}
+			pos = next
+		}
+	case 6: // array
+		for {
+			if pos >= len(b) {
+				return 0, false
+			}
+			if b[pos] == mask {
+				pos++
+				return pos, true
+			}
+			next, ok := skipKeyValue(b, pos, mask, depth+1)
+			if !ok {
+				return 0, false
+			}
+			pos = next
+		}
+	case 7: // binary
+		if pos+3 > len(b) {
+			return 0, false
+		}
+		n := int(binary.BigEndian.Uint16(b[pos : pos+2]))
+		if !need(3 + n) {
+			return 0, false
+		}
+		return pos, true
+	case 8: // object id
+		if !need(12) {
+			return 0, false
+		}
+		return pos, true
+	case 9: // bool
+		if !need(1) {
+			return 0, false
+		}
+		return pos, true
+	case 10, 11: // date, timestamp
+		if !need(8) {
+			return 0, false
+		}
+		return pos, true
+	case 12: // regex
+		if !skipText() || !skipText() {
+			return 0, false
+		}
+		return pos, true
+	default:
+		return 0, false
+	}
 }

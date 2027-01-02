@@ -30,7 +30,7 @@ func ConnectMongo(ctx context.Context, uri, dbName, durability string) (*MongoCo
 	switch durability {
 	case "fast":
 		copts.SetWriteConcern(writeconcern.W1())
-	case "strict":
+	case "balanced", "strict":
 		copts.SetWriteConcern(writeconcern.Journaled())
 	}
 	c, err := mongo.Connect(copts)

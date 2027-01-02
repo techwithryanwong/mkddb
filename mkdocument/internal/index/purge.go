@@ -21,23 +21,31 @@ func (m *Manager) RemoveDocument(docID core.DocID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, idx := range m.indexes {
-		for key, refs := range idx.entries {
-			kept := refs[:0]
-			for _, v := range refs {
-				if v.ref.DocID == uint64(docID) {
-					continue
+		for key, entry := range idx.entries {
+			var kept []indexVersion
+			entry.each(func(v indexVersion) {
+				if v.ref.DocID != uint64(docID) {
+					kept = append(kept, v)
 				}
-				kept = append(kept, v)
-			}
+			})
 			if len(kept) == 0 {
 				delete(idx.entries, key)
 			} else {
-				idx.entries[key] = kept
+				ne := indexEntry{first: kept[0]}
+				for _, v := range kept {
+					if v.ref.DocID > ne.maxDoc {
+						ne.maxDoc = v.ref.DocID
+					}
+				}
+				if len(kept) > 1 {
+					ne.extra = append([]indexVersion(nil), kept[1:]...)
+				}
+				idx.entries[key] = ne
 			}
 		}
 		keys := idx.keys[:0]
 		for _, k := range idx.keys {
-			if len(idx.entries[k]) > 0 {
+			if e, ok := idx.entries[k]; ok && e.hasVersions() {
 				keys = append(keys, k)
 			}
 		}
@@ -47,7 +55,7 @@ func (m *Manager) RemoveDocument(docID core.DocID) error {
 		if len(idx.pending) > 0 {
 			pending := idx.pending[:0]
 			for _, k := range idx.pending {
-				if len(idx.entries[k]) > 0 {
+				if e, ok := idx.entries[k]; ok && e.hasVersions() {
 					pending = append(pending, k)
 				}
 			}
@@ -56,17 +64,17 @@ func (m *Manager) RemoveDocument(docID core.DocID) error {
 		var entries uint64
 		var bytes uint64
 		keysList := make([]string, 0, len(idx.entries))
-		for k, refs := range idx.entries {
-			if len(refs) == 0 {
+		for k, entry := range idx.entries {
+			if !entry.hasVersions() {
 				continue
 			}
 			keysList = append(keysList, k)
-			for _, v := range refs {
+			entry.each(func(v indexVersion) {
 				if v.removed == 0 {
 					entries++
 					bytes += uint64(len(k)) + 24
 				}
-			}
+			})
 		}
 		sort.Strings(keysList)
 		// Keep ordered key list deterministic; for hash indexes ordering is

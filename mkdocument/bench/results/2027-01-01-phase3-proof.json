@@ -1,0 +1,455 @@
+{
+ "generated_at": "2027-01-01T18:00:00Z",
+ "environment": {
+  "go_version": "go1.26.3",
+  "host_measurement": "true",
+  "reference_container": "false",
+  "durability": "fast",
+  "note": "Phase 3 fresh-seed crash/restart proof; host run with GOGC=400 GOMEMLIMIT=8GiB"
+ },
+ "results": [
+  {
+   "name": "cms/seed1",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 21.812,
+    "hard_restart_seconds": 1.512,
+    "graceful_restart_seconds": 1.135,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 5.0,
+    "total_docs": 166678.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"cms_assets\": 24000, \"cms_comments\": 72000, \"cms_content\": 10000, \"cms_revisions\": 60656, \"cms_sites\": 22}"
+  },
+  {
+   "name": "cms/seed2",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 21.88,
+    "hard_restart_seconds": 1.48,
+    "graceful_restart_seconds": 1.14,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 5.0,
+    "total_docs": 166821.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"cms_assets\": 24000, \"cms_comments\": 72000, \"cms_content\": 10000, \"cms_revisions\": 60807, \"cms_sites\": 14}"
+  },
+  {
+   "name": "cms/seed3",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 21.29,
+    "hard_restart_seconds": 1.506,
+    "graceful_restart_seconds": 1.158,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 5.0,
+    "total_docs": 167500.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"cms_assets\": 24000, \"cms_comments\": 72000, \"cms_content\": 10000, \"cms_revisions\": 61486, \"cms_sites\": 14}"
+  },
+  {
+   "name": "reddit/seed1",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 10.506,
+    "hard_restart_seconds": 1.726,
+    "graceful_restart_seconds": 1.232,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 7.0,
+    "total_docs": 156200.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"reddit_comments\": 40000, \"reddit_mod_log\": 4000, \"reddit_posts\": 10000, \"reddit_subreddits\": 200, \"reddit_subscriptions\": 20000, \"reddit_users\": 2000, \"reddit_votes\": 80000}"
+  },
+  {
+   "name": "reddit/seed2",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 10.53,
+    "hard_restart_seconds": 1.716,
+    "graceful_restart_seconds": 1.209,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 7.0,
+    "total_docs": 156200.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"reddit_comments\": 40000, \"reddit_mod_log\": 4000, \"reddit_posts\": 10000, \"reddit_subreddits\": 200, \"reddit_subscriptions\": 20000, \"reddit_users\": 2000, \"reddit_votes\": 80000}"
+  },
+  {
+   "name": "reddit/seed3",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 10.532,
+    "hard_restart_seconds": 1.724,
+    "graceful_restart_seconds": 1.217,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 7.0,
+    "total_docs": 156200.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"reddit_comments\": 40000, \"reddit_mod_log\": 4000, \"reddit_posts\": 10000, \"reddit_subreddits\": 200, \"reddit_subscriptions\": 20000, \"reddit_users\": 2000, \"reddit_votes\": 80000}"
+  },
+  {
+   "name": "logging_analytics/seed1",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 19.41,
+    "hard_restart_seconds": 2.915,
+    "graceful_restart_seconds": 2.039,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 4.0,
+    "total_docs": 508000.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"logs_audit\": 8000, \"logs_events\": 80000, \"logs_metrics\": 400000, \"logs_spans\": 20000}"
+  },
+  {
+   "name": "logging_analytics/seed2",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 19.517,
+    "hard_restart_seconds": 3.016,
+    "graceful_restart_seconds": 2.045,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 4.0,
+    "total_docs": 508000.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"logs_audit\": 8000, \"logs_events\": 80000, \"logs_metrics\": 400000, \"logs_spans\": 20000}"
+  },
+  {
+   "name": "logging_analytics/seed3",
+   "passed": true,
+   "metrics": {
+    "seed_seconds": 19.685,
+    "hard_restart_seconds": 2.916,
+    "graceful_restart_seconds": 2.058,
+    "exact_counts_match": 1.0,
+    "zero_wal_corruption": 1.0,
+    "collections": 4.0,
+    "total_docs": 508000.0,
+    "wal_corruption_lines": 0.0
+   },
+   "notes": "exact pre/post-restart collection counts: {\"logs_audit\": 8000, \"logs_events\": 80000, \"logs_metrics\": 400000, \"logs_spans\": 20000}"
+  }
+ ],
+ "details": [
+  {
+   "workload": "cms",
+   "seed": 1,
+   "data_dir": "/tmp/p3-cms-seed1",
+   "seed_seconds": 21.812,
+   "counts_before": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60656,
+    "cms_sites": 22
+   },
+   "counts_after_hard_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60656,
+    "cms_sites": 22
+   },
+   "counts_after_graceful_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60656,
+    "cms_sites": 22
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.512,
+   "graceful_restart_seconds": 1.135,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "cms",
+   "seed": 2,
+   "data_dir": "/tmp/p3-cms-seed2",
+   "seed_seconds": 21.88,
+   "counts_before": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60807,
+    "cms_sites": 14
+   },
+   "counts_after_hard_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60807,
+    "cms_sites": 14
+   },
+   "counts_after_graceful_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 60807,
+    "cms_sites": 14
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.48,
+   "graceful_restart_seconds": 1.14,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "cms",
+   "seed": 3,
+   "data_dir": "/tmp/p3-cms-seed3",
+   "seed_seconds": 21.29,
+   "counts_before": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 61486,
+    "cms_sites": 14
+   },
+   "counts_after_hard_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 61486,
+    "cms_sites": 14
+   },
+   "counts_after_graceful_restart": {
+    "cms_assets": 24000,
+    "cms_comments": 72000,
+    "cms_content": 10000,
+    "cms_revisions": 61486,
+    "cms_sites": 14
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.506,
+   "graceful_restart_seconds": 1.158,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "reddit",
+   "seed": 1,
+   "data_dir": "/tmp/p3-reddit-seed1",
+   "seed_seconds": 10.506,
+   "counts_before": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_hard_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_graceful_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.726,
+   "graceful_restart_seconds": 1.232,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "reddit",
+   "seed": 2,
+   "data_dir": "/tmp/p3-reddit-seed2",
+   "seed_seconds": 10.53,
+   "counts_before": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_hard_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_graceful_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.716,
+   "graceful_restart_seconds": 1.209,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "reddit",
+   "seed": 3,
+   "data_dir": "/tmp/p3-reddit-seed3",
+   "seed_seconds": 10.532,
+   "counts_before": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_hard_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "counts_after_graceful_restart": {
+    "reddit_comments": 40000,
+    "reddit_mod_log": 4000,
+    "reddit_posts": 10000,
+    "reddit_subreddits": 200,
+    "reddit_subscriptions": 20000,
+    "reddit_users": 2000,
+    "reddit_votes": 80000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 1.724,
+   "graceful_restart_seconds": 1.217,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "logging_analytics",
+   "seed": 1,
+   "data_dir": "/tmp/p3-logging_analytics-seed1",
+   "seed_seconds": 19.41,
+   "counts_before": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_hard_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_graceful_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 2.915,
+   "graceful_restart_seconds": 2.039,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "logging_analytics",
+   "seed": 2,
+   "data_dir": "/tmp/p3-logging_analytics-seed2",
+   "seed_seconds": 19.517,
+   "counts_before": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_hard_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_graceful_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 3.016,
+   "graceful_restart_seconds": 2.045,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  },
+  {
+   "workload": "logging_analytics",
+   "seed": 3,
+   "data_dir": "/tmp/p3-logging_analytics-seed3",
+   "seed_seconds": 19.685,
+   "counts_before": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_hard_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "counts_after_graceful_restart": {
+    "logs_audit": 8000,
+    "logs_events": 80000,
+    "logs_metrics": 400000,
+    "logs_spans": 20000
+   },
+   "exact_counts_match": true,
+   "hard_restart_seconds": 2.916,
+   "graceful_restart_seconds": 2.058,
+   "restart_under_10s": true,
+   "wal_corruption_lines": [],
+   "zero_wal_corruption": true
+  }
+ ]
+}

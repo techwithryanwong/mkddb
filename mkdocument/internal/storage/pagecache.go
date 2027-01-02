@@ -181,13 +181,120 @@ func (p *PageCache) GetOrLoad(key PageKey, load func() ([]byte, error)) ([]byte,
 		if lerr != nil {
 			return nil, lerr
 		}
+		p.insertPage(key, d, false)
 		return d, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	p.insertPage(key, data, false)
 	return append([]byte(nil), data...), nil
+}
+
+// peek returns the cached page slice without copying. Cached page slices are
+// immutable until replaced, so callers may read them while holding no cache
+// lock.
+func (p *PageCache) peek(key PageKey) ([]byte, bool) {
+	sh := p.shardFor(key)
+	sh.mu.Lock()
+	e, ok := sh.entries[key]
+	var data []byte
+	if ok {
+		data = e.data
+		sh.lru.MoveToFront(e.elem)
+	}
+	sh.mu.Unlock()
+	return data, ok
+}
+
+// GetOrLoadInto copies a cached page into dst, or loads it once with load,
+// inserts the owned buffer into the cache and copies it into dst. It avoids
+// the extra allocations/copies of Get on the hot read path.
+func (p *PageCache) GetOrLoadInto(key PageKey, dst []byte, load func() ([]byte, error)) error {
+	if p.getInto(key, dst) {
+		return nil
+	}
+	data, err := p.group.do(key, func() ([]byte, error) {
+		if got, ok := p.peek(key); ok {
+			return got, nil
+		}
+		p.loads.Add(1)
+		d, lerr := load()
+		if lerr != nil {
+			return nil, lerr
+		}
+		p.insertPageOwned(key, d)
+		return d, nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(dst) > len(data) {
+		copy(dst, data)
+	} else {
+		copy(dst, data[:len(dst)])
+	}
+	return nil
+}
+
+// GetOrLoadPage returns the immutable cached page slice for key, loading and
+// caching it on a miss. Callers must treat the returned bytes as read-only.
+func (p *PageCache) GetOrLoadPage(key PageKey, load func() ([]byte, error)) ([]byte, error) {
+	if data, ok := p.peek(key); ok {
+		p.hits.Add(1)
+		return data, nil
+	}
+	data, err := p.group.do(key, func() ([]byte, error) {
+		if got, ok := p.peek(key); ok {
+			return got, nil
+		}
+		p.loads.Add(1)
+		d, lerr := load()
+		if lerr != nil {
+			return nil, lerr
+		}
+		p.insertPageOwned(key, d)
+		return d, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (p *PageCache) insertPageOwned(key PageKey, page []byte) {
+	if int64(len(page)) > p.CapacityBytes || len(page) == 0 {
+		return
+	}
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	sh := p.shardFor(key)
+	sh.mu.Lock()
+	if e, ok := sh.entries[key]; ok {
+		oldSize := int64(len(e.data))
+		delta := int64(len(page)) - oldSize
+		if delta > 0 && !p.makeRoomWithLocked(sh, delta, key) {
+			sh.mu.Unlock()
+			return
+		}
+		e.data = page
+		e.gen = p.nextGen.Add(1)
+		sh.bytes += delta
+		p.totalBytes.Add(delta)
+		sh.lru.MoveToFront(e.elem)
+		sh.mu.Unlock()
+		return
+	}
+	if !p.makeRoomWithLocked(sh, int64(len(page)), key) {
+		sh.mu.Unlock()
+		return
+	}
+	e := &pageEntry{key: key, data: page, gen: p.nextGen.Add(1)}
+	e.elem = sh.lru.PushFront(e)
+	sh.entries[key] = e
+	sh.bytes += int64(len(page))
+	p.totalBytes.Add(int64(len(page)))
+	p.totalEntries.Add(1)
+	sh.mu.Unlock()
 }
 
 func (p *PageCache) peekCopy(key PageKey) ([]byte, bool) {

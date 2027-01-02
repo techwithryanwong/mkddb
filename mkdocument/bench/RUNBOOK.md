@@ -13,7 +13,7 @@ stated otherwise. Numeric targets and methodology live in
 | Offline sync | `bench/sync` | Runnable | `bench/results/sync-baseline.json` |
 | Tiered storage / time-series | `bench/ts` | Runnable | `bench/results/ts-baseline.json` |
 | Regression gate | `bench/results` + `scripts/bench-compare.sh` | Runnable | fixture tests |
-| Application-shaped workloads (`cms`, `reddit`, `logging_analytics`) | `bench/workloads/cmd/workloadbench` | Runnable (seed + executor + CLI) | `bench/results/*-*-*.json` |
+| Application-shaped workloads (`cms`, `reddit`, `logging_analytics`) | `bench/workloads/cmd/workloadbench` | Runnable (seed + executor + CLI + matrix runner) | `bench/results/2027-01-01-*-comparison.json`, raw under `bench/results/workloads/2027-01-01/` |
 | YCSB | `bench/ycsb` | Smoke loop only (not engine-backed) | none |
 | Cluster / crash | `bench/cluster`, `bench/crash` | Smoke tests only | none |
 
@@ -143,9 +143,11 @@ mkdir -p /tmp/mkdocument-mongo-data
 # 1 GiB container: wiredTigerCacheSizeGB=0.25; host matrix: default cache
 mongod --dbpath /tmp/mkdocument-mongo-data \
        --bind_ip 127.0.0.1 --port 27017 \
-       --wiredTigerCacheSizeGB 0.25 \
+       --replSet rs0 --wiredTigerCacheSizeGB 0.25 \
        --logpath /tmp/mkdocument-mongod.log --fork
-# journaling is on by default; auth is off by default
+# journaling is on by default; auth is off by default.
+# The cms workload uses transactions, so initiate a single-node replica set
+# (URI mongodb://127.0.0.1:27017/?replicaSet=rs0).
 ```
 
 Concerns to mirror (docs/BENCHMARKS.md §1):
@@ -162,7 +164,11 @@ go build -o /tmp/mkdocumentd ./cmd/mkdocumentd
 mkdir -p /tmp/mkdocument-data
 /tmp/mkdocumentd --data-dir /tmp/mkdocument-data \
                  --bind 127.0.0.1:27018 \
-                 --mode standalone --auth disabled
+                 --mode standalone --auth disabled \
+                 --durability fast --background-maintenance=false
+# Use --durability balanced to compare with MongoDB w:1, j:true.
+# Always pass --background-maintenance=false for benchmark runs (the periodic
+# checkpoint worker still runs in every durability mode).
 ```
 
 Stop and wipe both data dirs between runs. If comparing a single embedded/
@@ -215,6 +221,45 @@ Repeat for `reddit` (`mixed_session`, `browse_read_heavy`, `vote_storm`) and
 `skipped: true` and `skip_reason`, never silently dropped. Results match the
 `bench/results/README.md` schema so §7B can aggregate a directory of runs.
 
+### 6A. Reproducing the committed 5-run matrix (both tiers, c=1/16/64)
+
+The committed matrix applied **fresh seeded state per measured run** (critical
+for logging, where one run inserts hundreds of thousands of rows). The helper
+scripts automate template cloning for mkdocument and re-seeding for MongoDB:
+
+```bash
+go build -o /tmp/wb ./bench/workloads/cmd/workloadbench
+go build -o /tmp/mkdocumentd ./cmd/mkdocumentd
+# default output date is 2027-01-01; set MATRIX_DATE=YYYY-MM-DD to redirect
+python3 bench/workloads/matrix_runner.py --workload all --tier all \
+  --engines mkdocument,mongodb --conc 1,16,64 --runs 5
+python3 bench/workloads/matrix_summary.py
+# all raw + summary JSONs must validate:
+for f in bench/results/workloads/2027-01-01/**/*.json \
+         bench/results/2027-01-01-*.json; do
+  ./scripts/bench-compare.sh --validate "$f" || exit 1
+done
+```
+
+The runner uses `/tmp/wb` and `/tmp/mkdocumentd` by default (override with
+`WB_BIN` / `MKD_BIN`), loopback mkdocument port 27310 and MongoDB URI
+`mongodb://127.0.0.1:27017/?replicaSet=rs0`. It sets `GOGC=400
+GOMEMLIMIT=8GiB` for host-matrix comparability; this is a host measurement, not
+the 1 vCPU / 1 GiB container target (see the gap report in `RESULTS.md`).
+
+### 6B. Phase 3 fresh-seed crash/restart proof
+
+```bash
+go build -o /tmp/counts ./bench/workloads/cmd/collcounts
+python3 bench/workloads/phase3_proof.py
+./scripts/bench-compare.sh --validate bench/results/2027-01-01-phase3-proof.json
+```
+
+The proof seeds 3 fresh data dirs per workload at `--scale 0.04`, captures exact
+collection counts via `collStats`, hard-kills and restarts (lock cleanup),
+then gracefully restarts and verifies exact counts, zero WAL corruption log
+lines, and restart <10 s.
+
 ## 7. Comparing results
 
 ### A. mkdocument before/after or against a committed baseline
@@ -229,8 +274,12 @@ Use the regression gate:
 
 ### B. mkdocument vs MongoDB side-by-side
 
-There is no separate ratio script in the repo yet. When both result files use
-the schema from `bench/results/README.md`, compare matching `name` rows with:
+Committed side-by-side summaries for the 2027-01-01 matrix live in
+`bench/results/2027-01-01-<workload>-<tier>-comparison.json` and are generated
+by `bench/workloads/matrix_summary.py` (exact Mann-Whitney p-values, median
+throughput/p50/p95/p99 ratios, RSS/disk/wall/offered metrics, skipped rows).
+For ad-hoc comparison of two result files matching the
+`bench/results/README.md` schema, use:
 
 ```bash
 python3 - <<'PY' bench/results/<date>-cms-mkdocument.json bench/results/<date>-cms-mongodb.json
@@ -320,5 +369,16 @@ go test ./bench/doc ./bench/search ./bench/sync ./bench/ts ./bench/results ./ben
 ```
 
 Existing committed baselines live in `bench/results/{doc,search,sync,ts}-baseline.json`;
-human-readable summaries live in `bench/RESULTS.md`. The application-shaped
-suite and MongoDB comparison are runnable via §6.
+human-readable summaries live in `bench/RESULTS.md`.
+
+Application-shaped matrix status (2027-01-01 host run; full results in
+`bench/RESULTS.md`):
+
+- 180 raw workload JSONs + 6 comparison JSONs + `2027-01-01-phase3-proof.json`
+  validate with `./scripts/bench-compare.sh --validate`.
+- All median c=1/c=16 targets pass on both durability tiers except logging c=1
+  (0.913× fast / 0.921× balanced vs ≥1.0× DoD; Phase 2 ≥0.8× target passes).
+  Logging balanced/fast c=16/c=64 medians pass; logging offered wall and
+  host RSS 1.2–8.0 GB remain explicit gap-report items (not a 1 vCPU/1 GiB
+  container result).
+- Phase 3: 9/9 fresh seeds exact counts, 0 WAL corruption, restart 1.14–3.02 s.

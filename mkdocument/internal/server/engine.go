@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
@@ -31,13 +33,8 @@ type docService struct {
 	managers map[string]*index.Manager
 	ids      map[string]uint64
 
-	// walBatchDepth suppresses per-document WAL fsyncs during one batched insert
-	// command; a single Sync flushes the whole batch (and any interleaved write).
-	walBatchMu    sync.Mutex
-	walBatchDepth atomic.Int32
-	writeMu       sync.Mutex
-	writeLocks    map[string]*sync.Mutex
-	txns          *txnBuffer
+	walBatchMu sync.Mutex
+	txns       *txnBuffer
 }
 
 func newDocService(node *Node) *docService {
@@ -45,21 +42,9 @@ func newDocService(node *Node) *docService {
 		node:     node,
 		handles:  make(map[string]*doc.CollectionHandle),
 		managers: make(map[string]*index.Manager),
-		ids:       make(map[string]uint64),
-		writeLocks: make(map[string]*sync.Mutex),
-		txns:      newTxnBuffer(),
+		ids:      make(map[string]uint64),
+		txns:     newTxnBuffer(),
 	}
-}
-
-func (s *docService) collectionWriteLock(key string) *sync.Mutex {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	m := s.writeLocks[key]
-	if m == nil {
-		m = &sync.Mutex{}
-		s.writeLocks[key] = m
-	}
-	return m
 }
 
 func (s *docService) handle(ctx context.Context, db, coll string) (*doc.CollectionHandle, error) {
@@ -85,17 +70,14 @@ func (s *docService) handle(ctx context.Context, db, coll string) (*doc.Collecti
 		opts.DocMaxBytes = s.node.Config.DocMaxBytes
 		opts.Durability = s.node.Config.Durability
 		opts.AllowWarmTier = true
-		entry, err = s.node.Catalog.CreateCollection(db, coll, opts)
-		if err != nil && core.IsKind(err, core.KindDuplicateKey) {
-			entry, err = s.node.Catalog.GetCollection(db, coll)
-		} else if err == nil {
-			// Catalog DDL appends to the node WAL through its own short-lived
-			// handle; reload ours so it resumes at the advanced tail.
-			if rerr := s.node.reopenWAL(); rerr != nil {
-				return nil, rerr
+		if err := s.node.runCatalogDDL(func() error {
+			var cerr error
+			entry, cerr = s.node.Catalog.CreateCollection(db, coll, opts)
+			if cerr != nil && core.IsKind(cerr, core.KindDuplicateKey) {
+				entry, cerr = s.node.Catalog.GetCollection(db, coll)
 			}
-		}
-		if err != nil {
+			return cerr
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -128,8 +110,8 @@ func (s *docService) handle(ctx context.Context, db, coll string) (*doc.Collecti
 		Schema:    doc.NewSchemaRegistry(entry.Options.SchemaVersion),
 		Oplog:     s.node.oplogHook,
 	})
-	h.Commit = func(change doc.DocumentChange, data []byte) error {
-		return s.appendWAL(collectionID, change, data)
+	h.CommitCtx = func(ctx context.Context, change doc.DocumentChange, data []byte) error {
+		return s.appendWAL(ctx, collectionID, change, data)
 	}
 	s.handles[key] = h
 	s.managers[key] = manager
@@ -156,13 +138,13 @@ func isDocWriteCommand(lower string) bool {
 
 // runWriteCommand executes a document mutation inside a single write-batch
 // window so hot-tier undo journaling happens once per command rather than once
-// per document (avoiding per-write fsync storms).
+// per document. Write commands are excluded from periodic checkpoints via the
+// node write barrier; independent documents proceed concurrently.
 func (s *docService) runWriteCommand(ctx context.Context, db, cmd string, docArgs core.Document, lower string) (protocol.WireDoc, error) {
+	s.node.writeBarrier.RLock()
+	defer s.node.writeBarrier.RUnlock()
 	coll, _ := docArgString(docArgs, cmd)
 	key := db + "." + coll
-	mu := s.collectionWriteLock(key)
-	mu.Lock()
-	defer mu.Unlock()
 	return s.runWriteCommandLocked(ctx, db, cmd, docArgs, lower, key)
 }
 
@@ -170,14 +152,16 @@ func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, 
 	if s.node.Disk != nil {
 		s.node.Disk.BeginWriteBatchFor(key)
 	}
-	s.walBatchDepth.Add(1)
+	batchCtx, batch := withWalWriteBatch(ctx, s.node)
 	var reply core.Document
 	var err error
 	defer func() {
-		s.walBatchDepth.Add(-1)
-		ferr := s.flushWALBatch()
+		ferr := batch.waitDurable(batchCtx)
 		if s.node.Disk != nil {
-			eerr := s.node.Disk.EndWriteBatchFor(key, s.fastDurability())
+			// WAL durability is awaited above (one group-commit fsync for
+			// balanced); data/tier/history files are flushed by periodic
+			// checkpoints, and crash state is rebuilt from the WAL on startup.
+			eerr := s.node.Disk.EndWriteBatchFor(key, true)
 			if eerr != nil && ferr == nil {
 				ferr = eerr
 			}
@@ -189,13 +173,13 @@ func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, 
 	}()
 	switch lower {
 	case "insert":
-		reply, err = s.cmdInsert(ctx, db, cmd, docArgs)
+		reply, err = s.cmdInsert(batchCtx, db, cmd, docArgs)
 	case "update":
-		reply, err = s.cmdUpdate(ctx, db, cmd, docArgs)
+		reply, err = s.cmdUpdate(batchCtx, db, cmd, docArgs)
 	case "delete":
-		reply, err = s.cmdDelete(ctx, db, cmd, docArgs)
+		reply, err = s.cmdDelete(batchCtx, db, cmd, docArgs)
 	case "findandmodify":
-		reply, err = s.cmdFindAndModify(ctx, db, cmd, docArgs)
+		reply, err = s.cmdFindAndModify(batchCtx, db, cmd, docArgs)
 	}
 	if err != nil {
 		return nil, err
@@ -207,21 +191,16 @@ func (s *docService) runWriteCommandLocked(ctx context.Context, db, cmd string, 
 	return protocol.WireDoc(raw), nil
 }
 
-func (s *docService) fastDurability() bool {
-	d := s.node.Config.Durability
-	return d == core.DurabilityFast || d == core.DurabilityEphemeral
+func (n *Node) fastDurability() bool {
+	return isFastDurability(n.Config.Durability)
 }
 
-func (s *docService) appendWAL(collectionID uint64, change doc.DocumentChange, data []byte) error {
+func (s *docService) fastDurability() bool {
+	return s.node.fastDurability()
+}
+
+func (s *docService) appendWAL(ctx context.Context, collectionID uint64, change doc.DocumentChange, data []byte) error {
 	n := s.node
-	n.walMu.Lock()
-	defer n.walMu.Unlock()
-	if n.walErr != nil {
-		return n.walErr
-	}
-	if n.WAL == nil {
-		return core.Newf(core.KindInternal, "node WAL is not open")
-	}
 	var payload wal.Payload
 	switch {
 	case change.Before == nil:
@@ -231,38 +210,40 @@ func (s *docService) appendWAL(collectionID uint64, change doc.DocumentChange, d
 	default:
 		payload = wal.UpdatePayload{DocID: change.DocID, Version: change.Version, PostImage: data}
 	}
-	lsn, err := n.WAL.Append(&wal.Record{
+	record := &wal.Record{
 		CollectionID: core.CollectionID(collectionID),
 		Type:         payload.RecordType(),
 		Payload:      payload.EncodePayload(),
-	})
-	if err == nil && s.walBatchDepth.Load() <= 0 && !s.fastDurability() {
-		err = n.WAL.Sync()
 	}
-	if err != nil {
-		n.walErr = err
-		return err
-	}
-	n.lastLSN = lsn
-	return nil
-}
-
-func (s *docService) flushWALBatch() error {
-	n := s.node
-	n.walMu.Lock()
-	defer n.walMu.Unlock()
-	if n.walErr != nil {
-		return n.walErr
-	}
-	if n.WAL == nil {
-		return core.Newf(core.KindInternal, "node WAL is not open")
-	}
-	if s.fastDurability() {
+	if batch := walBatchFromContext(ctx); batch != nil {
+		batch.add(record)
 		return nil
 	}
-	if err := n.WAL.Sync(); err != nil {
-		n.walErr = err
+	n.ddlMu.RLock()
+	g := n.walGroup
+	if g == nil {
+		n.ddlMu.RUnlock()
+		if n.walErr != nil {
+			return n.walErr
+		}
+		return core.Newf(core.KindInternal, "node WAL is not open")
+	}
+	p, err := g.submit(record)
+	n.ddlMu.RUnlock()
+	if err != nil {
 		return err
+	}
+	lsn, err := p.wait(ctx)
+	if err != nil {
+		return err
+	}
+	if lsn > 0 {
+		for {
+			cur := n.lastLSN.Load()
+			if uint64(lsn) <= cur || n.lastLSN.CompareAndSwap(cur, uint64(lsn)) {
+				break
+			}
+		}
 	}
 	return nil
 }
@@ -468,6 +449,8 @@ func (s *docService) commitTransaction(ctx context.Context, sid protocol.Session
 	}
 	s.walBatchMu.Lock()
 	defer s.walBatchMu.Unlock()
+	s.node.writeBarrier.RLock()
+	defer s.node.writeBarrier.RUnlock()
 	for _, c := range t.Cmds {
 		lower := strings.ToLower(c.Cmd)
 		if !isDocWriteCommand(lower) {
@@ -498,6 +481,8 @@ func (s *docService) executeCommand(ctx context.Context, sess *protocol.Session,
 		reply, err = s.cmdCount(ctx, db, cmd, docArgs)
 	case "distinct":
 		reply, err = s.cmdDistinct(ctx, db, cmd, docArgs)
+	case "collstats":
+		reply, err = s.cmdCollStats(ctx, db, cmd, docArgs)
 	case "delete":
 		reply, err = s.cmdDelete(ctx, db, cmd, docArgs)
 	case "update":
@@ -892,6 +877,9 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 	}
 	scanFilter := emptyFilter
 	var scanOpts doc.FindOptions
+	pushedMatch := false
+	var pushedMatchDoc core.Document
+	stageStart := 0
 	// Push a leading $match into the collection scan so secondary indexes can
 	// satisfy it instead of materializing the entire collection.
 	if len(pipelineVal.Array) > 0 && pipelineVal.Array[0].Kind == core.KindDocument {
@@ -901,12 +889,19 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 				scanFilter = f
 				scanOpts.FilterDoc = &fdoc
 				stages = stages[1:]
+				pushedMatch = true
+				pushedMatchDoc = fdoc
+				stageStart = 1
 			}
 		}
 	}
-	input, err := h.FindAll(ctx, scanFilter, scanOpts)
-	if err != nil {
-		return nil, err
+	if fields := aggregateSelectFields(scanFilter, pipelineVal.Array, stageStart); fields != nil {
+		scanOpts.SelectFields = fields
+	}
+	// A leading $match followed directly by $group consumes each row before
+	// requesting the next one, so the cursor can reuse its document buffer.
+	if len(stages) > 0 && stages[0].Kind == query.StageGroup {
+		scanOpts.ReuseDoc = true
 	}
 	opts := query.PipelineOptions{
 		Collection: coll,
@@ -921,13 +916,35 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 			}
 			return ch.FindAll(ctx, emptyFilter, doc.FindOptions{})
 		},
-		QueryID:      "agg-" + coll,
-		NowMS:        time.Now().UnixMilli(),
-		NoCloneInput: true,
+		QueryID: "agg-" + coll,
+		NowMS:   time.Now().UnixMilli(),
 	}
-	out, err := query.ExecutePipeline(ctx, stages, input, opts)
-	if err != nil {
-		return nil, err
+	var out []core.Document
+	usedIndexOnly := false
+	if pushedMatch && len(pipelineVal.Array) >= 2 && len(stages) >= 1 && stages[0].Name == "$group" {
+		if gv, ok := docArgValue(pipelineVal.Array[1].Doc, "$group"); ok && gv.Kind == core.KindDocument {
+			grouped, covered, gerr := s.tryIndexOnlyGroup(ctx, h, pushedMatchDoc, gv.Doc, stages[1:], opts)
+			if gerr != nil {
+				return nil, gerr
+			}
+			if covered {
+				out = grouped
+				usedIndexOnly = true
+			}
+		}
+	}
+	if !usedIndexOnly {
+		cur, cerr := h.Find(ctx, scanFilter, scanOpts)
+		if cerr != nil {
+			return nil, cerr
+		}
+		defer cur.Close()
+		out, err = query.ExecutePipelineStream(ctx, stages, func() (core.Document, bool, error) {
+			return cur.Next(ctx)
+		}, opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	batchSize := int64(101)
 	if cv, ok := docArgValue(docArgs, "cursor"); ok && cv.Kind == core.KindDocument {
@@ -936,6 +953,324 @@ func (s *docService) cmdAggregate(ctx context.Context, db, cmd string, docArgs c
 		}
 	}
 	return s.cursorReply(ctx, sess, db, coll, out, batchSize, false), nil
+}
+
+// aggregateSelectFields derives the set of top-level document fields needed
+// by the leading match and remaining pipeline stages so scans can skip
+// decoding large unprojected fields (for example 6 KiB content bodies). It
+// returns nil when a stage needs the whole document ($$ROOT, lookups, etc.).
+func aggregateSelectFields(filter *doc.Filter, pipeline []core.Value, start int) map[string]bool {
+	fields := map[string]bool{"_id": true}
+	add := func(path string) {
+		if path == "" || strings.HasPrefix(path, "$") {
+			return
+		}
+		if i := strings.IndexByte(path, '.'); i >= 0 {
+			path = path[:i]
+		}
+		if path != "" {
+			fields[path] = true
+		}
+	}
+	if filter != nil {
+		for _, f := range filter.Fields() {
+			add(f)
+		}
+	}
+	var walk func(v core.Value) bool
+	walk = func(v core.Value) bool {
+		switch v.Kind {
+		case core.KindString:
+			s := v.Str
+			if strings.HasPrefix(s, "$$") {
+				return false
+			}
+			if strings.HasPrefix(s, "$") {
+				add(strings.TrimPrefix(s, "$"))
+			}
+			return true
+		case core.KindArray:
+			for _, el := range v.Array {
+				if !walk(el) {
+					return false
+				}
+			}
+		case core.KindDocument:
+			for _, f := range v.Doc {
+				if !walk(f.Value) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	for i := start; i < len(pipeline); i++ {
+		sv := pipeline[i]
+		if sv.Kind != core.KindDocument {
+			return nil
+		}
+		for _, f := range sv.Doc {
+			switch f.Key {
+			case "$lookup", "$graphLookup", "$facet", "$out", "$merge", "$unionWith", "$bucket", "$bucketAuto":
+				return nil
+			case "$sort":
+				if f.Value.Kind == core.KindDocument {
+					for _, sf := range f.Value.Doc {
+						add(sf.Key)
+					}
+				}
+			}
+			if !walk(f.Value) {
+				return nil
+			}
+		}
+	}
+	return fields
+}
+
+// tryIndexOnlyGroup answers a leading-$match + $group (count/group-by-field)
+// aggregate directly from decoded index keys without fetching documents. It
+// returns covered=false whenever the pipeline or available indexes do not
+// satisfy the strict covering conditions, falling back to the streaming path.
+func (s *docService) tryIndexOnlyGroup(ctx context.Context, h *doc.CollectionHandle, matchDoc core.Document, groupDoc core.Document, rest []query.PipelineStage, opts query.PipelineOptions) ([]core.Document, bool, error) {
+	idVal, ok := docArgValue(groupDoc, "_id")
+	if !ok {
+		return nil, false, nil
+	}
+	type keyPart struct {
+		name     string
+		field    string
+		isDate   bool
+		datePath string
+		unit     string
+		binSize  int64
+	}
+	var parts []keyPart
+	singleField := ""
+	if idVal.Kind == core.KindString && len(idVal.Str) >= 2 && idVal.Str[0] == '$' {
+		groupPath := strings.TrimPrefix(idVal.Str, "$")
+		if groupPath == "" || strings.HasPrefix(groupPath, "$") {
+			return nil, false, nil
+		}
+		singleField = groupPath
+		parts = append(parts, keyPart{field: groupPath})
+	} else if idVal.Kind == core.KindDocument && len(idVal.Doc) > 0 {
+		for _, f := range idVal.Doc {
+			if f.Value.Kind == core.KindString && len(f.Value.Str) >= 2 && f.Value.Str[0] == '$' {
+				path := strings.TrimPrefix(f.Value.Str, "$")
+				if path == "" || strings.HasPrefix(path, "$") {
+					return nil, false, nil
+				}
+				parts = append(parts, keyPart{name: f.Key, field: path})
+				continue
+			}
+			if f.Value.Kind == core.KindDocument && len(f.Value.Doc) == 1 && strings.EqualFold(f.Value.Doc[0].Key, "$dateTrunc") {
+				arg := f.Value.Doc[0].Value
+				if arg.Kind != core.KindDocument {
+					return nil, false, nil
+				}
+				dv, ok := docArgValue(arg.Doc, "date")
+				if !ok || dv.Kind != core.KindString || len(dv.Str) < 2 || dv.Str[0] != '$' {
+					return nil, false, nil
+				}
+				uv, ok := docArgValue(arg.Doc, "unit")
+				if !ok || uv.Kind != core.KindString {
+					return nil, false, nil
+				}
+				bin := int64(1)
+				if bv, ok := docArgValue(arg.Doc, "binSize"); ok {
+					n, nok := numericFloatValue(bv)
+					if !nok || n < 1 {
+						return nil, false, nil
+					}
+					bin = int64(n)
+				}
+				unit := strings.ToLower(uv.Str)
+				switch unit {
+				case "second", "minute", "hour", "day":
+				default:
+					return nil, false, nil
+				}
+				parts = append(parts, keyPart{
+					name: f.Key, isDate: true, datePath: strings.TrimPrefix(dv.Str, "$"),
+					unit: unit, binSize: bin,
+				})
+				continue
+			}
+			return nil, false, nil
+		}
+	} else {
+		return nil, false, nil
+	}
+	type accOut struct {
+		name     string
+		constant bool
+	}
+	var accs []accOut
+	for _, f := range groupDoc {
+		if f.Key == "_id" {
+			continue
+		}
+		if f.Value.Kind != core.KindDocument || len(f.Value.Doc) != 1 {
+			return nil, false, nil
+		}
+		op := f.Value.Doc[0].Key
+		arg := f.Value.Doc[0].Value
+		switch strings.ToLower(op) {
+		case "$sum":
+			if arg.IsNumber() {
+				fv, _ := numericFloatValue(arg)
+				if fv != 1 {
+					return nil, false, nil
+				}
+				accs = append(accs, accOut{name: f.Key, constant: true})
+			} else {
+				return nil, false, nil
+			}
+		case "$count":
+			if arg.Kind == core.KindDocument && len(arg.Doc) == 0 {
+				accs = append(accs, accOut{name: f.Key, constant: true})
+			} else {
+				return nil, false, nil
+			}
+		default:
+			return nil, false, nil
+		}
+	}
+	var required []string
+	for _, part := range parts {
+		if part.isDate {
+			required = append(required, part.datePath)
+		} else {
+			required = append(required, part.field)
+		}
+	}
+	info, rows, covered, err := h.ScanCoveredIndex(ctx, matchDoc, required)
+	if err != nil || !covered {
+		return nil, false, err
+	}
+	keyPos := make(map[string]int, len(info.Keys))
+	for i, k := range info.Keys {
+		keyPos[k.Path] = i
+	}
+	for _, part := range parts {
+		path := part.field
+		if part.isDate {
+			path = part.datePath
+		}
+		if _, ok := keyPos[path]; !ok {
+			return nil, false, nil
+		}
+	}
+	truncateTS := func(v core.Value, unit string, bin int64) (core.Value, bool) {
+		if v.Kind != core.KindDateTime {
+			return core.Value{}, false
+		}
+		step := int64(60000)
+		switch unit {
+		case "second":
+			step = 1000
+		case "minute":
+			step = 60000
+		case "hour":
+			step = 3600000
+		case "day":
+			step = 86400000
+		}
+		step *= bin
+		if step <= 0 {
+			return core.Value{}, false
+		}
+		ms := v.TimeMs
+		rem := ms % step
+		if rem < 0 {
+			rem += step
+		}
+		return core.Value{Kind: core.KindDateTime, TimeMs: ms - rem}, true
+	}
+	type grp struct {
+		key   core.Value
+		count int64
+	}
+	var groups []*grp
+	buckets := make(map[uint64][]*grp)
+	for _, row := range rows {
+		var kv core.Value
+		if singleField != "" {
+			kv = row[keyPos[singleField]]
+			if kv.Kind == core.KindArray {
+				return nil, false, nil
+			}
+		} else {
+			doc := make(core.Document, 0, len(parts))
+			for _, part := range parts {
+				if part.isDate {
+					ts := row[keyPos[part.datePath]]
+					bucket, ok := truncateTS(ts, part.unit, part.binSize)
+					if !ok {
+						return nil, false, nil
+					}
+					doc = append(doc, core.Field{Key: part.name, Value: bucket})
+				} else {
+					v := row[keyPos[part.field]]
+					if v.Kind == core.KindArray {
+						return nil, false, nil
+					}
+					doc = append(doc, core.Field{Key: part.name, Value: v})
+				}
+			}
+			kv = core.Value{Kind: core.KindDocument, Doc: doc}
+		}
+		hsh := core.HashValue(kv)
+		var found *grp
+		for _, g := range buckets[hsh] {
+			if core.EqualBSON(g.key, kv) {
+				found = g
+				break
+			}
+		}
+		if found == nil {
+			found = &grp{key: kv.Clone()}
+			buckets[hsh] = append(buckets[hsh], found)
+			groups = append(groups, found)
+		}
+		found.count++
+	}
+	sort.Slice(groups, func(i, j int) bool { return core.CompareBSON(groups[i].key, groups[j].key) < 0 })
+	out := make([]core.Document, 0, len(groups))
+	for _, g := range groups {
+		doc := core.Document{{Key: "_id", Value: g.key}}
+		for _, a := range accs {
+			var v core.Value
+			if g.count >= math.MinInt32 && g.count <= math.MaxInt32 {
+				v = core.Value{Kind: core.KindInt32, Int32: int32(g.count)}
+			} else {
+				v = core.Value{Kind: core.KindInt64, Int64: g.count}
+			}
+			doc = append(doc, core.Field{Key: a.name, Value: v})
+		}
+		out = append(out, doc)
+	}
+	if len(rest) > 0 {
+		rest = append([]query.PipelineStage(nil), rest...)
+		out, err = query.ExecutePipeline(ctx, rest, out, opts)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return out, true, nil
+}
+
+func numericFloatValue(v core.Value) (float64, bool) {
+	switch v.Kind {
+	case core.KindInt32:
+		return float64(v.Int32), true
+	case core.KindInt64:
+		return float64(v.Int64), true
+	case core.KindDouble:
+		return v.Double, true
+	}
+	return 0, false
 }
 
 func (s *docService) cmdCount(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
@@ -1059,6 +1394,46 @@ func (s *docService) cmdUpdate(ctx context.Context, db, cmd string, docArgs core
 	return okReply(fields...), nil
 }
 
+func (s *docService) cmdCollStats(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
+	coll, ok := docArgString(docArgs, cmd)
+	if !ok || coll == "" {
+		coll, ok = docArgString(docArgs, "collStats")
+	}
+	if !ok || coll == "" {
+		return nil, core.Newf(core.KindValidation, "collStats requires collection name")
+	}
+	h, err := s.handle(ctx, db, coll)
+	if err != nil {
+		return nil, err
+	}
+	count, _ := h.EstimatedDocumentCount(ctx)
+	var disk int64
+	if dir, derr := s.node.Disk.CollectionDir(db + "." + coll); derr == nil {
+		disk = dirBytes(dir)
+	}
+	return okReply(
+		core.Field{Key: "ns", Value: core.Value{Kind: core.KindString, Str: db + "." + coll}},
+		core.Field{Key: "count", Value: core.Value{Kind: core.KindInt64, Int64: int64(count)}},
+		core.Field{Key: "size", Value: core.Value{Kind: core.KindInt64, Int64: disk}},
+		core.Field{Key: "storageSize", Value: core.Value{Kind: core.KindInt64, Int64: disk}},
+		core.Field{Key: "totalIndexSize", Value: core.Value{Kind: core.KindInt64, Int64: 0}},
+	), nil
+}
+
+func dirBytes(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
 func (s *docService) cmdDrop(ctx context.Context, db, cmd string, docArgs core.Document) (core.Document, error) {
 	coll, ok := docArgString(docArgs, cmd)
 	if !ok || coll == "" {
@@ -1070,12 +1445,14 @@ func (s *docService) cmdDrop(ctx context.Context, db, cmd string, docArgs core.D
 	delete(s.managers, key)
 	delete(s.ids, key)
 	s.mu.Unlock()
-	if err := s.node.Catalog.DropCollection(db, coll); err != nil && !core.IsKind(err, core.KindNotFound) {
-		return nil, err
-	} else if err == nil {
-		if rerr := s.node.reopenWAL(); rerr != nil {
-			return nil, rerr
+	if err := s.node.runCatalogDDL(func() error {
+		err := s.node.Catalog.DropCollection(db, coll)
+		if core.IsKind(err, core.KindNotFound) {
+			return nil
 		}
+		return err
+	}); err != nil {
+		return nil, err
 	}
 	if err := s.node.Disk.DropCollection(key); err != nil && !core.IsKind(err, core.KindNotFound) {
 		return nil, err
@@ -1212,6 +1589,16 @@ func indexSpecFromDocument(d core.Document) (index.IndexSpec, error) {
 	}
 	if v, ok := docArgValue(d, "hidden"); ok && v.Kind == core.KindBool {
 		spec.Hidden = v.Bool
+	}
+	if v, ok := docArgValue(d, "partialFilterExpression"); ok {
+		if v.Kind != core.KindDocument {
+			return index.IndexSpec{}, core.Newf(core.KindValidation, "partialFilterExpression must be a document")
+		}
+		raw, perr := codec.ToExtendedJSON(v.Doc)
+		if perr != nil {
+			return index.IndexSpec{}, core.Wrap(core.KindValidation, perr, "encode partialFilterExpression")
+		}
+		spec.PartialFilter = raw
 	}
 	if secs, ok := docArgInt64(d, "expireAfterSeconds"); ok {
 		spec.ExpireAfterSecs = &secs

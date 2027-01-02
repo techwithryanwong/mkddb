@@ -31,6 +31,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,6 +43,7 @@ var walIndexCounter atomic.Uint64
 
 // WAL is a node-level log. Its owner serializes appends, syncs and retention.
 type WAL struct {
+	mu           sync.Mutex
 	dir          string
 	vfs          storage.VFS
 	segmentBytes int64
@@ -121,6 +123,12 @@ func Open(dataDir string, options Options) (*WAL, error) {
 }
 
 func (w *WAL) Append(r *Record) (lsn core.LSN, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.appendLocked(r)
+}
+
+func (w *WAL) appendLocked(r *Record) (lsn core.LSN, err error) {
 	start := time.Now()
 	if w.metrics != nil {
 		var size uint64
@@ -148,7 +156,7 @@ func (w *WAL) Append(r *Record) (lsn core.LSN, err error) {
 		if w.active.ID == math.MaxUint64 {
 			return 0, core.Newf(core.KindValidation, "WAL segment IDs exhausted")
 		}
-		if err := w.Sync(); err != nil {
+		if err := w.syncLocked(); err != nil {
 			return 0, err
 		}
 		next, nerr := openSegment(w.vfs, w.dir, w.active.ID+1, w.active.nextLSN, true, false)
@@ -171,7 +179,119 @@ func (w *WAL) Append(r *Record) (lsn core.LSN, err error) {
 	return lsn, err
 }
 
+// AppendBatch appends records with one WriteAt per contiguous run that fits in
+// the active segment. Used by group commit so a large InsertMany does not pay
+// one write syscall per document.
+func (w *WAL) AppendBatch(records []*Record) ([]core.LSN, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lsns := make([]core.LSN, len(records))
+	idx := 0
+	var buf []byte
+	bufRecords := 0
+	flush := func() error {
+		if len(buf) == 0 {
+			return nil
+		}
+		startSize := w.active.size
+		if err := writeWAL(w.active.file, buf, startSize); err != nil {
+			if truncErr := w.active.file.Truncate(startSize); truncErr != nil {
+				w.active.failed = errors.Join(err, storage.MapStorageError(truncErr))
+			}
+			return err
+		}
+		w.active.size += int64(len(buf))
+		w.active.nextLSN += core.LSN(bufRecords)
+		w.segments[len(w.segments)-1] = w.active.info()
+		buf = buf[:0]
+		bufRecords = 0
+		return nil
+	}
+	rotate := func() error {
+		if w.active.ID == math.MaxUint64 {
+			return core.Newf(core.KindValidation, "WAL segment IDs exhausted")
+		}
+		if err := w.syncLocked(); err != nil {
+			return err
+		}
+		next, nerr := openSegment(w.vfs, w.dir, w.active.ID+1, w.active.nextLSN, true, false)
+		if nerr != nil {
+			return nerr
+		}
+		closeErr := w.active.Close()
+		w.active = next
+		w.segments = append(w.segments, next.info())
+		w.indexDirty.Store(true)
+		if err := errors.Join(closeErr, w.writeIndex()); err != nil {
+			return err
+		}
+		w.indexDirty.Store(false)
+		return nil
+	}
+	for idx < len(records) {
+		if w.active == nil {
+			return lsns, os.ErrClosed
+		}
+		chunkStart := idx
+		// Build frames for as many records as fit in the active segment.
+		for idx < len(records) {
+			r := records[idx]
+			if r == nil || r.Type > RecCheckpoint || len(r.Payload) > MaxFramePayload-recordCommonHeaderSize || w.active.nextLSN+core.LSN(bufRecords) == math.MaxUint64 {
+				return lsns, core.Newf(core.KindValidation, "invalid WAL record or exhausted LSN")
+			}
+			probe := *r
+			probe.LSN = w.active.nextLSN + core.LSN(bufRecords)
+			frame := probe.EncodeFrame()
+			if frame == nil {
+				return lsns, core.Newf(core.KindValidation, "invalid WAL record")
+			}
+			if w.active.size+int64(len(buf)) > segmentHeaderSize && int64(len(frame)) > w.segmentBytes-(w.active.size+int64(len(buf))) {
+				if bufRecords == 0 {
+					if err := rotate(); err != nil {
+						return lsns, err
+					}
+					continue
+				}
+				break
+			}
+			r.LSN = probe.LSN
+			lsns[idx] = probe.LSN
+			buf = append(buf, frame...)
+			bufRecords++
+			idx++
+			if w.active.size+int64(len(buf)) >= w.segmentBytes {
+				break
+			}
+		}
+		if idx == chunkStart {
+			// Only possible when rotation happened; loop retries.
+			continue
+		}
+		if err := flush(); err != nil {
+			return lsns, err
+		}
+		if idx < len(records) && w.active.size > segmentHeaderSize {
+			probeSize := int64(FrameHeaderSize + recordCommonHeaderSize + len(records[idx].Payload))
+			if probeSize > w.segmentBytes-w.active.size {
+				if err := rotate(); err != nil {
+					return lsns, err
+				}
+			}
+		}
+	}
+	return lsns, nil
+}
+
 func (w *WAL) Sync() (err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.syncLocked()
+}
+
+func (w *WAL) syncLocked() (err error) {
 	start := time.Now()
 	if w.metrics != nil {
 		defer func() {
@@ -196,10 +316,12 @@ func (w *WAL) Sync() (err error) {
 }
 
 func (w *WAL) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.active == nil {
 		return nil
 	}
-	err := errors.Join(w.Sync(), w.active.Close())
+	err := errors.Join(w.syncLocked(), w.active.Close())
 	w.active = nil
 	return err
 }
@@ -232,6 +354,8 @@ func (w *WAL) writeIndex() error {
 // DeleteThrough removes sealed segments covered by a durable checkpoint. The
 // active segment stays on disk to retain the LSN high-water mark.
 func (w *WAL) DeleteThrough(checkpoint core.LSN) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.active == nil {
 		return os.ErrClosed
 	}
@@ -262,7 +386,10 @@ type Iterator struct {
 // Iterator returns an inclusive view of frames from sinceLSN. Close it before
 // deleting segments it may still need.
 func (w *WAL) Iterator(sinceLSN core.LSN) *Iterator {
-	return &Iterator{vfs: w.vfs, dir: w.dir, segments: append([]SegmentInfo(nil), w.segments...), since: sinceLSN}
+	w.mu.Lock()
+	segs := append([]SegmentInfo(nil), w.segments...)
+	w.mu.Unlock()
+	return &Iterator{vfs: w.vfs, dir: w.dir, segments: segs, since: sinceLSN}
 }
 
 func (it *Iterator) Next() (*Record, error) {

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 )
@@ -469,6 +470,20 @@ func bsonCorrupt(format string, args ...any) error {
 	return core.Newf(core.KindCorrupt, "BSON: "+format, args...)
 }
 
+func readCStringRaw(b []byte, pos int, end int) (int, int, error) {
+	start := pos
+	for pos < end && b[pos] != 0 {
+		pos++
+	}
+	if pos >= end {
+		return 0, 0, bsonCorrupt("unterminated cstring at offset %d", start)
+	}
+	if !utf8.Valid(b[start:pos]) {
+		return 0, 0, bsonCorrupt("cstring at offset %d is not valid UTF-8", start)
+	}
+	return start, pos + 1, nil
+}
+
 func readCString(b []byte, pos int, end int) (string, int, error) {
 	start := pos
 	for pos < end && b[pos] != 0 {
@@ -761,4 +776,206 @@ func DecodeBSONField(b []byte, field string) (core.Value, bool, error) {
 		pos = next
 	}
 	return selected, found, nil
+}
+
+// DecodeBSONProjection decodes only the listed top-level fields (plus _id when
+// present), validating the document structure and skipping other values
+// without copying strings or binary payloads. Callers pass nil to decode the
+// full document.
+func DecodeBSONProjection(b []byte, fields map[string]bool) (core.Document, error) {
+	return DecodeBSONProjectionInto(b, fields, nil)
+}
+
+// DecodeBSONProjectionInto is DecodeBSONProjection reusing doc's backing array
+// when non-nil. The returned document is overwritten on the next call.
+func DecodeBSONProjectionInto(b []byte, fields map[string]bool, doc core.Document) (core.Document, error) {
+	if len(fields) == 0 {
+		return DecodeBSON(b)
+	}
+	if len(b) < 5 {
+		return nil, bsonCorrupt("document too short: %d bytes", len(b))
+	}
+	declared := int32(binary.LittleEndian.Uint32(b[0:4]))
+	if declared < 5 {
+		return nil, bsonCorrupt("invalid document length %d", declared)
+	}
+	if int64(declared) > int64(MaxBSONBytes) {
+		return nil, core.Newf(core.KindValidation, "BSON document length %d exceeds limit %d", declared, MaxBSONBytes)
+	}
+	if int64(declared) > int64(len(b)) {
+		return nil, bsonCorrupt("document length %d exceeds available bytes %d", declared, len(b))
+	}
+	if int(declared) != len(b) {
+		return nil, bsonCorrupt("trailing garbage after document: declared %d, available %d", declared, len(b))
+	}
+	end := int(declared) - 1
+	if b[end] != 0 {
+		return nil, bsonCorrupt("document missing terminator byte")
+	}
+	pos := 4
+	if doc == nil {
+		doc = make(core.Document, 0, len(fields)+1)
+	} else {
+		doc = doc[:0]
+	}
+	for pos < end {
+		typ := b[pos]
+		pos++
+		if typ == 0 {
+			return nil, bsonCorrupt("premature terminator at offset %d", pos-1)
+		}
+		keyStart, next, err := readCStringRaw(b, pos, end)
+		if err != nil {
+			return nil, err
+		}
+		rawKey := b[keyStart : next-1]
+		var keyLookup string
+		if len(rawKey) > 0 {
+			keyLookup = unsafe.String(&rawKey[0], len(rawKey))
+		}
+		if err := core.ValidateFieldName(keyLookup); err != nil {
+			return nil, core.Wrap(core.KindCorrupt, err, "BSON invalid field name")
+		}
+		pos = next
+		if fields[keyLookup] || keyLookup == "_id" {
+			val, npos, err := decodeValue(b, pos, end, typ, 0, MaxBSONBytes)
+			if err != nil {
+				return nil, err
+			}
+			pos = npos
+			doc = append(doc, core.Field{Key: string(rawKey), Value: val})
+		} else {
+			npos, err := skipBSONValue(b, pos, end, typ, 0)
+			if err != nil {
+				return nil, err
+			}
+			pos = npos
+		}
+	}
+	if pos != end {
+		return nil, bsonCorrupt("document element overruns terminator")
+	}
+	return doc, nil
+}
+
+func skipBSONValue(b []byte, pos, end int, typ byte, depth int) (int, error) {
+	if depth > core.MaxBSONNestingDepth {
+		return 0, core.Newf(core.KindValidation, "BSON nesting depth exceeds limit %d", core.MaxBSONNestingDepth)
+	}
+	need := func(n int) error {
+		if n < 0 || pos+n > end {
+			return bsonCorrupt("element type 0x%02x truncated: need %d bytes at offset %d", typ, n, pos)
+		}
+		return nil
+	}
+	switch typ {
+	case bsonDouble, bsonDateTime, bsonTimestamp, bsonInt64:
+		if err := need(8); err != nil {
+			return 0, err
+		}
+		return pos + 8, nil
+	case bsonInt32:
+		if err := need(4); err != nil {
+			return 0, err
+		}
+		return pos + 4, nil
+	case bsonDecimal128:
+		if err := need(16); err != nil {
+			return 0, err
+		}
+		return pos + 16, nil
+	case bsonObjectID:
+		if err := need(12); err != nil {
+			return 0, err
+		}
+		return pos + 12, nil
+	case bsonBool:
+		if err := need(1); err != nil {
+			return 0, err
+		}
+		if b[pos] > 1 {
+			return 0, bsonCorrupt("invalid boolean value 0x%02x", b[pos])
+		}
+		return pos + 1, nil
+	case bsonNull, bsonMinKey, bsonMaxKey:
+		return pos, nil
+	case bsonString:
+		if err := need(4); err != nil {
+			return 0, err
+		}
+		n := int32(binary.LittleEndian.Uint32(b[pos : pos+4]))
+		if n < 1 {
+			return 0, bsonCorrupt("invalid string length %d", n)
+		}
+		if int64(pos)+4+int64(n) > int64(end) {
+			return 0, bsonCorrupt("string length %d exceeds remaining bytes", n)
+		}
+		raw := b[pos+4 : pos+4+int(n)]
+		if raw[len(raw)-1] != 0 {
+			return 0, bsonCorrupt("string missing NUL terminator")
+		}
+		if !utf8.Valid(raw[:len(raw)-1]) {
+			return 0, bsonCorrupt("string is not valid UTF-8")
+		}
+		return pos + 4 + int(n), nil
+	case bsonDocument, bsonArray:
+		if err := need(4); err != nil {
+			return 0, err
+		}
+		n := int32(binary.LittleEndian.Uint32(b[pos : pos+4]))
+		if n < 5 {
+			return 0, bsonCorrupt("invalid nested document length %d", n)
+		}
+		if pos+int(n) > end {
+			return 0, bsonCorrupt("nested document length %d exceeds remaining bytes", n)
+		}
+		subEnd := pos + int(n) - 1
+		if b[subEnd] != 0 {
+			return 0, bsonCorrupt("nested document missing terminator byte")
+		}
+		subPos := pos + 4
+		for subPos < subEnd {
+			t := b[subPos]
+			subPos++
+			if t == 0 {
+				return 0, bsonCorrupt("premature terminator at offset %d", subPos-1)
+			}
+			_, next, err := readCStringRaw(b, subPos, subEnd)
+			if err != nil {
+				return 0, err
+			}
+			next, err = skipBSONValue(b, next, subEnd, t, depth+1)
+			if err != nil {
+				return 0, err
+			}
+			subPos = next
+		}
+		return pos + int(n), nil
+	case bsonBinary:
+		if err := need(5); err != nil {
+			return 0, err
+		}
+		n := int32(binary.LittleEndian.Uint32(b[pos : pos+4]))
+		if n < 0 {
+			return 0, bsonCorrupt("negative binary length %d", n)
+		}
+		if int64(pos)+5+int64(n) > int64(end) {
+			return 0, bsonCorrupt("binary length %d exceeds remaining bytes", n)
+		}
+		return pos + 5 + int(n), nil
+	case bsonRegex:
+		_, p1, err := readCStringRaw(b, pos, end)
+		if err != nil {
+			return 0, err
+		}
+		_, p2, err := readCStringRaw(b, p1, end)
+		if err != nil {
+			return 0, err
+		}
+		return p2, nil
+	case bsonUndefined, bsonDBPointer, bsonCode, bsonSymbol, bsonCodeWithScope:
+		return 0, core.Newf(core.KindValidation, "BSON deprecated/unsupported type 0x%02x", typ)
+	default:
+		return 0, bsonCorrupt("unknown element type 0x%02x at offset %d", typ, pos)
+	}
 }

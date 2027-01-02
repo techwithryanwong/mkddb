@@ -1,0 +1,361 @@
+{
+  "generated_at": "2027-01-02T00:07:59Z",
+  "environment": {
+    "concurrency": "1",
+    "cpus": "16",
+    "deployment": "container",
+    "durability": "balanced",
+    "duration_s": "34.059358",
+    "fsync_p50_ms": "19.637",
+    "fsync_p99_ms": "19.715",
+    "go_version": "go1.26.3",
+    "goarch": "amd64",
+    "gogc": "400",
+    "gomaxprocs": "16",
+    "gomemlimit": "8GiB",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "mix": "balanced_observability",
+    "offered_ops_per_sec": "29.361",
+    "runs": "1000",
+    "scale": "0.04",
+    "server_disk_bytes": "57303040",
+    "server_rss_bytes": "1394577408",
+    "server_version": "7.0.32",
+    "uri": "mongodb://127.0.0.1:27017/?replicaSet=rs0",
+    "warmup": "50",
+    "workload": "logging_analytics"
+  },
+  "results": [
+    {
+      "name": "alert_window_error_count",
+      "n": 3,
+      "metrics": {
+        "mean_ms": 0.85,
+        "offered_ops_per_sec": 0.08808151981488686,
+        "ops_per_sec": 1176.345111423409,
+        "p50_ms": 0.892,
+        "p95_ms": 0.892,
+        "p99_ms": 0.892,
+        "rows": 1
+      },
+      "passed": true
+    },
+    {
+      "name": "audit_actor_search",
+      "n": 21,
+      "metrics": {
+        "mean_ms": 0.9790000000000001,
+        "offered_ops_per_sec": 0.616570638704208,
+        "ops_per_sec": 1021.4479257821774,
+        "p50_ms": 0.988,
+        "p95_ms": 2.028,
+        "p99_ms": 2.028,
+        "rows": 1000
+      },
+      "passed": true
+    },
+    {
+      "name": "audit_failures_by_action",
+      "n": 24,
+      "metrics": {
+        "mean_ms": 11.820291666666668,
+        "offered_ops_per_sec": 0.7046521585190949,
+        "ops_per_sec": 84.60014590564164,
+        "p50_ms": 11.488,
+        "p95_ms": 14.942,
+        "p99_ms": 15.134,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "error_message_regex_search",
+      "n": 15,
+      "metrics": {
+        "mean_ms": 11.199533333333333,
+        "offered_ops_per_sec": 0.44040759907443433,
+        "ops_per_sec": 89.2889658922222,
+        "p50_ms": 10.437,
+        "p95_ms": 17.817,
+        "p99_ms": 17.817,
+        "rows": 45
+      },
+      "passed": true
+    },
+    {
+      "name": "error_rate_per_minute",
+      "n": 41,
+      "metrics": {
+        "mean_ms": 6.0824390243902435,
+        "offered_ops_per_sec": 1.2037807708034538,
+        "ops_per_sec": 164.40735671112915,
+        "p50_ms": 3.181,
+        "p95_ms": 10.217,
+        "p99_ms": 29.562,
+        "rows": 15203
+      },
+      "passed": true
+    },
+    {
+      "name": "fulltext_error_search",
+      "n": 17,
+      "metrics": {
+        "mean_ms": 14.87070588235294,
+        "offered_ops_per_sec": 0.4991286122843589,
+        "ops_per_sec": 67.24607972265628,
+        "p50_ms": 14.521,
+        "p95_ms": 21.358,
+        "p99_ms": 21.358,
+        "rows": 209
+      },
+      "passed": true
+    },
+    {
+      "name": "host_metric_range_query",
+      "n": 38,
+      "metrics": {
+        "mean_ms": 2.2966052631578946,
+        "offered_ops_per_sec": 1.115699250988567,
+        "ops_per_sec": 435.4233984938338,
+        "p50_ms": 0.708,
+        "p95_ms": 9.622,
+        "p99_ms": 12.119,
+        "rows": 946
+      },
+      "passed": true
+    },
+    {
+      "name": "http_latency_percentiles_by_endpoint",
+      "n": 56,
+      "metrics": {
+        "mean_ms": 10.371589285714284,
+        "offered_ops_per_sec": 1.6441883698778883,
+        "ops_per_sec": 96.41721231878853,
+        "p50_ms": 7.548,
+        "p95_ms": 20.926,
+        "p99_ms": 26.114,
+        "rows": 56
+      },
+      "passed": true
+    },
+    {
+      "name": "ingest_audit_batch",
+      "n": 31,
+      "metrics": {
+        "mean_ms": 23.453838709677417,
+        "offered_ops_per_sec": 0.9101757047538309,
+        "ops_per_sec": 42.63689705332897,
+        "p50_ms": 23.401,
+        "p95_ms": 25.305,
+        "p99_ms": 25.309,
+        "rows": 3100
+      },
+      "passed": true
+    },
+    {
+      "name": "ingest_events_batch",
+      "n": 196,
+      "metrics": {
+        "mean_ms": 36.884974489795916,
+        "offered_ops_per_sec": 5.754659294572608,
+        "ops_per_sec": 27.111310281124556,
+        "p50_ms": 35.289,
+        "p95_ms": 46.289,
+        "p99_ms": 58.42,
+        "rows": 98000
+      },
+      "passed": true
+    },
+    {
+      "name": "ingest_events_single",
+      "n": 57,
+      "metrics": {
+        "mean_ms": 21.941438596491228,
+        "offered_ops_per_sec": 1.6735488764828506,
+        "ops_per_sec": 45.57585209052835,
+        "p50_ms": 20.993,
+        "p95_ms": 22.473,
+        "p99_ms": 38.46,
+        "rows": 57
+      },
+      "passed": true
+    },
+    {
+      "name": "ingest_metrics_batch",
+      "n": 121,
+      "metrics": {
+        "mean_ms": 114.49009917355372,
+        "offered_ops_per_sec": 3.552621299200437,
+        "ops_per_sec": 8.734379680267272,
+        "p50_ms": 107.788,
+        "p95_ms": 146.324,
+        "p99_ms": 151.177,
+        "rows": 605000
+      },
+      "passed": true
+    },
+    {
+      "name": "ingest_spans_batch",
+      "n": 75,
+      "metrics": {
+        "mean_ms": 31.966053333333335,
+        "offered_ops_per_sec": 2.2020379953721716,
+        "ops_per_sec": 31.28318580309432,
+        "p50_ms": 31.841,
+        "p95_ms": 36.057,
+        "p99_ms": 37.718,
+        "rows": 37500
+      },
+      "passed": true
+    },
+    {
+      "name": "list_services_and_loggers",
+      "n": 21,
+      "metrics": {
+        "mean_ms": 51.30866666666667,
+        "offered_ops_per_sec": 0.616570638704208,
+        "ops_per_sec": 19.4898719070861,
+        "p50_ms": 45.546,
+        "p95_ms": 69.369,
+        "p99_ms": 69.369,
+        "rows": 121785
+      },
+      "passed": true
+    },
+    {
+      "name": "metric_dashboard_1h_avg_max",
+      "n": 38,
+      "metrics": {
+        "mean_ms": 72.97005263157895,
+        "offered_ops_per_sec": 1.115699250988567,
+        "ops_per_sec": 13.704247821380006,
+        "p50_ms": 24.995,
+        "p95_ms": 281.92,
+        "p99_ms": 293.226,
+        "rows": 196
+      },
+      "passed": true
+    },
+    {
+      "name": "mix_summary",
+      "n": 1000,
+      "metrics": {
+        "error_ops": 0,
+        "fsync_p50_ms": 19.637,
+        "fsync_p99_ms": 19.715,
+        "measured_ops": 1000,
+        "measured_wall_seconds": 34.059357812,
+        "offered_ops_per_sec": 29.36050660496229,
+        "server_disk_bytes": 57303040,
+        "server_rss_bytes": 1394577408,
+        "skipped_ops": 7
+      },
+      "passed": true
+    },
+    {
+      "name": "recent_errors_by_service",
+      "n": 50,
+      "metrics": {
+        "mean_ms": 0.7608799999999999,
+        "offered_ops_per_sec": 1.4680253302481145,
+        "ops_per_sec": 1314.2590881475935,
+        "p50_ms": 0.706,
+        "p95_ms": 1.096,
+        "p99_ms": 1.209,
+        "rows": 234
+      },
+      "passed": true
+    },
+    {
+      "name": "request_volume_per_hour_by_service",
+      "n": 35,
+      "metrics": {
+        "mean_ms": 71.44554285714285,
+        "offered_ops_per_sec": 1.02761773117368,
+        "ops_per_sec": 13.996669587648972,
+        "p50_ms": 67.021,
+        "p95_ms": 98.934,
+        "p99_ms": 106.921,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "retention_expiry_sweep",
+      "passed": true,
+      "skipped": true,
+      "skip_reason": "operation not supported by this adapter"
+    },
+    {
+      "name": "service_log_tail",
+      "n": 42,
+      "metrics": {
+        "mean_ms": 2.5943809523809525,
+        "offered_ops_per_sec": 1.233141277408416,
+        "ops_per_sec": 385.44591466976317,
+        "p50_ms": 2.5,
+        "p95_ms": 3.316,
+        "p99_ms": 3.935,
+        "rows": 8400
+      },
+      "passed": true
+    },
+    {
+      "name": "slowest_operations_by_service",
+      "n": 27,
+      "metrics": {
+        "mean_ms": 0.9412592592592594,
+        "offered_ops_per_sec": 0.7927336783339818,
+        "ops_per_sec": 1062.3760315376162,
+        "p50_ms": 0.747,
+        "p95_ms": 1.2,
+        "p99_ms": 2.006,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "top_error_types",
+      "n": 35,
+      "metrics": {
+        "mean_ms": 8.81702857142857,
+        "offered_ops_per_sec": 1.02761773117368,
+        "ops_per_sec": 113.41685929818115,
+        "p50_ms": 4.308,
+        "p95_ms": 24.849,
+        "p99_ms": 28.135,
+        "rows": 700
+      },
+      "passed": true
+    },
+    {
+      "name": "trace_events_lookup",
+      "n": 25,
+      "metrics": {
+        "mean_ms": 0.53296,
+        "offered_ops_per_sec": 0.7340126651240573,
+        "ops_per_sec": 1876.2570922518087,
+        "p50_ms": 0.508,
+        "p95_ms": 0.742,
+        "p99_ms": 0.743,
+        "rows": 8
+      },
+      "passed": true
+    },
+    {
+      "name": "trace_spans_lookup",
+      "n": 25,
+      "metrics": {
+        "mean_ms": 0.4242,
+        "offered_ops_per_sec": 0.7340126651240573,
+        "ops_per_sec": 2357.175217791204,
+        "p50_ms": 0.433,
+        "p95_ms": 0.622,
+        "p99_ms": 0.634,
+        "rows": 1
+      },
+      "passed": true
+    }
+  ]
+}

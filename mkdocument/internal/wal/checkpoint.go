@@ -332,6 +332,8 @@ func (w *WAL) LastLSN() core.LSN {
 	if w == nil {
 		return 0
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.active != nil {
 		if w.active.nextLSN == 0 {
 			return 0
@@ -349,6 +351,8 @@ func (w *WAL) SizeBytes() int64 {
 	if w == nil {
 		return 0
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	var total int64
 	for _, s := range w.segments {
 		total += s.Size

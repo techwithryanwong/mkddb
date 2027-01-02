@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
@@ -39,6 +40,8 @@ import (
 // the Committer seam and calls these methods with explicit versions in commit
 // order.
 
+var putSlotBufPool = sync.Pool{New: func() any { b := make([]byte, 32768); return &b }}
+
 // GetDoc returns the version of id visible at snapshot.
 func (d *DiskEngine) GetDoc(coll string, id core.DocID, snapshot SnapshotTS) (DocRecord, bool, error) {
 	start := time.Now()
@@ -64,6 +67,61 @@ func (d *DiskEngine) GetDoc(coll string, id core.DocID, snapshot SnapshotTS) (Do
 	return d.getDocLocked(cp, id, snapshot)
 }
 
+// GetDocInto reads a document using caller-owned buffers where possible. The
+// returned record's Bytes alias dst until the next call with that buffer.
+func (d *DiskEngine) GetDocInto(coll string, id core.DocID, snapshot SnapshotTS, dst, scratch []byte) (DocRecord, bool, error) {
+	if id == 0 {
+		return DocRecord{}, false, nil
+	}
+	cp, err := d.getCollection(coll)
+	if err != nil {
+		return DocRecord{}, false, err
+	}
+	cp.mu.RLock()
+	defer cp.mu.RUnlock()
+	if cp.closed {
+		return DocRecord{}, false, core.Newf(core.KindNotFound, "collection %q is closed", coll).WithCollection(coll)
+	}
+	if cp.locator == nil || cp.history == nil {
+		return DocRecord{}, false, core.Newf(core.KindInternal, "collection %q handle is not initialized", cp.name).WithCollection(cp.name)
+	}
+	loc, ok, err := cp.locator.Lookup(id)
+	if err != nil {
+		return DocRecord{}, false, err
+	}
+	if !ok || loc.Tier != TierHot {
+		rec, found, herr := d.getDocLocked(cp, id, snapshot)
+		return rec, found, herr
+	}
+	cp.hotMu.RLock()
+	tier, ok := cp.hot[loc.ClassBytes]
+	cp.hotMu.RUnlock()
+	if !ok {
+		rec, found, herr := d.getDocLocked(cp, id, snapshot)
+		return rec, found, herr
+	}
+	header, n, live, err := tier.ReadSlotIntoWithHeader(loc.Slot, dst, scratch)
+	if err != nil {
+		return DocRecord{}, false, err
+	}
+	switch header.Status {
+	case SlotLive:
+		if header.Version <= uint64(snapshot) && live {
+			return DocRecord{DocID: id, Version: header.Version, Bytes: dst[:n]}, true, nil
+		}
+	case SlotTombstone:
+		if header.Version <= uint64(snapshot) {
+			return DocRecord{DocID: id, Version: header.Version, Deleted: true}, true, nil
+		}
+	case SlotEmpty, SlotMovedToWarm:
+		// Fall back to history/warm handling below.
+	default:
+		return DocRecord{}, false, core.Newf(core.KindCorrupt, "collection %q slot %d has invalid status %d", cp.name, loc.Slot, header.Status).WithCollection(cp.name)
+	}
+	rec, found, herr := d.getDocLocked(cp, id, snapshot)
+	return rec, found, herr
+}
+
 // getDocLocked requires cp.mu to be held (read or write).
 func (d *DiskEngine) getDocLocked(cp *diskCollection, id core.DocID, snapshot SnapshotTS) (DocRecord, bool, error) {
 	if id == 0 {
@@ -81,15 +139,24 @@ func (d *DiskEngine) getDocLocked(cp *diskCollection, id core.DocID, snapshot Sn
 		// history remains authoritative for old/new snapshots.
 		return docHistory(cp, id, snapshot)
 	}
-	if loc.Tier == TierWarm && cp.warm != nil {
+	if loc.Tier == TierWarm {
+		cp.warmMu.RLock()
+		warm := cp.warm
+		if warm == nil {
+			cp.warmMu.RUnlock()
+			return DocRecord{}, false, core.Newf(core.KindCorrupt, "collection %q warm tier missing", cp.name)
+		}
 		version, err := cp.warmVersion(loc.Slot)
 		if err != nil {
+			cp.warmMu.RUnlock()
 			return DocRecord{}, false, err
 		}
 		if version > uint64(snapshot) {
+			cp.warmMu.RUnlock()
 			return docHistory(cp, id, snapshot)
 		}
 		data, err := cp.readWarm(loc.Slot, id)
+		cp.warmMu.RUnlock()
 		return DocRecord{DocID: id, Version: version, Bytes: data}, err == nil, err
 	}
 	if loc.Tier != TierHot {
@@ -102,7 +169,7 @@ func (d *DiskEngine) getDocLocked(cp *diskCollection, id core.DocID, snapshot Sn
 	if err != nil {
 		return DocRecord{}, false, err
 	}
-	header, err := tier.ReadSlotHeader(loc.Slot)
+	header, data, err := tier.ReadSlotRecord(loc.Slot)
 	if err != nil {
 		return DocRecord{}, false, err
 	}
@@ -123,11 +190,7 @@ func (d *DiskEngine) getDocLocked(cp *diskCollection, id core.DocID, snapshot Sn
 		if header.Status == SlotTombstone {
 			return DocRecord{DocID: id, Version: header.Version, Deleted: true}, true, nil
 		}
-		data, live, err := tier.ReadSlot(loc.Slot)
-		if err != nil {
-			return DocRecord{}, false, err
-		}
-		if !live {
+		if data == nil {
 			return DocRecord{}, false, nil
 		}
 		return DocRecord{DocID: id, Version: header.Version, Bytes: data}, true, nil
@@ -166,6 +229,7 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 	if err != nil {
 		return 0, err
 	}
+	cp.noteVersion(version)
 	if id != nil && *id == 0 {
 		return 0, core.Newf(core.KindValidation, "DocID must be >= 1").WithCollection(coll)
 	}
@@ -178,8 +242,19 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 		return 0, core.Newf(core.KindValidation, "document exceeds hot tier with warm tier disabled")
 	}
 
-	cp.mu.Lock()
-	defer cp.mu.Unlock()
+	useExclusive := warm
+	if !useExclusive && id != nil && cp.locator != nil {
+		if loc, ok, lerr := cp.locator.Lookup(*id); lerr == nil && ok && loc.Tier == TierWarm {
+			useExclusive = true
+		}
+	}
+	if useExclusive {
+		cp.mu.Lock()
+		defer cp.mu.Unlock()
+	} else {
+		cp.mu.RLock()
+		defer cp.mu.RUnlock()
+	}
 	if cp.closed {
 		return 0, core.Newf(core.KindNotFound, "collection %q is closed", coll).WithCollection(coll)
 	}
@@ -192,7 +267,7 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 		if err != nil {
 			return 0, err
 		}
-		if ok && loc.Tier == TierWarm && cp.warm != nil {
+		if ok && loc.Tier == TierWarm {
 			return d.putAcrossTiersLocked(cp, id, data, version, false)
 		}
 	}
@@ -227,25 +302,29 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 			if err != nil {
 				return 0, err
 			}
-			oldHeader, err = oldTier.ReadSlotHeader(oldLoc.Slot)
-			if err != nil {
-				return 0, err
-			}
+			var scratch [PageSize]byte
+			bufp := putSlotBufPool.Get().(*[]byte)
+			defer putSlotBufPool.Put(bufp)
+			var live bool
+			var n int
+			oldHeader, n, live, err = oldTier.ReadSlotIntoWithHeader(oldLoc.Slot, *bufp, scratch[:])
 			switch oldHeader.Status {
 			case SlotLive:
-				var live bool
-				oldBytes, live, err = oldTier.ReadSlot(oldLoc.Slot)
 				if err != nil {
 					return 0, err
 				}
 				if !live {
 					return 0, core.Newf(core.KindCorrupt, "collection %q slot %d reported live but is unreadable", coll, oldLoc.Slot).WithCollection(coll)
 				}
+				oldBytes = (*bufp)[:n]
 			case SlotTombstone, SlotEmpty:
 			case SlotMovedToWarm:
 				return 0, core.Newf(core.KindUnsupported, "collection %q slot %d was moved to warm tier, which is not available yet", coll, oldLoc.Slot).WithCollection(coll)
 			default:
 				return 0, core.Newf(core.KindCorrupt, "collection %q slot %d has invalid status %d", coll, oldLoc.Slot, oldHeader.Status).WithCollection(coll)
+			}
+			if err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -289,13 +368,14 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 
 	switch oldHeader.Status {
 	case SlotLive:
+		cp.historyDirty.Store(true)
 		off, err := cp.history.Append(HistoryRecord{DocID: docID, Version: oldHeader.Version, PreImage: oldBytes})
 		if err != nil {
 			return 0, err
 		}
 		if len(data) <= oldLoc.ClassBytes-SlotHeaderBytes {
 			header := SlotHeader{Status: SlotLive, Flags: oldHeader.Flags, Version: version, HistoryOffset: off}
-			if _, err := oldTier.WriteSlotWithHeader(&oldLoc.Slot, header, data); err != nil {
+			if _, err := oldTier.WriteSlotWithHeaderExisting(oldLoc.Slot, header, data); err != nil {
 				return 0, err
 			}
 			return docID, nil
@@ -306,14 +386,14 @@ func (d *DiskEngine) PutDoc(coll string, id *core.DocID, data []byte, version ui
 		return docID, nil
 
 	case SlotTombstone:
+		cp.historyDirty.Store(true)
 		off, err := cp.history.Append(HistoryRecord{DocID: docID, Version: oldHeader.Version, Deleted: true})
 		if err != nil {
 			return 0, err
 		}
 		if len(data) <= oldLoc.ClassBytes-SlotHeaderBytes {
 			header := SlotHeader{Status: SlotLive, Flags: oldHeader.Flags, Version: version, HistoryOffset: off}
-			slot := oldLoc.Slot
-			if _, err := oldTier.WriteSlotWithHeader(&slot, header, data); err != nil {
+			if _, err := oldTier.WriteSlotWithHeaderExisting(oldLoc.Slot, header, data); err != nil {
 				return 0, err
 			}
 			return docID, nil
@@ -400,11 +480,19 @@ func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool
 	if err != nil {
 		return false, err
 	}
+	cp.noteVersion(version)
 	if id == 0 {
 		return false, core.Newf(core.KindValidation, "DocID must be >= 1").WithCollection(coll)
 	}
-	cp.mu.Lock()
-	defer cp.mu.Unlock()
+	// Warm-tier deletions take the exclusive collection lock because they can
+	// update tier metadata; hot deletes proceed concurrently under RLock.
+	if loc, ok, lerr := cp.locator.Lookup(id); lerr == nil && ok && loc.Tier == TierWarm {
+		cp.mu.Lock()
+		defer cp.mu.Unlock()
+	} else {
+		cp.mu.RLock()
+		defer cp.mu.RUnlock()
+	}
 	if cp.closed {
 		return false, core.Newf(core.KindNotFound, "collection %q is closed", coll).WithCollection(coll)
 	}
@@ -415,7 +503,10 @@ func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool
 	if !ok {
 		return false, nil
 	}
-	if loc.Tier == TierWarm && cp.warm != nil {
+	if loc.Tier == TierWarm {
+		if cp.warm == nil {
+			return false, core.Newf(core.KindCorrupt, "collection %q warm tier missing", cp.name)
+		}
 		previous, _, err := d.getDocLocked(cp, id, SnapshotTS(math.MaxUint64))
 		if err != nil {
 			return false, err
@@ -428,6 +519,7 @@ func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool
 			return false, err
 		}
 		defer release()
+		cp.historyDirty.Store(true)
 		off, err := cp.history.Append(HistoryRecord{DocID: id, Version: previous.Version, PreImage: previous.Bytes})
 		if err != nil {
 			return false, err
@@ -489,6 +581,7 @@ func (d *DiskEngine) DeleteDoc(coll string, id core.DocID, version uint64) (bool
 	}
 	defer release()
 
+	cp.historyDirty.Store(true)
 	off, err := cp.history.Append(HistoryRecord{DocID: id, Version: header.Version, PreImage: oldBytes})
 	if err != nil {
 		return false, err
@@ -643,6 +736,8 @@ func (d *DiskEngine) DocIteratorRange(coll string, snapshot SnapshotTS, after, t
 }
 
 func (cp *diskCollection) openWarmLocked() error {
+	cp.warmMu.Lock()
+	defer cp.warmMu.Unlock()
 	if cp.warm != nil {
 		return nil
 	}
@@ -744,11 +839,14 @@ func (d *DiskEngine) putAcrossTiersLocked(cp *diskCollection, id *core.DocID, da
 		if err := cp.openWarmLocked(); err != nil {
 			return 0, err
 		}
-		meta, err := cp.warm.WriteBlock([]SlotDoc{{Slot: SlotID(docID), Bytes: data}})
+		cp.warmMu.RLock()
+		warmTier := cp.warm
+		cp.warmMu.RUnlock()
+		meta, err := warmTier.WriteBlock([]SlotDoc{{Slot: SlotID(docID), Bytes: data}})
 		if err != nil {
 			return 0, err
 		}
-		file, err := d.vfs.Open(cp.warmVersionPath(meta.BlockID), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		file, err := d.vfs.Open(warmTier.blockPath(meta.BlockID)+".version", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if err != nil {
 			return 0, MapStorageError(err)
 		}
@@ -931,6 +1029,9 @@ func (d *DiskEngine) DocVersionHighWater(coll string) (uint64, error) {
 	if cp.closed {
 		return 0, os.ErrClosed
 	}
+	if high := cp.versionHighWater.Load(); high > 0 {
+		return high, nil
+	}
 	var high uint64
 	for pos := uint64(1); pos <= cp.locator.Slots(); pos++ {
 		loc, ok, err := cp.locator.Lookup(core.DocID(pos))
@@ -961,6 +1062,9 @@ func (d *DiskEngine) DocVersionHighWater(coll string) (uint64, error) {
 			}
 			high = max(high, header.Version)
 		}
+	}
+	if high > 0 {
+		cp.versionHighWater.Store(high)
 	}
 	return high, nil
 }

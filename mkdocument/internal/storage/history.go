@@ -95,15 +95,16 @@ type HistoryLog struct {
 
 	MaxSegmentBytes int64
 
-	mu       sync.RWMutex
-	closed   bool
-	segments []*historySegment
-	current  *historySegment
-	nextSeq  uint64
-	index    map[core.DocID][]historyIndexEntry
-	startVer uint64
-	total    int64
-	noSync   *atomic.Bool
+	mu        sync.RWMutex
+	closed    bool
+	segments  []*historySegment
+	current   *historySegment
+	nextSeq   uint64
+	index     map[core.DocID][]historyIndexEntry
+	startVer  uint64
+	total     int64
+	noSync    *atomic.Bool
+	deferSync atomic.Bool
 }
 
 // OpenHistoryLog opens (creating if needed) the history log in dir using the
@@ -428,7 +429,7 @@ func (h *HistoryLog) Append(rec HistoryRecord) (uint64, error) {
 	if err := writeFullAt(h.current.file, raw, off); err != nil {
 		return 0, MapStorageError(core.Wrap(core.KindIO, err, "write history record to %q", h.current.path))
 	}
-	if h.noSync == nil || !h.noSync.Load() {
+	if (h.noSync == nil || !h.noSync.Load()) && !h.deferSync.Load() {
 		if err := h.current.file.Sync(); err != nil {
 			return 0, MapStorageError(core.Wrap(core.KindIO, err, "sync history segment %q", h.current.path))
 		}
@@ -696,6 +697,13 @@ func (h *HistoryLog) SegmentCount() int {
 	return len(h.segments)
 }
 
+// SetDeferSync controls whether Append defers fsync to the write-batch end.
+func (h *HistoryLog) SetDeferSync(v bool) {
+	if h != nil {
+		h.deferSync.Store(v)
+	}
+}
+
 // Sync fsyncs the current segment file.
 func (h *HistoryLog) Sync() error {
 	if h == nil {
@@ -707,6 +715,9 @@ func (h *HistoryLog) Sync() error {
 		return core.Newf(core.KindIO, "history log %q is closed", h.dir)
 	}
 	if h.current == nil {
+		return nil
+	}
+	if h.noSync != nil && h.noSync.Load() {
 		return nil
 	}
 	if err := h.current.file.Sync(); err != nil {

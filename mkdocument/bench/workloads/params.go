@@ -13,6 +13,11 @@ import (
 
 var versionCounter atomic.Uint64
 
+// versionRunBase offsets generated revision versions per process so repeated
+// benchmark runs against the same seeded database do not collide on the
+// content_version_unique index.
+var versionRunBase = 100000 + int(time.Now().UnixNano()%1_000_000_000)
+
 // NewParamResolver returns a ParamResolver bound to state.
 func NewParamResolver(state *SeedState, now time.Time) ParamResolver {
 	return func(ctx context.Context, w *Workload, op Operation, rng *rand.Rand) (map[string]any, error) {
@@ -74,16 +79,16 @@ func NewParamResolver(state *SeedState, now time.Time) ParamResolver {
 		}
 		// derived convenience params used by ops
 		derivedTimes := map[string]time.Duration{
-			"feedWindowStart": -24 * time.Hour,
-			"nowMinus5m":      -5 * time.Minute,
-			"nowMinus15m":     -15 * time.Minute,
-			"nowMinus1h":      -time.Hour,
-			"nowMinus6h":      -6 * time.Hour,
-			"nowMinus24h":     -24 * time.Hour,
-			"nowMinus7d":      -7 * 24 * time.Hour,
-			"nowMinus30d":     -30 * 24 * time.Hour,
-			"createdBefore":   0,
-			"windowEnd":       0,
+			"feedWindowStart":   -24 * time.Hour,
+			"nowMinus5m":        -5 * time.Minute,
+			"nowMinus15m":       -15 * time.Minute,
+			"nowMinus1h":        -time.Hour,
+			"nowMinus6h":        -6 * time.Hour,
+			"nowMinus24h":       -24 * time.Hour,
+			"nowMinus7d":        -7 * 24 * time.Hour,
+			"nowMinus30d":       -30 * 24 * time.Hour,
+			"createdBefore":     0,
+			"windowEnd":         0,
 			"cursorPublishedAt": 0,
 		}
 		for k, d := range derivedTimes {
@@ -180,7 +185,7 @@ func NewParamResolver(state *SeedState, now time.Time) ParamResolver {
 		if _, ok := params["version"]; !ok {
 			// Monotonic high version range avoids collisions with seeded and
 			// concurrently generated revisions under content_version_unique.
-			params["version"] = int(versionCounter.Add(1)) + 100000
+			params["version"] = int(versionCounter.Add(1)) + versionRunBase
 		}
 		if _, ok := params["tag"]; !ok {
 			if len(state.Tags) > 0 {

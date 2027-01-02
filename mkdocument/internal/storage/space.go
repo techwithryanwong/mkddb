@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 )
@@ -55,6 +56,10 @@ type SpaceGuard struct {
 	reserved         int64
 	paused           bool
 	probe            func() (freeBytes int64, err error)
+	probeTTL         time.Duration
+	lastProbeAt      time.Time
+	cachedFree       int64
+	hasCachedFree    bool
 
 	reserveCalls uint64
 	reserveFails uint64
@@ -79,9 +84,16 @@ func NewSpaceGuard(dataDir string, reservedHeadroom int64) (*SpaceGuard, error) 
 	if probe == nil {
 		probe = defaultFreeSpaceProbe
 	}
-	return NewSpaceGuardWithProbe(dataDir, reservedHeadroom, func() (int64, error) {
+	g, err := NewSpaceGuardWithProbe(dataDir, reservedHeadroom, func() (int64, error) {
 		return probe(dataDir)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// The default disk probe is a statfs syscall; cache it briefly so hot
+	// write paths do not pay a syscall + global mutex on every document.
+	g.probeTTL = 250 * time.Millisecond
+	return g, nil
 }
 
 // NewSpaceGuardWithProbe creates a guard with an explicit free-space probe
@@ -148,10 +160,22 @@ func (g *SpaceGuard) Reserve(n int64) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	free, err := g.probe()
-	if err != nil {
-		g.paused = true
-		return core.Wrap(core.KindIO, err, "probe free space for %q", g.dataDir)
+	var free int64
+	var err error
+	if g.probeTTL > 0 && g.hasCachedFree && time.Since(g.lastProbeAt) < g.probeTTL {
+		free = g.cachedFree
+	} else {
+		free, err = g.probe()
+		if err != nil {
+			g.paused = true
+			g.hasCachedFree = false
+			return core.Wrap(core.KindIO, err, "probe free space for %q", g.dataDir)
+		}
+		if g.probeTTL > 0 {
+			g.cachedFree = free
+			g.lastProbeAt = time.Now()
+			g.hasCachedFree = true
+		}
 	}
 	if free < 0 {
 		free = 0

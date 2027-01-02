@@ -13,6 +13,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/codec"
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/collation"
@@ -44,7 +45,7 @@ type Manager struct {
 	// WALCommit can commit index deltas and the document mutation in one WAL
 	// transaction. It owns invoking the document's commit closure exactly once.
 	WALCommit      func(doc.DocumentChange, []wal.IndexOpPayload, func() error) error
-	mergeScheduled bool
+	mergeScheduled atomic.Bool
 }
 
 type managedIndex struct {
@@ -55,18 +56,44 @@ type managedIndex struct {
 	dirs      []SortDir
 	partial   *doc.Filter
 	collation collation.Collation
-	keys      []string
-	pending   []string
-	entries   map[string][]indexVersion
-	stats     IndexStats
-	lookups   atomic.Uint64
+	// mu protects the mutable index state below. Manager.mu only guards the
+	// catalog maps so writes to different collections/indexes proceed in
+	// parallel and readers do not serialize behind catalog operations.
+	mu         sync.RWMutex
+	keys       []string
+	pending    []string
+	entries    map[string]indexEntry
+	reserved   map[string]DocRef
+	stats      IndexStats
+	lookups    atomic.Uint64
 	rangeScans atomic.Uint64
-	floor     uint64
+	floor      uint64
 }
 
 type indexVersion struct {
 	ref     DocRef
 	removed uint64
+}
+
+// indexEntry stores the common single-version case inline to avoid a slice
+// allocation per index key; additional MVCC versions spill to extra.
+type indexEntry struct {
+	first  indexVersion
+	extra  []indexVersion
+	maxDoc uint64
+}
+
+func (e indexEntry) each(fn func(indexVersion)) {
+	if e.first.ref.DocID != 0 {
+		fn(e.first)
+	}
+	for _, v := range e.extra {
+		fn(v)
+	}
+}
+
+func (e indexEntry) hasVersions() bool {
+	return e.first.ref.DocID != 0 || len(e.extra) > 0
 }
 
 func OpenManager(collection, dir string, source IndexSource) (*Manager, error) {
@@ -105,12 +132,104 @@ func OpenManager(collection, dir string, source IndexSource) (*Manager, error) {
 	if err = json.Unmarshal(data, &specs); err != nil {
 		return nil, core.Wrap(core.KindCorrupt, err, "decode index catalog")
 	}
-	for _, spec := range specs {
-		if err = m.create(spec, false); err != nil {
-			return nil, err
-		}
+	if err = m.openExisting(specs); err != nil {
+		return nil, err
 	}
 	return m, nil
+}
+
+// openExisting loads persisted index snapshots and rebuilds all missing or
+// stale indexes (text indexes always rebuild) in a single document scan.
+func (m *Manager) openExisting(specs []IndexSpec) error {
+	version, versioned, err := m.sourceVersion()
+	if err != nil {
+		return err
+	}
+	var pendingIdx []*managedIndex
+	var pendingTexts []*InvertedIndex
+	for _, spec := range specs {
+		if err := spec.Validate(m.list()...); err != nil {
+			return err
+		}
+		if spec.Kind == KindText {
+			ti, err := NewInvertedIndex(spec)
+			if err != nil {
+				return err
+			}
+			m.texts[spec.Name] = ti
+			pendingTexts = append(pendingTexts, ti)
+			continue
+		}
+		if spec.Kind != KindBTree && spec.Kind != KindMultikey && spec.Kind != KindHash && spec.Kind != KindBitmap {
+			return core.Newf(core.KindUnsupported, "managed index type %d is unavailable", spec.Kind)
+		}
+		cloned := cloneSpec(spec)
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(cloned.Name))
+		i := &managedIndex{owner: m, spec: cloned, id: hash.Sum32(), entries: make(map[string]indexEntry), reserved: make(map[string]DocRef)}
+		for _, other := range m.indexes {
+			if i.id == other.id {
+				return core.Newf(core.KindConflict, "index identifier collision for %q", cloned.Name)
+			}
+		}
+		for _, field := range cloned.Keys {
+			path, _ := codec.ParsePath(field.Path)
+			i.paths = append(i.paths, path)
+			i.dirs = append(i.dirs, field.Dir)
+		}
+		if i.collation, err = cloned.keyCollation(); err != nil {
+			return err
+		}
+		if i.partial, err = doc.ParseFilter(cloned.PartialFilter); err != nil {
+			return err
+		}
+		if len(m.indexes) >= maxManagedIndexes {
+			return core.Newf(core.KindOverloaded, "collection index limit exceeded")
+		}
+		m.indexes[cloned.Name] = i
+		if m.path != "" && versioned && i.loadSnapshot(version) {
+			continue
+		}
+		pendingIdx = append(pendingIdx, i)
+	}
+	if m.source == nil || (len(pendingIdx) == 0 && len(pendingTexts) == 0) {
+		return nil
+	}
+	err = m.source.ScanDocs(m.collection, storage.SnapshotTS(math.MaxUint64), func(r storage.DocRecord) error {
+		document, derr := codec.DecodeBSON(r.Bytes)
+		if derr != nil {
+			return derr
+		}
+		ref := DocRef{DocID: uint64(r.DocID), Version: r.Version}
+		for _, i := range pendingIdx {
+			keys, kerr := i.documentKeys(document)
+			if kerr != nil {
+				return kerr
+			}
+			for _, key := range keys {
+				if uerr := i.checkUniqueLocked(key, ref.DocID); uerr != nil {
+					return uerr
+				}
+				i.addLocked(key, ref, false)
+			}
+		}
+		for _, ti := range pendingTexts {
+			if terr := ti.AddDocument(ref, document); terr != nil {
+				return terr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, i := range pendingIdx {
+		if versioned {
+			i.floor = version
+		}
+		sort.Strings(i.keys)
+	}
+	return nil
 }
 
 func cloneSpec(s IndexSpec) IndexSpec {
@@ -178,7 +297,7 @@ func (m *Manager) create(spec IndexSpec, persist bool) error {
 	spec = cloneSpec(spec)
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(spec.Name))
-	i := &managedIndex{owner: m, spec: spec, id: hash.Sum32(), entries: make(map[string][]indexVersion)}
+	i := &managedIndex{owner: m, spec: spec, id: hash.Sum32(), entries: make(map[string]indexEntry), reserved: make(map[string]DocRef)}
 	for _, other := range m.indexes {
 		if i.id == other.id {
 			return core.Newf(core.KindConflict, "index identifier collision for %q", spec.Name)
@@ -218,10 +337,10 @@ func (m *Manager) create(spec IndexSpec, persist bool) error {
 			}
 			ref := DocRef{DocID: uint64(r.DocID), Version: r.Version}
 			for _, key := range keys {
-				if err = i.checkUnique(key, ref.DocID); err != nil {
+				if err = i.checkUniqueLocked(key, ref.DocID); err != nil {
 					return err
 				}
-				i.add(key, ref, false)
+				i.addLocked(key, ref, false)
 			}
 			return nil
 		})
@@ -392,7 +511,10 @@ func (i *managedIndex) documentKeys(document core.Document) ([]string, error) {
 		if i.spec.ExpireAfterSecs != nil && values[field].Kind != core.KindDateTime {
 			return nil, nil
 		}
-		if i.spec.Kind != KindMultikey {
+		// Arrays are indexed multikey-style for ordered indexes, matching
+		// MongoDB's automatic multikey behavior even when the spec did not set
+		// an explicit multikey kind.
+		if i.spec.Kind == KindHash {
 			continue
 		}
 		if len(matches) == 1 && matches[0].Kind == core.KindArray {
@@ -426,7 +548,7 @@ func (i *managedIndex) documentKeys(document core.Document) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		k := string(key.Bytes)
+		k := unsafe.String(unsafe.SliceData(key.Bytes), len(key.Bytes))
 		if !seen[k] {
 			out = append(out, k)
 			seen[k] = true
@@ -435,56 +557,106 @@ func (i *managedIndex) documentKeys(document core.Document) ([]string, error) {
 	return out, nil
 }
 
-func (i *managedIndex) checkUnique(key string, id uint64) error {
+func (i *managedIndex) checkUniqueLocked(key string, id uint64) error {
 	if i.spec.Unique {
-		for _, v := range i.entries[key] {
+		e := i.entries[key]
+		dup := false
+		e.each(func(v indexVersion) {
 			if v.removed == 0 && v.ref.DocID != id {
-				return core.Newf(core.KindDuplicateKey, "duplicate key in index %q", i.spec.Name)
+				dup = true
 			}
+		})
+		if dup {
+			return core.Newf(core.KindDuplicateKey, "duplicate key in index %q", i.spec.Name)
 		}
 	}
 	return nil
 }
 
-func (i *managedIndex) add(key string, ref DocRef, ordered bool) {
-	refs, ok := i.entries[key]
-	for _, r := range refs {
-		if r.ref == ref {
-			return
+// addLocked inserts an index entry. It returns true when the pending key list
+// reached the background merge threshold.
+func (i *managedIndex) addLocked(key string, ref DocRef, ordered bool) bool {
+	entry, exists := i.entries[key]
+	if exists {
+		// Fast path: new DocIDs are larger than every version already stored
+		// for this key, so no duplicate version can exist. Only out-of-order
+		// or replay/update additions need a full version scan.
+		if ref.DocID <= entry.maxDoc {
+			dup := false
+			entry.each(func(r indexVersion) {
+				if r.ref == ref {
+					dup = true
+				}
+			})
+			if dup {
+				return false
+			}
 		}
+		if ref.DocID > entry.maxDoc {
+			entry.maxDoc = ref.DocID
+		}
+	} else {
+		entry.maxDoc = ref.DocID
 	}
-	if !ok && i.spec.Kind != KindHash {
+	emptyMarker := exists && !entry.hasVersions()
+	needMerge := false
+	if (!exists || emptyMarker) && i.spec.Kind != KindHash {
 		if ordered {
 			i.pending = append(i.pending, key)
-			if len(i.pending) >= maxIndexKeysPerDocument {
-				i.mergePending()
-			} else if len(i.pending) >= 64 {
-				i.owner.scheduleMerge()
+			threshold := max(4096, len(i.keys)/16)
+			if len(i.pending) >= threshold {
+				needMerge = true
 			}
 		} else {
 			i.keys = append(i.keys, key)
 		}
 	}
-	i.entries[key] = append(refs, indexVersion{ref: ref})
+	if !exists || emptyMarker {
+		entry.first = indexVersion{ref: ref}
+	} else if entry.first.ref.DocID == 0 {
+		entry.first = indexVersion{ref: ref}
+	} else {
+		entry.extra = append(entry.extra, indexVersion{ref: ref})
+	}
+	i.entries[key] = entry
 	i.stats.Entries++
 	i.stats.Bytes += uint64(len(key)) + 24
+	return needMerge
 }
 
-func (i *managedIndex) remove(key string, ref DocRef) {
-	refs := i.entries[key]
-	for j, v := range refs {
+func (i *managedIndex) removeLocked(key string, ref DocRef) {
+	entry, ok := i.entries[key]
+	if !ok {
+		return
+	}
+	removeFrom := func(v *indexVersion) bool {
 		if v.ref.DocID != ref.DocID || v.removed != 0 || v.ref.Version > ref.Version {
-			continue
+			return false
 		}
 		if ref.Version != 0 {
-			refs[j].removed = ref.Version
-		} else {
-			refs = append(refs[:j], refs[j+1:]...)
-			i.stats.Bytes -= uint64(len(key)) + 24
-			i.entries[key] = refs
+			v.removed = ref.Version
+			return true
 		}
+		*v = indexVersion{}
+		i.stats.Bytes -= uint64(len(key)) + 24
+		return true
+	}
+	if removeFrom(&entry.first) {
 		i.stats.Entries--
+		i.entries[key] = entry
 		return
+	}
+	for j := range entry.extra {
+		if removeFrom(&entry.extra[j]) {
+			// Compact empty slots in extra by swapping tail if zero marker.
+			if entry.extra[j].ref.DocID == 0 {
+				entry.extra[j] = entry.extra[len(entry.extra)-1]
+				entry.extra = entry.extra[:len(entry.extra)-1]
+			}
+			i.stats.Entries--
+			i.entries[key] = entry
+			return
+		}
 	}
 }
 
@@ -497,13 +669,30 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 	if change.Collection != m.collection || change.DocID == 0 || commit == nil {
 		return core.Newf(core.KindValidation, "invalid index change for %q", change.Collection)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	indexes := make([]*managedIndex, 0, len(m.indexes))
+	for _, i := range m.indexes {
+		indexes = append(indexes, i)
+	}
+	texts := make([]*InvertedIndex, 0, len(m.texts))
+	for _, ti := range m.texts {
+		texts = append(texts, ti)
+	}
+	m.mu.RUnlock()
+
 	ref := DocRef{DocID: uint64(change.DocID), Version: change.Version}
 	var deltas []indexDelta
 	var records []wal.IndexOpPayload
 	keys := 0
-	for _, i := range m.indexes {
+	dirty := change.DirtyPaths
+	// Compute keys outside all index locks; documentKeys only depends on the
+	// immutable spec and the input documents. Updates carry the modified field
+	// paths so indexes whose key paths were untouched skip key extraction.
+	for _, i := range indexes {
+		if dirty != nil && i.spec.PartialFilter == "" && !anyPathOverlaps(dirty, i.paths) {
+			deltas = append(deltas, indexDelta{index: i})
+			continue
+		}
 		before, err := i.documentKeys(change.Before)
 		if err != nil {
 			return err
@@ -522,9 +711,6 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 			}
 		}
 		for _, key := range after {
-			if err = i.checkUnique(key, ref.DocID); err != nil {
-				return err
-			}
 			pos := sort.SearchStrings(before, key)
 			if pos == len(before) || before[pos] != key {
 				delta.add = append(delta.add, key)
@@ -544,6 +730,52 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 		}
 		deltas = append(deltas, delta)
 	}
+
+	// Preflight and reserve unique keys before commit. Reservations are held
+	// across the commit closure so two concurrent writers cannot both pass
+	// the preflight for the same unique key.
+	var reserved []*managedIndex
+	var reservedKeys []string
+	release := func() {
+		for n := len(reserved) - 1; n >= 0; n-- {
+			idx := reserved[n]
+			idx.mu.Lock()
+			for _, k := range reservedKeysFor(deltas, idx) {
+				if r, ok := idx.reserved[k]; ok && r.DocID == ref.DocID {
+					delete(idx.reserved, k)
+				}
+			}
+			idx.mu.Unlock()
+		}
+	}
+	for _, delta := range deltas {
+		idx := delta.index
+		if !idx.spec.Unique || len(delta.add) == 0 {
+			continue
+		}
+		idx.mu.Lock()
+		for _, key := range delta.add {
+			if err := idx.checkUniqueLocked(key, ref.DocID); err != nil {
+				idx.mu.Unlock()
+				release()
+				return err
+			}
+			if other, ok := idx.reserved[key]; ok && other.DocID != ref.DocID {
+				idx.mu.Unlock()
+				release()
+				return core.Newf(core.KindDuplicateKey, "duplicate key in index %q", idx.spec.Name)
+			}
+		}
+		for _, key := range delta.add {
+			idx.reserved[key] = ref
+		}
+		idx.mu.Unlock()
+		reserved = append(reserved, idx)
+		reservedKeys = append(reservedKeys, delta.add...)
+	}
+	_ = reservedKeys
+	defer release()
+
 	var err error
 	if m.WALCommit != nil {
 		err = m.WALCommit(change, records, commit)
@@ -553,15 +785,29 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 	if err != nil {
 		return err
 	}
+	mergeNeeded := false
 	for _, delta := range deltas {
+		idx := delta.index
+		idx.mu.Lock()
 		for _, key := range delta.remove {
-			delta.index.remove(key, ref)
+			idx.removeLocked(key, ref)
 		}
 		for _, key := range delta.add {
-			delta.index.add(key, ref, true)
+			if idx.addLocked(key, ref, true) {
+				mergeNeeded = true
+			}
 		}
+		idx.mu.Unlock()
 	}
-	for _, ti := range m.texts {
+	for _, ti := range texts {
+		if change.Before != nil && change.After != nil {
+			if dirty != nil && !textIndexTouched(ti, dirty) {
+				continue
+			}
+			if ti.TextUnchanged(change.Before, change.After) {
+				continue
+			}
+		}
 		if change.Before != nil {
 			ti.Delete(ref)
 		}
@@ -569,6 +815,56 @@ func (m *Manager) ApplyChange(change doc.DocumentChange, commit func() error) er
 			if terr := ti.AddDocument(ref, change.After); terr != nil {
 				return terr
 			}
+		}
+	}
+	if mergeNeeded {
+		m.scheduleMerge()
+	}
+	return nil
+}
+
+func anyPathOverlaps(dirty []codec.Path, idxPaths []codec.Path) bool {
+	if len(idxPaths) == 0 {
+		return true
+	}
+	for _, d := range dirty {
+		for _, p := range idxPaths {
+			if pathsOverlap(d, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathsOverlap(a, b codec.Path) bool {
+	if a.Wildcard || b.Wildcard {
+		return true
+	}
+	n := min(len(a.Segments), len(b.Segments))
+	if n == 0 {
+		return true
+	}
+	for i := 0; i < n; i++ {
+		if a.Segments[i].Raw != b.Segments[i].Raw {
+			return false
+		}
+	}
+	return true
+}
+
+var textLanguagePath = codec.Path{Segments: []codec.Segment{{Raw: "language"}}}
+
+func textIndexTouched(ti *InvertedIndex, dirty []codec.Path) bool {
+	return anyPathOverlaps(dirty, append(append([]codec.Path(nil), ti.paths...), textLanguagePath))
+}
+
+// reservedKeysFor collects the added keys of delta for idx (used to release
+// reservations). The delta list is small; a linear scan avoids extra maps.
+func reservedKeysFor(deltas []indexDelta, idx *managedIndex) []string {
+	for _, d := range deltas {
+		if d.index == idx {
+			return d.add
 		}
 	}
 	return nil
@@ -584,6 +880,56 @@ func (m *Manager) OnDelete(coll string, id core.DocID, before core.Document) err
 	return m.ApplyChange(doc.DocumentChange{Collection: coll, DocID: id, Before: before}, func() error { return nil })
 }
 
+// DistinctIndexValues returns the unique values stored for one key field of a
+// named index at the given snapshot.
+func (m *Manager) DistinctIndexValues(name string, field int, snapshot uint64) ([]core.Value, error) {
+	m.mu.RLock()
+	idx := m.indexes[name]
+	m.mu.RUnlock()
+	if idx == nil {
+		return nil, core.Newf(core.KindNotFound, "index %q does not exist", name)
+	}
+	if field < 0 || field >= len(idx.paths) {
+		return nil, core.Newf(core.KindValidation, "index field %d out of range", field)
+	}
+	idx.mu.RLock()
+	if snapshot < idx.floor {
+		idx.mu.RUnlock()
+		return nil, core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", idx.spec.Name)
+	}
+	unique := make(map[string]struct{})
+	for key, entry := range idx.entries {
+		visible := false
+		entry.each(func(v indexVersion) {
+			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
+				visible = true
+			}
+		})
+		if !visible {
+			continue
+		}
+		seg, ok := FieldSegmentString(key, field, idx.dirs)
+		if !ok {
+			continue
+		}
+		if _, seen := unique[string(seg)]; !seen {
+			unique[string(seg)] = struct{}{}
+		}
+	}
+	idx.mu.RUnlock()
+	out := make([]core.Value, 0, len(unique))
+	dirs := []SortDir{idx.dirs[field]}
+	for raw := range unique {
+		vals, err := (IndexKey{Bytes: []byte(raw)}).Decode(dirs)
+		if err != nil || len(vals) != 1 {
+			continue
+		}
+		out = append(out, vals[0])
+	}
+	sort.Slice(out, func(i, j int) bool { return core.CompareBSON(out[i], out[j]) < 0 })
+	return out, nil
+}
+
 func (m *Manager) ReplayIndexOp(op wal.IndexOpPayload) error {
 	if op.Op != 1 && op.Op != 2 {
 		return core.Newf(core.KindCorrupt, "invalid index WAL operation %d", op.Op)
@@ -595,11 +941,13 @@ func (m *Manager) ReplayIndexOp(op wal.IndexOpPayload) error {
 			continue
 		}
 		ref := DocRef{DocID: uint64(op.DocID), Version: op.Version}
+		i.mu.Lock()
 		if op.Op == 1 {
-			i.add(string(op.Key), ref, true)
+			i.addLocked(string(op.Key), ref, true)
 		} else {
-			i.remove(string(op.Key), ref)
+			i.removeLocked(string(op.Key), ref)
 		}
+		i.mu.Unlock()
 		break
 	}
 	return nil
@@ -625,26 +973,29 @@ func (m *Manager) Rebuild() error {
 
 func (i *managedIndex) Spec() *IndexSpec { s := cloneSpec(i.spec); return &s }
 func (i *managedIndex) Stats() IndexStats {
-	i.owner.mu.RLock()
-	defer i.owner.mu.RUnlock()
+	i.mu.RLock()
 	st := i.stats
+	i.mu.RUnlock()
 	st.Lookups = i.lookups.Load()
 	st.RangeScans = i.rangeScans.Load()
 	return st
 }
 func (i *managedIndex) Insert(k IndexKey, ref DocRef) error {
-	i.owner.mu.Lock()
-	defer i.owner.mu.Unlock()
-	if err := i.checkUnique(string(k.Bytes), ref.DocID); err != nil {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err := i.checkUniqueLocked(string(k.Bytes), ref.DocID); err != nil {
 		return err
 	}
-	i.add(string(k.Bytes), ref, true)
+	mergeNeeded := i.addLocked(string(k.Bytes), ref, true)
+	if mergeNeeded {
+		i.owner.scheduleMerge()
+	}
 	return nil
 }
 func (i *managedIndex) Remove(k IndexKey, ref DocRef) error {
-	i.owner.mu.Lock()
-	defer i.owner.mu.Unlock()
-	i.remove(string(k.Bytes), ref)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.removeLocked(string(k.Bytes), ref)
 	return nil
 }
 func (i *managedIndex) LookupEq(k IndexKey) ([]DocRef, error) {
@@ -662,63 +1013,96 @@ func (i *managedIndex) ScanRangeAt(lo, hi *IndexKey, reverse bool, snapshot uint
 	return i.scan(lo, hi, reverse, snapshot, visit)
 }
 
+type scanHit struct {
+	key string
+	ref DocRef
+}
+
 func (i *managedIndex) scan(lo, hi *IndexKey, reverse bool, snapshot uint64, visit func(IndexKey, DocRef) error) error {
-	i.owner.mu.RLock()
-	if i.spec.Kind == KindHash || len(i.pending) == 0 {
-		// Fast path: no pending merge needed. Take stats counters under the
-		// read lock so concurrent readers do not serialize on a write lock.
-		if lo != nil && hi != nil && Compare(*lo, *hi) == 0 {
-			i.lookups.Add(1)
-		} else {
-			i.rangeScans.Add(1)
-		}
-		defer i.owner.mu.RUnlock()
+	// Collect visible entries under the read lock, then invoke the visitor
+	// outside the lock so expensive decoding/callbacks never stall writers.
+	i.mu.RLock()
+	if lo != nil && hi != nil && Compare(*lo, *hi) == 0 {
+		i.lookups.Add(1)
 	} else {
-		i.owner.mu.RUnlock()
-		for {
-			i.owner.mu.RLock()
-			if i.spec.Kind == KindHash || len(i.pending) == 0 {
-				break
-			}
-			i.owner.mu.RUnlock()
-			i.owner.mu.Lock()
-			i.mergePending()
-			i.owner.mu.Unlock()
-		}
-		defer i.owner.mu.RUnlock()
+		i.rangeScans.Add(1)
 	}
 	if snapshot < i.floor {
+		i.mu.RUnlock()
 		return core.Newf(core.KindUnsupported, "index %q was built after requested snapshot", i.spec.Name)
 	}
-	emit := func(key string) error {
-		for _, v := range i.entries[key] {
+	var hits []scanHit
+	appendKey := func(key string) {
+		i.entries[key].each(func(v indexVersion) {
 			if v.ref.Version <= snapshot && (v.removed == 0 || v.removed > snapshot) {
-				if err := visit(IndexKey{Bytes: []byte(key)}, v.ref); err != nil {
-					return err
-				}
+				hits = append(hits, scanHit{key: key, ref: v.ref})
 			}
-		}
-		return nil
+		})
 	}
 	if i.spec.Kind == KindHash {
 		if lo == nil || hi == nil || Compare(*lo, *hi) != 0 {
+			i.mu.RUnlock()
 			return core.Newf(core.KindUnsupported, "hash index requires equality bounds")
 		}
-		return emit(string(lo.Bytes))
-	}
-	start, end := 0, len(i.keys)
-	if lo != nil {
-		start = sort.SearchStrings(i.keys, string(lo.Bytes))
-	}
-	if hi != nil {
-		end = sort.Search(len(i.keys), func(n int) bool { return i.keys[n] > string(hi.Bytes) })
-	}
-	for n := start; n < end; n++ {
-		pos := n
-		if reverse {
-			pos = end - 1 - (n - start)
+		appendKey(string(lo.Bytes))
+		i.mu.RUnlock()
+	} else {
+		var pending []string
+		if len(i.pending) > 0 {
+			pending = append([]string(nil), i.pending...)
+			sort.Strings(pending)
 		}
-		if err := emit(i.keys[pos]); err != nil {
+		keys := i.keys
+		// Range indices in keys and pending.
+		ks, ke := 0, len(keys)
+		if lo != nil {
+			ks = sort.SearchStrings(keys, string(lo.Bytes))
+		}
+		if hi != nil {
+			ke = sort.Search(len(keys), func(n int) bool { return keys[n] > string(hi.Bytes) })
+		}
+		ps, pe := 0, len(pending)
+		if lo != nil {
+			ps = sort.SearchStrings(pending, string(lo.Bytes))
+		}
+		if hi != nil {
+			pe = sort.Search(len(pending), func(n int) bool { return pending[n] > string(hi.Bytes) })
+		}
+		if !reverse {
+			ki, pi := ks, ps
+			for ki < ke || pi < pe {
+				if pi >= pe || (ki < ke && keys[ki] < pending[pi]) {
+					appendKey(keys[ki])
+					ki++
+				} else if ki >= ke || pending[pi] < keys[ki] {
+					appendKey(pending[pi])
+					pi++
+				} else {
+					appendKey(keys[ki])
+					ki++
+					pi++
+				}
+			}
+		} else {
+			ki, pi := ke-1, pe-1
+			for ki >= ks || pi >= ps {
+				if pi < ps || (ki >= ks && keys[ki] > pending[pi]) {
+					appendKey(keys[ki])
+					ki--
+				} else if ki < ks || pending[pi] > keys[ki] {
+					appendKey(pending[pi])
+					pi--
+				} else {
+					appendKey(keys[ki])
+					ki--
+					pi--
+				}
+			}
+		}
+		i.mu.RUnlock()
+	}
+	for _, h := range hits {
+		if err := visit(IndexKey{Bytes: []byte(h.key)}, h.ref); err != nil {
 			return err
 		}
 	}
@@ -757,13 +1141,15 @@ func (i *managedIndex) snapshotPath() string {
 
 func (i *managedIndex) saveSnapshot(watermark uint64) error {
 	state := indexDiskSnapshot{Spec: i.spec, Watermark: watermark}
-	for key, versions := range i.entries {
-		for _, v := range versions {
+	i.mu.RLock()
+	for key, entry := range i.entries {
+		entry.each(func(v indexVersion) {
 			if v.removed == 0 {
 				state.Entries = append(state.Entries, indexDiskEntry{Key: []byte(key), Ref: v.ref})
 			}
-		}
+		})
 	}
+	i.mu.RUnlock()
 	sort.Slice(state.Entries, func(a, b int) bool {
 		left, right := state.Entries[a], state.Entries[b]
 		if order := bytes.Compare(left.Key, right.Key); order != 0 {
@@ -804,7 +1190,7 @@ func (i *managedIndex) loadSnapshot(watermark uint64) bool {
 		}
 	}
 	for _, entry := range state.Entries {
-		i.add(string(entry.Key), entry.Ref, false)
+		i.addLocked(string(entry.Key), entry.Ref, false)
 	}
 	i.floor = watermark
 	return true
@@ -816,13 +1202,17 @@ func (m *Manager) Checkpoint() error {
 	if m.path == "" {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	version, versioned, err := m.sourceVersion()
 	if err != nil || !versioned {
 		return err
 	}
+	m.mu.RLock()
+	indexes := make([]*managedIndex, 0, len(m.indexes))
 	for _, i := range m.indexes {
+		indexes = append(indexes, i)
+	}
+	m.mu.RUnlock()
+	for _, i := range indexes {
 		if err = i.saveSnapshot(version); err != nil {
 			return err
 		}
@@ -833,51 +1223,71 @@ func (m *Manager) Checkpoint() error {
 // Compact drops index versions that cannot be seen by the oldest live
 // snapshot. The caller supplies the storage snapshot registry's GC floor.
 func (m *Manager) Compact(safe uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	indexes := make([]*managedIndex, 0, len(m.indexes))
 	for _, i := range m.indexes {
+		indexes = append(indexes, i)
+	}
+	m.mu.RUnlock()
+	for _, i := range indexes {
+		i.mu.Lock()
 		i.mergePending()
 		i.floor = max(i.floor, safe)
-		for key, versions := range i.entries {
-			live := versions[:0]
-			for _, v := range versions {
+		for key, entry := range i.entries {
+			var live []indexVersion
+			entry.each(func(v indexVersion) {
 				if v.removed != 0 && v.removed <= safe {
 					i.stats.Bytes -= uint64(len(key)) + 24
-					continue
+					return
 				}
 				live = append(live, v)
-			}
+			})
 			if len(live) == 0 {
 				delete(i.entries, key)
 			} else {
-				i.entries[key] = live
+				ne := indexEntry{first: live[0]}
+				for _, v := range live {
+					if v.ref.DocID > ne.maxDoc {
+						ne.maxDoc = v.ref.DocID
+					}
+				}
+				if len(live) > 1 {
+					ne.extra = append([]indexVersion(nil), live[1:]...)
+				}
+				i.entries[key] = ne
 			}
 		}
 		keys := i.keys[:0]
 		for _, k := range i.keys {
-			if len(i.entries[k]) != 0 {
+			if e, ok := i.entries[k]; ok && e.hasVersions() {
 				keys = append(keys, k)
 			}
 		}
 		clear(i.keys[len(keys):])
 		i.keys = keys
+		i.mu.Unlock()
 	}
 }
 
-// scheduleMerge runs with the manager write lock held. A single bounded task
-// flushes all pending ordered keys. Range readers merge on demand if needed.
+// scheduleMerge launches a bounded background task to flush pending ordered
+// keys. Range readers also merge on demand when they observe pending keys.
 func (m *Manager) scheduleMerge() {
-	if m.mergeScheduled {
+	if !m.mergeScheduled.CompareAndSwap(false, true) {
 		return
 	}
-	m.mergeScheduled = true
 	go func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
+		m.mu.RLock()
+		indexes := make([]*managedIndex, 0, len(m.indexes))
 		for _, i := range m.indexes {
-			i.mergePending()
+			indexes = append(indexes, i)
 		}
-		m.mergeScheduled = false
+		m.mu.RUnlock()
+		for _, i := range indexes {
+			i.mu.Lock()
+			i.mergePending()
+			i.mu.Unlock()
+		}
+		m.mergeScheduled.Store(false)
 	}()
 }
 

@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/backup"
@@ -81,15 +82,22 @@ type Node struct {
 	syncLn        net.Listener
 	ctx           context.Context
 	cancel        context.CancelFunc
+	workersCtx    context.Context
 	workersCancel context.CancelFunc
 	workersWG     sync.WaitGroup
 	acceptWG      sync.WaitGroup
 	acceptErr     chan error
 	warnMu        sync.Mutex
 
-	walMu   sync.Mutex
-	walErr  error
-	lastLSN core.LSN
+	walGroup *walCommitGroup
+	walErr   error
+	lastLSN  atomic.Uint64
+	// ddlMu serializes catalog DDL (which opens its own short-lived WAL handle)
+	// against server WAL appends and reopen.
+	ddlMu sync.RWMutex
+	// writeBarrier excludes write commands during periodic checkpoints so the
+	// checkpoint LSN never advances past an applied mutation.
+	writeBarrier sync.RWMutex
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -232,7 +240,8 @@ func StartNode(opts Options) (*Node, error) {
 		return nil, err
 	}
 	n.WAL = w
-	n.lastLSN = max(disk.LastCheckpoint(), w.LastLSN())
+	n.walGroup = newWalCommitGroup(w, isFastDurability(cfg.Durability), cfg.Durability == core.DurabilityStrict)
+	n.lastLSN.Store(uint64(max(disk.LastCheckpoint(), w.LastLSN())))
 
 	// Document engine behind the protocol seam.
 	n.service = newDocService(n)
@@ -344,8 +353,12 @@ func StartNode(opts Options) (*Node, error) {
 		return nil, err
 	}
 
+	workerCtx, workerCancel := context.WithCancel(n.ctx)
+	n.workersCancel = workerCancel
+	n.workersCtx = workerCtx
+	n.startWALCheckpointWorker(workerCtx)
 	if cfg.BackgroundMaintenance {
-		n.startBackgroundWorkers()
+		n.startBackgroundWorkers(workerCtx)
 	}
 	success = true
 	return n, nil
@@ -544,11 +557,11 @@ func (n *Node) openSyncScopeStore() (*doc.CollectionHandle, error) {
 		if !core.IsKind(err, core.KindNotFound) {
 			return nil, err
 		}
-		if _, err := n.Catalog.CreateSystemCollection(syncScopeDB, syncScopeCollection, opts); err != nil {
+		if err := n.runCatalogDDL(func() error {
+			_, cerr := n.Catalog.CreateSystemCollection(syncScopeDB, syncScopeCollection, opts)
+			return cerr
+		}); err != nil {
 			return nil, err
-		}
-		if rerr := n.reopenWAL(); rerr != nil {
-			return nil, rerr
 		}
 	}
 	qualified := syncScopeDB + "." + syncScopeCollection
@@ -563,7 +576,7 @@ func (n *Node) openSyncScopeStore() (*doc.CollectionHandle, error) {
 	if n.service != nil && entry != nil {
 		collectionID := entry.ID
 		handle.Commit = func(change doc.DocumentChange, data []byte) error {
-			return n.service.appendWAL(collectionID, change, data)
+			return n.service.appendWAL(context.Background(), collectionID, change, data)
 		}
 	}
 	return handle, nil
@@ -633,35 +646,73 @@ func (n *Node) Wait() { <-n.stoppedCh }
 // AcceptErrors returns errors from listener accept loops.
 func (n *Node) AcceptErrors() <-chan error { return n.acceptErr }
 
-// reopenWAL reloads the node WAL after an out-of-band writer (catalog DDL
-// append) has advanced the shared segment files, so this handle resumes at the
-// current segment tail instead of overwriting the DDL frame.
-func (n *Node) reopenWAL() error {
-	n.walMu.Lock()
-	defer n.walMu.Unlock()
-	if n.walErr != nil {
-		return n.walErr
-	}
-	if n.WAL != nil {
-		_ = n.WAL.Close()
-		n.WAL = nil
-	}
-	w, err := wal.Open(n.Config.DataDir, wal.Options{SegmentBytes: n.Config.WALSegmentBytes})
+func isFastDurability(level core.DurabilityLevel) bool {
+	return level == core.DurabilityFast || level == core.DurabilityEphemeral
+}
+
+// openWALHandlesLocked opens the node WAL and its group committer. The caller
+// must hold ddlMu.
+func (n *Node) openWALHandlesLocked() error {
+	w, err := wal.Open(n.Config.DataDir, wal.Options{SegmentBytes: n.Config.WALSegmentBytes, Metrics: n.Metrics})
 	if err != nil {
 		n.walErr = err
 		return err
 	}
 	n.WAL = w
-	if lsn := w.LastLSN(); lsn > n.lastLSN {
-		n.lastLSN = lsn
+	n.walGroup = newWalCommitGroup(w, isFastDurability(n.Config.Durability), n.Config.Durability == core.DurabilityStrict)
+	if lsn := w.LastLSN(); uint64(lsn) > n.lastLSN.Load() {
+		n.lastLSN.Store(uint64(lsn))
 	}
 	return nil
+}
+
+// closeWALHandlesLocked drains the group committer and closes the WAL. The
+// caller must hold ddlMu.
+func (n *Node) closeWALHandlesLocked() error {
+	var errs []error
+	if n.walGroup != nil {
+		errs = append(errs, n.walGroup.close())
+		n.walGroup = nil
+	}
+	if n.WAL != nil {
+		errs = append(errs, n.WAL.Close())
+		n.WAL = nil
+	}
+	return errors.Join(errs...)
+}
+
+// runCatalogDDL performs a catalog mutation that appends a DDL record through
+// its own short-lived WAL handle, then reopens the node WAL at the new tail.
+// The node WAL is closed first so no data append can race the DDL writer.
+func (n *Node) runCatalogDDL(fn func() error) error {
+	n.ddlMu.Lock()
+	defer n.ddlMu.Unlock()
+	closeErr := n.closeWALHandlesLocked()
+	ddlErr := fn()
+	openErr := n.openWALHandlesLocked()
+	return errors.Join(closeErr, ddlErr, openErr)
+}
+
+// reopenWAL reloads the node WAL after an out-of-band writer (catalog DDL
+// append) has advanced the shared segment files, so this handle resumes at the
+// current segment tail instead of overwriting the DDL frame.
+func (n *Node) reopenWAL() error {
+	n.ddlMu.Lock()
+	defer n.ddlMu.Unlock()
+	closeErr := n.closeWALHandlesLocked()
+	openErr := n.openWALHandlesLocked()
+	return errors.Join(closeErr, openErr)
 }
 
 func (n *Node) abortStart() error {
 	var errs []error
 	if n.cancel != nil {
 		n.cancel()
+	}
+	if n.workersCancel != nil {
+		n.workersCancel()
+		n.workersWG.Wait()
+		n.workersCancel = nil
 	}
 	for _, ln := range n.Listeners {
 		errs = append(errs, ln.Close())
@@ -687,9 +738,9 @@ func (n *Node) abortStart() error {
 	if n.service != nil {
 		errs = append(errs, n.service.Close())
 	}
-	if n.WAL != nil {
-		errs = append(errs, n.WAL.Close())
-	}
+	n.ddlMu.Lock()
+	errs = append(errs, n.closeWALHandlesLocked())
+	n.ddlMu.Unlock()
 	if n.Disk != nil {
 		errs = append(errs, n.Disk.Close())
 	}
@@ -768,26 +819,14 @@ func (n *Node) Shutdown(ctx context.Context) error {
 			}
 		}
 		// Graceful checkpoint: flush storage through the last committed LSN
-		// before closing the WAL so recovery starts from a clean checkpoint.
-		if n.WAL != nil {
-			if err := n.WAL.Sync(); err != nil {
-				errs = append(errs, err)
-			}
-			if n.Disk != nil {
-				lsn := n.WAL.LastLSN()
-				if n.lastLSN > lsn {
-					lsn = n.lastLSN
-				}
-				if lsn > 0 {
-					if err := n.Disk.FlushUpTo(lsn); err != nil {
-						errs = append(errs, err)
-					}
-				}
-			}
-			if err := n.WAL.Close(); err != nil {
-				errs = append(errs, err)
-			}
+		// and drop sealed WAL segments before closing the WAL so recovery
+		// starts from a clean checkpoint.
+		n.runCheckpointOnce()
+		n.ddlMu.Lock()
+		if err := n.closeWALHandlesLocked(); err != nil {
+			errs = append(errs, err)
 		}
+		n.ddlMu.Unlock()
 		if n.Disk != nil {
 			if err := n.Disk.Close(); err != nil {
 				errs = append(errs, err)
@@ -932,25 +971,36 @@ func (a checkpointStorageAdapter) LastCheckpoint() wal.Checkpoint {
 	return wal.Checkpoint{LSN: a.disk.LastCheckpoint()}
 }
 
-func (n *Node) startBackgroundWorkers() {
-	ctx, cancel := context.WithCancel(n.ctx)
-	n.workersCancel = cancel
-
-	// Checkpoint coordinator (WAL flush + manifest checkpoint + segment delete).
+// startWALCheckpointWorker runs periodic checkpoints in every durability mode
+// (including fast) so restarts do not replay a large WAL.
+func (n *Node) startWALCheckpointWorker(ctx context.Context) {
 	n.workersWG.Add(1)
 	go func() {
 		defer n.workersWG.Done()
-		ticker := time.NewTicker(60 * time.Second)
+		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
+		last := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				n.runCheckpointOnce()
+			case now := <-ticker.C:
+				walSize := int64(0)
+				n.ddlMu.RLock()
+				if n.WAL != nil {
+					walSize = n.WAL.SizeBytes()
+				}
+				n.ddlMu.RUnlock()
+				if now.Sub(last) >= 30*time.Second || walSize >= 64*1024*1024 {
+					n.runCheckpointOnce()
+					last = time.Now()
+				}
 			}
 		}
 	}()
+}
+
+func (n *Node) startBackgroundWorkers(ctx context.Context) {
 
 	// MVCC snapshot registry GC sweeper.
 	snaps := txn.NewSnapshotRegistry()
@@ -1037,18 +1087,35 @@ func (n *Node) startBackgroundWorkers() {
 }
 
 func (n *Node) runCheckpointOnce() {
+	n.writeBarrier.Lock()
 	if n.WAL == nil || n.Disk == nil {
+		n.writeBarrier.Unlock()
 		return
 	}
-	adapter := checkpointStorageAdapter{disk: n.Disk}
-	coord := wal.NewCoordinator(wal.DefaultCheckpointConfig(), adapter, n.WAL)
-	target := n.WAL.LastLSN()
-	if n.lastLSN > target {
-		target = n.lastLSN
+	n.ddlMu.RLock()
+	w := n.WAL
+	if err := w.Sync(); err != nil {
+		n.ddlMu.RUnlock()
+		n.writeBarrier.Unlock()
+		log.Printf("mkdocumentd: checkpoint wal sync failed: %v", err)
+		return
 	}
+	target := w.LastLSN()
+	if last := core.LSN(n.lastLSN.Load()); last > target {
+		target = last
+	}
+	n.writeBarrier.Unlock()
+	defer n.ddlMu.RUnlock()
 	if target <= 0 {
 		return
 	}
+	// Storage flushing may proceed while new writes continue; every mutation
+	// with LSN <= target was fully applied before the barrier was released.
+	if n.WAL != w {
+		return // DDL reopened the WAL while we waited; next tick will checkpoint
+	}
+	adapter := checkpointStorageAdapter{disk: n.Disk}
+	coord := wal.NewCoordinator(wal.DefaultCheckpointConfig(), adapter, w)
 	if _, err := coord.RunOnce(adapter, target); err != nil {
 		log.Printf("mkdocumentd: checkpoint failed: %v", err)
 	}

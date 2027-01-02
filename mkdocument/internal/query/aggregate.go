@@ -420,6 +420,345 @@ func ExecutePipeline(ctx context.Context, stages []PipelineStage, input []core.D
 	return e.Execute(ctx, stages, input)
 }
 
+// ExecutePipelineStream is the streaming counterpart of ExecutePipeline. It
+// pulls input documents lazily through next instead of materializing the input
+// slice. Streaming stages ($match, $project, $unwind, $limit, $skip) process
+// one document at a time; blocking stages ($group, $sort) accumulate only the
+// state they need. A downstream $limit stops the upstream pull early.
+func ExecutePipelineStream(ctx context.Context, stages []PipelineStage, next func() (core.Document, bool, error), opts PipelineOptions) ([]core.Document, error) {
+	e := NewPipelineEngine(opts)
+	return e.ExecuteStream(ctx, stages, next)
+}
+
+func eofStream() (core.Document, bool, error) { return nil, false, nil }
+
+func sliceStream(docs []core.Document) func() (core.Document, bool, error) {
+	i := 0
+	return func() (core.Document, bool, error) {
+		if i >= len(docs) {
+			return nil, false, nil
+		}
+		d := docs[i]
+		docs[i] = nil
+		i++
+		return d, true, nil
+	}
+}
+
+// ExecuteStream runs stages over a lazy pull source.
+func (e *PipelineEngine) ExecuteStream(ctx context.Context, stages []PipelineStage, next func() (core.Document, bool, error)) ([]core.Document, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	depth := pipelineDepth.Add(1)
+	defer pipelineDepth.Add(-1)
+	if depth > 32 {
+		return nil, core.Newf(core.KindValidation, "pipeline nesting too deep")
+	}
+	if next == nil {
+		next = eofStream
+	}
+	cur := next
+	for i := range stages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var err error
+		cur, err = e.wrapStreamStage(ctx, stages[i], cur)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var out []core.Document
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		d, ok, err := cur()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (e *PipelineEngine) pullAll(ctx context.Context, next func() (core.Document, bool, error)) ([]core.Document, error) {
+	var docs []core.Document
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		d, ok, err := next()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return docs, nil
+		}
+		docs = append(docs, d)
+	}
+}
+
+func (e *PipelineEngine) wrapStreamStage(ctx context.Context, st PipelineStage, next func() (core.Document, bool, error)) (func() (core.Document, bool, error), error) {
+	arg, err := parseStageArg(st)
+	if err != nil {
+		return nil, err
+	}
+	switch st.Name {
+	case "$match":
+		filter, err := docpkg.ParseFilter(st.Args)
+		if err != nil {
+			return nil, err
+		}
+		return func() (core.Document, bool, error) {
+			for {
+				if err := ctx.Err(); err != nil {
+					return nil, false, err
+				}
+				d, ok, err := next()
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				matched, err := filter.Match(d)
+				if err != nil {
+					return nil, false, err
+				}
+				if matched {
+					return d, true, nil
+				}
+			}
+		}, nil
+
+	case "$project", "$addFields", "$set", "$unset", "$replaceRoot", "$replaceWith":
+		// Validate/parse once, then process one document at a time.
+		if st.Name == "$project" && arg.Kind != core.KindDocument {
+			return nil, core.Newf(core.KindValidation, "projection stage requires a document")
+		}
+		var queue []core.Document
+		return func() (core.Document, bool, error) {
+			for {
+				if len(queue) > 0 {
+					d := queue[0]
+					queue = queue[1:]
+					return d, true, nil
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, false, err
+				}
+				d, ok, err := next()
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				res, err := e.execStage(ctx, st, []core.Document{d}, nil)
+				if err != nil {
+					return nil, false, err
+				}
+				queue = res
+			}
+		}, nil
+
+	case "$unwind":
+		var queue []core.Document
+		return func() (core.Document, bool, error) {
+			for {
+				if len(queue) > 0 {
+					d := queue[0]
+					queue = queue[1:]
+					return d, true, nil
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, false, err
+				}
+				d, ok, err := next()
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				res, err := e.execStage(ctx, st, []core.Document{d}, nil)
+				if err != nil {
+					return nil, false, err
+				}
+				if len(res) == 0 {
+					continue
+				}
+				queue = res
+			}
+		}, nil
+
+	case "$limit":
+		n, ok := numericFloat(arg)
+		if !ok || n < 0 {
+			return nil, core.Newf(core.KindValidation, "$limit requires a non-negative number")
+		}
+		limit := uint64(n)
+		var emitted uint64
+		return func() (core.Document, bool, error) {
+			if emitted >= limit {
+				return eofStream()
+			}
+			d, ok, err := next()
+			if err != nil || !ok {
+				return nil, false, err
+			}
+			emitted++
+			return d, true, nil
+		}, nil
+
+	case "$skip":
+		n, ok := numericFloat(arg)
+		if !ok || n < 0 {
+			return nil, core.Newf(core.KindValidation, "$skip requires a non-negative number")
+		}
+		skip := uint64(n)
+		return func() (core.Document, bool, error) {
+			for skip > 0 {
+				if _, ok, err := next(); err != nil || !ok {
+					return nil, false, err
+				}
+				skip--
+			}
+			return next()
+		}, nil
+
+	case "$sort":
+		if arg.Kind != core.KindDocument {
+			return nil, core.Newf(core.KindValidation, "$sort requires a document")
+		}
+		spec, err := docpkg.ParseSort(st.Args)
+		if err != nil {
+			return nil, err
+		}
+		var out func() (core.Document, bool, error)
+		done := false
+		return func() (core.Document, bool, error) {
+			if !done {
+				done = true
+				docs, err := e.pullAll(ctx, next)
+				if err != nil {
+					return nil, false, err
+				}
+				if err := docpkg.SortDocuments(docs, spec); err != nil {
+					return nil, false, err
+				}
+				out = sliceStream(docs)
+			}
+			return out()
+		}, nil
+
+	case "$group":
+		if arg.Kind != core.KindDocument {
+			return nil, core.Newf(core.KindValidation, "$group requires a document")
+		}
+		idV, ok := docFieldValue(arg.Doc, "_id")
+		if !ok {
+			return nil, core.Newf(core.KindValidation, "$group requires _id")
+		}
+		keyExpr, err := ParseExpressionValue(idV)
+		if err != nil {
+			return nil, err
+		}
+		var specs []AggSpec
+		for _, f := range arg.Doc {
+			if f.Key == "_id" {
+				continue
+			}
+			sp, err := parseAccumulatorSpec(f.Key, f.Value)
+			if err != nil {
+				return nil, err
+			}
+			specs = append(specs, sp)
+		}
+		g, err := e.newGroupAgg(keyExpr, specs)
+		if err != nil {
+			return nil, err
+		}
+		var out func() (core.Document, bool, error)
+		done := false
+		return func() (core.Document, bool, error) {
+			if !done {
+				done = true
+				for {
+					if err := ctx.Err(); err != nil {
+						return nil, false, err
+					}
+					d, ok, err := next()
+					if err != nil {
+						return nil, false, err
+					}
+					if !ok {
+						break
+					}
+					if err := g.addDoc(ctx, d, nil); err != nil {
+						return nil, false, err
+					}
+				}
+				docs, err := g.finish(ctx)
+				if err != nil {
+					return nil, false, err
+				}
+				out = sliceStream(docs)
+			}
+			return out()
+		}, nil
+
+	case "$count":
+		if arg.Kind != core.KindString || arg.Str == "" {
+			return nil, core.Newf(core.KindValidation, "$count requires a field name")
+		}
+		field := arg.Str
+		var out func() (core.Document, bool, error)
+		done := false
+		return func() (core.Document, bool, error) {
+			if !done {
+				done = true
+				var n int64
+				for {
+					if err := ctx.Err(); err != nil {
+						return nil, false, err
+					}
+					_, ok, err := next()
+					if err != nil {
+						return nil, false, err
+					}
+					if !ok {
+						break
+					}
+					n++
+				}
+				if n == 0 {
+					out = sliceStream(nil)
+				} else {
+					out = sliceStream([]core.Document{{{Key: field, Value: intValue(n)}}})
+				}
+			}
+			return out()
+		}, nil
+
+	default:
+		// Blocking/rare stages fall back to materializing their input.
+		var out func() (core.Document, bool, error)
+		done := false
+		return func() (core.Document, bool, error) {
+			if !done {
+				done = true
+				docs, err := e.pullAll(ctx, next)
+				if err != nil {
+					return nil, false, err
+				}
+				res, err := e.execStage(ctx, st, docs, nil)
+				if err != nil {
+					return nil, false, err
+				}
+				out = sliceStream(res)
+			}
+			return out()
+		}, nil
+	}
+}
+
 var pipelineDepth atomic.Int32
 
 // Execute runs stages over input and returns the resulting documents.
@@ -1473,7 +1812,7 @@ func (e *PipelineEngine) stageGroup(ctx context.Context, docs []core.Document, a
 	return e.runGroup(ctx, docs, keyExpr, specs, vars)
 }
 
-func (e *PipelineEngine) runGroup(ctx context.Context, docs []core.Document, keyExpr Expr, specs []AggSpec, vars map[string]core.Value) ([]core.Document, error) {
+func (e *PipelineEngine) newGroupAgg(keyExpr Expr, specs []AggSpec) (*groupAgg, error) {
 	exprs, err := e.alignedGroupSpecs(specs)
 	if err != nil {
 		return nil, err
@@ -1485,42 +1824,52 @@ func (e *PipelineEngine) runGroup(ctx context.Context, docs []core.Document, key
 		key:     keyExpr,
 		buckets: make(map[uint64][]*groupState),
 	}
-	for _, spec := range specs {
-		if strings.ToLower(spec.Name) == "$percentile" && len(spec.Args) > 1 {
-			// p values are applied to all states below.
-			_ = spec
+	return g, nil
+}
+
+func (g *groupAgg) addDoc(ctx context.Context, d core.Document, vars map[string]core.Value) error {
+	e := g.e
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	keyRes, err := e.evalExpr(ctx, g.key, d, vars)
+	if err != nil {
+		return err
+	}
+	keyVal := keyRes.Value
+	if keyRes.Missing || keyRes.Remove {
+		keyVal = nullValue()
+	}
+	st := g.findOrCreate(keyVal)
+	for i, spec := range g.specs {
+		expr := g.exprs[i]
+		if expr == nil {
+			return core.Newf(core.KindValidation, "accumulator %s requires an argument", spec.Name)
+		}
+		if spec.Name == "$percentile" {
+			st.accs[i].pcts = percentileList(spec)
+		}
+		if err := st.accs[i].add(ctx, e.ev, expr, d, vars); err != nil {
+			return err
 		}
 	}
+	g.mem += 64 + valueMemSize(keyVal) + int64(len(g.specs))*24
+	if e.opts.MemoryBudgetBytes > 0 && g.mem > e.opts.MemoryBudgetBytes {
+		if err := g.spill(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *PipelineEngine) runGroup(ctx context.Context, docs []core.Document, keyExpr Expr, specs []AggSpec, vars map[string]core.Value) ([]core.Document, error) {
+	g, err := e.newGroupAgg(keyExpr, specs)
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range docs {
-		if err := ctx.Err(); err != nil {
+		if err := g.addDoc(ctx, d, vars); err != nil {
 			return nil, err
-		}
-		keyRes, err := e.evalExpr(ctx, keyExpr, d, vars)
-		if err != nil {
-			return nil, err
-		}
-		keyVal := keyRes.Value
-		if keyRes.Missing || keyRes.Remove {
-			keyVal = nullValue()
-		}
-		st := g.findOrCreate(keyVal)
-		for i, spec := range specs {
-			expr := g.exprs[i]
-			if expr == nil {
-				return nil, core.Newf(core.KindValidation, "accumulator %s requires an argument", spec.Name)
-			}
-			if spec.Name == "$percentile" {
-				st.accs[i].pcts = percentileList(spec)
-			}
-			if err := st.accs[i].add(ctx, e.ev, expr, d, vars); err != nil {
-				return nil, err
-			}
-		}
-		g.mem += 64 + valueMemSize(keyVal) + int64(len(specs))*24
-		if e.opts.MemoryBudgetBytes > 0 && g.mem > e.opts.MemoryBudgetBytes {
-			if err := g.spill(ctx); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return g.finish(ctx)

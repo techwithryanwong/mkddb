@@ -127,11 +127,12 @@ type DiskEngine struct {
 	maintMu             sync.Mutex
 	maintScheduler      *MaintenanceScheduler
 
-	batchDepth    atomic.Int32
-	batchMu       sync.Mutex
-	dirtyCols     map[string]bool
-	colBatchDepth map[string]int
-	fastDurability atomic.Bool
+	batchDepth       atomic.Int32
+	batchMu          sync.Mutex
+	batchLifecycleMu sync.Mutex
+	dirtyCols        map[string]bool
+	colBatchDepth    map[string]int
+	fastDurability   atomic.Bool
 }
 
 // SetFastDurability controls whether hot-tier page writes skip fsyncs
@@ -159,12 +160,29 @@ type diskCollection struct {
 	manifest     *Manifest
 	opts         CollectionOptions
 
-	mu      sync.RWMutex
-	closed  bool
-	hot     map[int]*HotTier // keyed by slot width
-	locator *LocatorTable
-	history *HistoryLog
-	warm    *WarmTier
+	mu               sync.RWMutex
+	flushMu          sync.Mutex
+	hotMu            sync.RWMutex
+	warmMu           sync.RWMutex
+	closed           bool
+	hot              map[int]*HotTier // keyed by slot width
+	locator          *LocatorTable
+	history          *HistoryLog
+	historyDirty     atomic.Bool
+	versionHighWater atomic.Uint64
+	warm             *WarmTier
+}
+
+func (cp *diskCollection) noteVersion(version uint64) {
+	if version == 0 {
+		return
+	}
+	for {
+		cur := cp.versionHighWater.Load()
+		if version <= cur || cp.versionHighWater.CompareAndSwap(cur, version) {
+			return
+		}
+	}
 }
 
 const (
@@ -362,6 +380,7 @@ func (d *DiskEngine) newDiskCollection(m *Manifest, opts CollectionOptions, dir 
 		opts:         opts,
 		hot:          make(map[int]*HotTier),
 	}
+	cp.versionHighWater.Store(m.DocVersionHighWater)
 	budget := d.cfg.MemoryBudgetBytes / 16
 	if budget <= 0 || budget > defaultLocatorCacheBytes {
 		budget = defaultLocatorCacheBytes
@@ -406,7 +425,7 @@ func (d *DiskEngine) newDiskCollection(m *Manifest, opts CollectionOptions, dir 
 		if !ok {
 			continue
 		}
-		t, err := OpenHotTier(filepath.Join(dir, e.Name()), SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Encryption: d.encryption})
+		t, err := OpenHotTier(filepath.Join(dir, e.Name()), SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Cache: d.warmCache, Encryption: d.encryption})
 		if err != nil {
 			cp.closeHandlesLocked()
 			return nil, err
@@ -503,19 +522,30 @@ func (d *DiskEngine) hotTierLocked(cp *diskCollection, width int, create bool) (
 	if width <= 0 || !validSizeClassWidth(width) {
 		return nil, core.Newf(core.KindValidation, "invalid hot tier class %d", width)
 	}
-	if t, ok := cp.hot[width]; ok {
+	cp.hotMu.RLock()
+	t := cp.hot[width]
+	cp.hotMu.RUnlock()
+	if t != nil {
 		return t, nil
 	}
 	if !create {
 		return nil, core.Newf(core.KindCorrupt, "collection %q is missing hot tier file for class %d", cp.name, width)
 	}
+	cp.hotMu.Lock()
+	defer cp.hotMu.Unlock()
+	if t := cp.hot[width]; t != nil {
+		return t, nil
+	}
 	path := filepath.Join(cp.dir, fmt.Sprintf("hot-%d.dat", width))
-	t, err := OpenHotTier(path, SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Encryption: d.encryption})
+	t, err := OpenHotTier(path, SizeClass{Width: width}, HotTierOptions{VFS: d.vfs, Cache: d.warmCache, Encryption: d.encryption})
 	if err != nil {
 		return nil, err
 	}
 	t.noSync = &d.fastDurability
-	if d.batchDepth.Load() > 0 {
+	d.batchMu.Lock()
+	active := d.batchDepth.Load() > 0 || d.colBatchDepth[cp.name] > 0
+	d.batchMu.Unlock()
+	if active {
 		t.beginBatch()
 	}
 	cp.hot[width] = t
@@ -675,6 +705,8 @@ func (d *DiskEngine) DropCollection(name string) error {
 		return nil
 	}
 	delete(d.collections, name)
+	cp.flushMu.Lock()
+	defer cp.flushMu.Unlock()
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
 	cp.closed = true
@@ -756,7 +788,9 @@ func (d *DiskEngine) Get(coll string, slot SlotID, _ SnapshotTS) ([]byte, bool, 
 		return nil, false, core.Newf(core.KindNotFound, "collection %q is closed", coll)
 	}
 	width := SizeClasses[idx]
+	cp.hotMu.RLock()
 	tier, ok := cp.hot[width]
+	cp.hotMu.RUnlock()
 	if !ok {
 		return nil, false, nil
 	}
@@ -879,7 +913,9 @@ func (d *DiskEngine) Scan(coll string, _ SnapshotTS) ([]SlotDoc, error) {
 	}
 	out := make([]SlotDoc, 0)
 	for idx, width := range SizeClasses {
+		cp.hotMu.RLock()
 		tier, ok := cp.hot[width]
+		cp.hotMu.RUnlock()
 		if !ok {
 			continue
 		}
@@ -914,6 +950,73 @@ func (d *DiskEngine) collectionSnapshot() ([]*diskCollection, error) {
 	return cps, nil
 }
 
+func (cp *diskCollection) flush(lsn *core.LSN) error {
+	cp.flushMu.Lock()
+	defer cp.flushMu.Unlock()
+	cp.mu.RLock()
+	if cp.closed {
+		cp.mu.RUnlock()
+		return nil
+	}
+	hot := make([]*HotTier, 0, len(cp.hot))
+	for _, t := range cp.hot {
+		if t != nil {
+			hot = append(hot, t)
+		}
+	}
+	locator := cp.locator
+	history := cp.history
+	manifest := *cp.manifest
+	cp.mu.RUnlock()
+
+	// Sync file contents without holding cp.mu so foreground reads/writes can
+	// continue; durability of mutations newer than the checkpoint target is
+	// covered by the WAL.
+	var errs []error
+	for _, t := range hot {
+		if err := t.Sync(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if locator != nil && !cp.engine.fastDurability.Load() {
+		if err := locator.Sync(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if history != nil {
+		if err := history.Sync(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	cp.mu.RLock()
+	if cp.closed {
+		cp.mu.RUnlock()
+		return errors.Join(errs...)
+	}
+	updated := manifest
+	updated.Files = cp.engine.manifestFilesLocked(cp)
+	if cp.history != nil {
+		updated.HistoryStartVersion = cp.history.HistoryStartVersion()
+	}
+	updated.DocVersionHighWater = cp.versionHighWater.Load()
+	cp.mu.RUnlock()
+	if lsn != nil && *lsn > updated.CheckpointLSN {
+		updated.CheckpointLSN = *lsn
+	}
+	if err := storeManifestVFSWithSync(cp.engine.vfs, cp.dir, &updated, !cp.engine.fastDurability.Load()); err != nil {
+		errs = append(errs, err)
+	} else {
+		cp.mu.Lock()
+		if !cp.closed {
+			cp.manifest = &updated
+		}
+		cp.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
+// flushLocked is the legacy flush path for callers that already hold cp.mu.
 func (cp *diskCollection) flushLocked(lsn *core.LSN) error {
 	if cp.closed {
 		return nil
@@ -926,7 +1029,7 @@ func (cp *diskCollection) flushLocked(lsn *core.LSN) error {
 			}
 		}
 	}
-	if cp.locator != nil {
+	if cp.locator != nil && !cp.engine.fastDurability.Load() {
 		if err := cp.locator.Sync(); err != nil {
 			errs = append(errs, err)
 		}
@@ -941,10 +1044,11 @@ func (cp *diskCollection) flushLocked(lsn *core.LSN) error {
 	if cp.history != nil {
 		updated.HistoryStartVersion = cp.history.HistoryStartVersion()
 	}
+	updated.DocVersionHighWater = cp.versionHighWater.Load()
 	if lsn != nil && *lsn > updated.CheckpointLSN {
 		updated.CheckpointLSN = *lsn
 	}
-	if err := storeManifestVFS(cp.engine.vfs, cp.dir, &updated); err != nil {
+	if err := storeManifestVFSWithSync(cp.engine.vfs, cp.dir, &updated, !cp.engine.fastDurability.Load()); err != nil {
 		errs = append(errs, err)
 	} else {
 		cp.manifest = &updated
@@ -1008,6 +1112,8 @@ func (d *DiskEngine) manifestFilesLocked(cp *diskCollection) []ManifestFile {
 // BeginWriteBatchFor starts a batched mutation window scoped to one collection.
 // Different collections can run write batches concurrently.
 func (d *DiskEngine) BeginWriteBatchFor(name string) {
+	d.batchLifecycleMu.Lock()
+	defer d.batchLifecycleMu.Unlock()
 	d.batchMu.Lock()
 	d.colBatchDepth[name]++
 	first := d.colBatchDepth[name] == 1
@@ -1020,6 +1126,12 @@ func (d *DiskEngine) BeginWriteBatchFor(name string) {
 		return
 	}
 	cp.mu.Lock()
+	if cp.history != nil {
+		cp.history.SetDeferSync(!d.fastDurability.Load())
+	}
+	if cp.locator != nil {
+		cp.locator.BeginBatch()
+	}
 	for _, t := range cp.hot {
 		t.beginBatch()
 	}
@@ -1029,6 +1141,8 @@ func (d *DiskEngine) BeginWriteBatchFor(name string) {
 // EndWriteBatchFor finishes a one-collection write batch. When noSync is true
 // (durability=fast), file syncs are skipped while undo state is cleared.
 func (d *DiskEngine) EndWriteBatchFor(name string, noSync bool) error {
+	d.batchLifecycleMu.Lock()
+	defer d.batchLifecycleMu.Unlock()
 	d.batchMu.Lock()
 	if d.colBatchDepth[name] <= 0 {
 		d.batchMu.Unlock()
@@ -1048,17 +1162,37 @@ func (d *DiskEngine) EndWriteBatchFor(name string, noSync bool) error {
 	defer cp.mu.Unlock()
 	var errs error
 	touched := false
+	var syncedTiers []*HotTier
 	for _, t := range cp.hot {
 		if t.dirty.Swap(false) {
 			touched = true
-			if !noSync {
-				errs = errors.Join(errs, t.Sync())
-			}
+			syncedTiers = append(syncedTiers, t)
 		}
+	}
+	if !noSync {
+		// Durability ordering: sync the batch undo image before fsyncing the
+		// data/CRC/bitmap files it protects.
+		for _, t := range syncedTiers {
+			errs = errors.Join(errs, t.syncBatchUndo())
+		}
+		for _, t := range syncedTiers {
+			errs = errors.Join(errs, t.Sync())
+		}
+		if cp.historyDirty.Swap(false) && cp.history != nil {
+			errs = errors.Join(errs, cp.history.Sync())
+		}
+		if touched && cp.locator != nil {
+			errs = errors.Join(errs, cp.locator.Sync())
+		}
+	}
+	if cp.locator != nil {
+		errs = errors.Join(errs, cp.locator.EndBatch())
+	}
+	for _, t := range cp.hot {
 		errs = errors.Join(errs, t.endBatch())
 	}
-	if touched && !noSync && cp.locator != nil {
-		errs = errors.Join(errs, cp.locator.Sync())
+	if cp.history != nil {
+		cp.history.SetDeferSync(false)
 	}
 	return errs
 }
@@ -1172,11 +1306,7 @@ func (d *DiskEngine) Flush() error {
 	}
 	var errs []error
 	for _, cp := range cps {
-		cp.mu.Lock()
-		if !cp.closed {
-			errs = append(errs, cp.flushLocked(nil))
-		}
-		cp.mu.Unlock()
+		errs = append(errs, cp.flush(nil))
 	}
 	return errors.Join(errs...)
 }
@@ -1193,12 +1323,8 @@ func (d *DiskEngine) FlushUpTo(lsn core.LSN) error {
 	}
 	var errs []error
 	for _, cp := range cps {
-		cp.mu.Lock()
-		if !cp.closed {
-			target := lsn
-			errs = append(errs, cp.flushLocked(&target))
-		}
-		cp.mu.Unlock()
+		target := lsn
+		errs = append(errs, cp.flush(&target))
 	}
 	// Even on a partial failure, track the minimum persisted checkpoint so
 	// WAL retention never advances past a lagging collection.
@@ -1225,13 +1351,14 @@ func (d *DiskEngine) FlushCollectionUpTo(name string, lsn core.LSN) error {
 	if err != nil {
 		return err
 	}
-	cp.mu.Lock()
-	defer cp.mu.Unlock()
-	if cp.closed {
+	cp.mu.RLock()
+	closed := cp.closed
+	cp.mu.RUnlock()
+	if closed {
 		return core.Newf(core.KindNotFound, "collection %q is closed", name).WithCollection(name)
 	}
 	target := lsn
-	return cp.flushLocked(&target)
+	return cp.flush(&target)
 }
 
 // LastCheckpoint returns the highest LSN durably persisted in every loaded
@@ -1355,11 +1482,15 @@ func (d *DiskEngine) Stats() EngineStats {
 	for _, cp := range cps {
 		cp.mu.RLock()
 		if !cp.closed {
+			cp.hotMu.RLock()
+			tiers := make([]*HotTier, 0, len(cp.hot))
 			for _, width := range SizeClasses {
-				tier, ok := cp.hot[width]
-				if !ok {
-					continue
+				if tier, ok := cp.hot[width]; ok {
+					tiers = append(tiers, tier)
 				}
+			}
+			cp.hotMu.RUnlock()
+			for _, tier := range tiers {
 				_ = tier.ScanSlots(func(_ uint64, header SlotHeader, _ []byte) error {
 					if header.Status == SlotLive {
 						stats.Docs++
@@ -1414,12 +1545,14 @@ func (d *DiskEngine) Close() error {
 	}
 	d.closed = true
 	for name, cp := range d.collections {
+		cp.flushMu.Lock()
 		cp.mu.Lock()
 		if !cp.closed {
 			cp.closed = true
 			errs = append(errs, cp.closeHandlesLocked())
 		}
 		cp.mu.Unlock()
+		cp.flushMu.Unlock()
 		delete(d.collections, name)
 	}
 	d.mu.Unlock()
@@ -1457,12 +1590,14 @@ func (cp *diskCollection) closeHandlesLocked() error {
 
 func (d *DiskEngine) closeAllLocked() {
 	for name, cp := range d.collections {
+		cp.flushMu.Lock()
 		cp.mu.Lock()
 		if !cp.closed {
 			cp.closed = true
 			_ = cp.closeHandlesLocked()
 		}
 		cp.mu.Unlock()
+		cp.flushMu.Unlock()
 		delete(d.collections, name)
 	}
 }
@@ -1522,6 +1657,10 @@ func loadManifestVFS(vfs VFS, collectionDir string) (*Manifest, error) {
 }
 
 func storeManifestVFS(vfs VFS, collectionDir string, m *Manifest) error {
+	return storeManifestVFSWithSync(vfs, collectionDir, m, true)
+}
+
+func storeManifestVFSWithSync(vfs VFS, collectionDir string, m *Manifest, syncFile bool) error {
 	if m == nil {
 		return core.Newf(core.KindValidation, "nil manifest")
 	}
@@ -1552,9 +1691,11 @@ func storeManifestVFS(vfs VFS, collectionDir string, m *Manifest) error {
 		cleanup()
 		return MapStorageError(core.Wrap(core.KindIO, err, "write manifest temp %q", tmpPath))
 	}
-	if err := f.Sync(); err != nil {
-		cleanup()
-		return MapStorageError(core.Wrap(core.KindIO, err, "sync manifest temp %q", tmpPath))
+	if syncFile {
+		if err := f.Sync(); err != nil {
+			cleanup()
+			return MapStorageError(core.Wrap(core.KindIO, err, "sync manifest temp %q", tmpPath))
+		}
 	}
 	if err := f.Close(); err != nil {
 		_ = vfs.Remove(tmpPath)
@@ -1564,8 +1705,10 @@ func storeManifestVFS(vfs VFS, collectionDir string, m *Manifest) error {
 		_ = vfs.Remove(tmpPath)
 		return MapStorageError(core.Wrap(core.KindIO, err, "rename manifest temp %q to %q", tmpPath, finalPath))
 	}
-	if err := vfs.SyncDir(collectionDir); err != nil {
-		return MapStorageError(core.Wrap(core.KindIO, err, "sync collection directory %q", collectionDir))
+	if syncFile {
+		if err := vfs.SyncDir(collectionDir); err != nil {
+			return MapStorageError(core.Wrap(core.KindIO, err, "sync collection directory %q", collectionDir))
+		}
 	}
 	return nil
 }

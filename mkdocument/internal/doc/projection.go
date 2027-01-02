@@ -119,6 +119,20 @@ func ParseProjection(raw string) (*Projection, error) {
 // NewProjection is an alias for ParseProjection.
 func NewProjection(raw string) (*Projection, error) { return ParseProjection(raw) }
 
+// TopLevelIncludeFields returns the set of top-level document fields required
+// by an inclusion projection (always including _id), or nil when the
+// projection is an exclusion/full projection that needs every field.
+func (p *Projection) TopLevelIncludeFields() map[string]bool {
+	if p == nil || p.spec == nil || !p.spec.inclusion {
+		return nil
+	}
+	out := map[string]bool{"_id": true}
+	for name := range p.spec.root.children {
+		out[name] = true
+	}
+	return out
+}
+
 func compileProjection(raw string) (*projectionSpec, error) {
 	spec := &projectionSpec{root: &projNode{children: make(map[string]*projNode)}}
 	if strings.TrimSpace(raw) == "" {

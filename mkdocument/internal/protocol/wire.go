@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/techwithryanwong/mkddb/mkdocument/internal/core"
 )
@@ -105,19 +106,35 @@ func ReadWire(r io.Reader) (WireMessage, error) {
 	if err != nil {
 		return WireMessage{}, err
 	}
-	// Grow in bounded chunks. A bogus large length followed by EOF does not
-	// reserve the entire declared length before receiving the actual bytes.
-	frame := append([]byte(nil), raw[:]...)
-	var chunk [32 << 10]byte
-	for len(frame) < int(h.MessageLength) {
-		size := min(len(chunk), int(h.MessageLength)-len(frame))
-		if _, err = io.ReadFull(r, chunk[:size]); err != nil {
+	total := int(h.MessageLength)
+	// Small/medium messages (the common case) get a single exact allocation.
+	// Larger frames are grown in bounded pooled chunks so a bogus large length
+	// followed by EOF never reserves the declared length up front.
+	if total <= 64<<10 {
+		frame := make([]byte, total)
+		copy(frame, raw[:])
+		if total > WireHeaderSize {
+			if _, err = io.ReadFull(r, frame[WireHeaderSize:]); err != nil {
+				return WireMessage{}, core.Wrap(core.KindCorrupt, err, "reading wire body")
+			}
+		}
+		return DecodeWire(frame)
+	}
+	frame := make([]byte, WireHeaderSize, min(total, 64<<10))
+	copy(frame, raw[:])
+	bufp := wireReadChunkPool.Get().(*[32 << 10]byte)
+	defer wireReadChunkPool.Put(bufp)
+	for len(frame) < total {
+		size := min(len(bufp), total-len(frame))
+		if _, err = io.ReadFull(r, bufp[:size]); err != nil {
 			return WireMessage{}, core.Wrap(core.KindCorrupt, err, "reading wire body")
 		}
-		frame = append(frame, chunk[:size]...)
+		frame = append(frame, bufp[:size]...)
 	}
 	return DecodeWire(frame)
 }
+
+var wireReadChunkPool = sync.Pool{New: func() any { return new([32 << 10]byte) }}
 
 func wireInvalid(message string) error { return core.Newf(core.KindCorrupt, "%s", message) }
 

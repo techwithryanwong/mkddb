@@ -146,6 +146,7 @@ var commandTable = map[string]string{
 	"createindexes": "createIndexes", "dropindexes": "dropIndexes", "listindexes": "listIndexes",
 	"listcollections": "listCollections", "listdatabases": "listDatabases",
 	"drop": "drop", "create": "create", "collmod": "collMod", "dropdatabase": "dropDatabase",
+	"collstats": "collStats", "dbstats": "dbStats",
 	"renamecollection": "renameCollection", "bulkwrite": "bulkWrite",
 	"endsessions": "endSessions", "refreshsessions": "refreshSessions",
 	"committransaction": "commitTransaction", "aborttransaction": "abortTransaction",
@@ -736,6 +737,10 @@ func (d *Dispatcher) Parse(dbArg string, doc core.Document) (*Request, error) {
 			return nil, err
 		}
 		req.Drop = v
+	case "collStats", "dbStats":
+		if _, err := parseCollStatsRequest(r, canonical); err != nil {
+			return nil, err
+		}
 	case "create":
 		v, err := parseCreateRequest(r, &env)
 		if err != nil {
@@ -1277,11 +1282,9 @@ func (d *Dispatcher) handleGetMore(ctx context.Context, req *Request) (core.Docu
 	}
 	// Cursor exhaustion removes the entry from the registry; report id 0 then.
 	var reportID int64
-	cursors.mu.Lock()
-	if c, ok := cursors.cursors[CursorID(req.GetMore.CursorID)]; ok && !c.exhausted && !c.closed {
+	if cursors.Contains(CursorID(req.GetMore.CursorID)) {
 		reportID = req.GetMore.CursorID
 	}
-	cursors.mu.Unlock()
 	cursorDoc := core.Document{
 		{Key: "id", Value: core.Value{Kind: core.KindInt64, Int64: reportID}},
 		{Key: "ns", Value: core.Value{Kind: core.KindString, Str: req.DB + "." + req.GetMore.Collection}},

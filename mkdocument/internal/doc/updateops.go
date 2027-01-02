@@ -502,7 +502,9 @@ func (u *UpdateSpec) Apply(doc *core.Document, opts UpdateOptions) (bool, []code
 			}
 		}
 		*doc = newDoc
-		return true, dirty, nil
+		// Replacement rewrites the whole document; signal unknown key delta
+		// scope with a nil dirty list.
+		return true, nil, nil
 	}
 
 	// $rename first? Mongo applies rename... order: renames, then others? We'll do rename first.

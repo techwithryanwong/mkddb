@@ -244,7 +244,7 @@ func (b *BackfillState) StepContext(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			change, err := h.write(ctx, rec.DocID, document, upgraded)
+			change, err := h.write(ctx, rec.DocID, document, upgraded, nil)
 			if err != nil {
 				return err
 			}

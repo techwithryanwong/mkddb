@@ -55,6 +55,7 @@ type Manifest struct {
 	CheckpointLSN       core.LSN        `json:"checkpoint_lsn"`
 	CatalogEpoch        uint64          `json:"catalog_epoch"`
 	HistoryStartVersion uint64          `json:"history_start_version"`
+	DocVersionHighWater uint64          `json:"doc_version_high_water,omitempty"`
 	Files               []ManifestFile  `json:"files,omitempty"`
 }
 

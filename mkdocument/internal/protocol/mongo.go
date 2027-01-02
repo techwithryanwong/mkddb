@@ -208,12 +208,16 @@ func (s *MongoServer) ServeConnectionContext(ctx context.Context, stream Stream)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cursors := s.Config.Cursors
+	baseCursors := s.Config.Cursors
 	ownsCursors := false
-	if cursors == nil {
-		cursors = NewCursorRegistry(DefaultCursorConfig())
+	if baseCursors == nil {
+		baseCursors = NewCursorRegistry(DefaultCursorConfig())
 		ownsCursors = true
 	}
+	// Cursors live in a server-wide table so getMore can be served on any
+	// connection from the client pool; each connection gets a view that owns
+	// only the cursors it opened.
+	cursors := baseCursors.view()
 	session := &Session{Cache: make(map[uint64]CachedReply), Cursors: cursors}
 	c := &mongoConn{
 		srv:         s,
@@ -283,7 +287,7 @@ func (c *mongoConn) shutdown() {
 		if c.txn != nil {
 			c.txn.releaseSession(c.session)
 		}
-		if c.ownsCursors && c.cursors != nil {
+		if c.cursors != nil {
 			c.cursors.KillAll()
 		}
 	})

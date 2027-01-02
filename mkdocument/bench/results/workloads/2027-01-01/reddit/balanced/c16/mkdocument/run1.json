@@ -1,0 +1,355 @@
+{
+  "generated_at": "2027-01-01T22:15:18Z",
+  "environment": {
+    "concurrency": "16",
+    "cpus": "16",
+    "deployment": "container",
+    "durability": "balanced",
+    "duration_s": "10.240699",
+    "fsync_p50_ms": "37.108",
+    "fsync_p99_ms": "37.331",
+    "go_version": "go1.26.3",
+    "goarch": "amd64",
+    "gogc": "400",
+    "gomaxprocs": "16",
+    "gomemlimit": "8GiB",
+    "goos": "darwin",
+    "hostname": "Ryans-iMac.local",
+    "mix": "mixed_session",
+    "offered_ops_per_sec": "97.650",
+    "runs": "1000",
+    "scale": "0.04",
+    "server_disk_bytes": "181462833",
+    "server_rss_bytes": "1187835904",
+    "server_version": "8.0.0-mkdocument",
+    "uri": "mongodb://127.0.0.1:27310/",
+    "warmup": "50",
+    "workload": "reddit"
+  },
+  "results": [
+    {
+      "name": "comment_subtree_recent",
+      "n": 11,
+      "metrics": {
+        "mean_ms": 0.6708181818181818,
+        "offered_ops_per_sec": 1.0741454743971828,
+        "ops_per_sec": 1490.7112427273619,
+        "p50_ms": 0.298,
+        "p95_ms": 0.638,
+        "p99_ms": 0.638,
+        "rows": 3
+      },
+      "passed": true
+    },
+    {
+      "name": "comment_thread_expand",
+      "n": 48,
+      "metrics": {
+        "mean_ms": 0.33085416666666667,
+        "offered_ops_per_sec": 4.687180251914979,
+        "ops_per_sec": 3022.348948194232,
+        "p50_ms": 0.3,
+        "p95_ms": 0.529,
+        "p99_ms": 0.63,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "create_comment",
+      "n": 38,
+      "metrics": {
+        "mean_ms": 745.3752631578947,
+        "offered_ops_per_sec": 3.7106843660993585,
+        "ops_per_sec": 1.3416060718874763,
+        "p50_ms": 850.859,
+        "p95_ms": 951.64,
+        "p99_ms": 966.841,
+        "rows": 38
+      },
+      "passed": true
+    },
+    {
+      "name": "create_post",
+      "n": 25,
+      "metrics": {
+        "mean_ms": 699.2719599999999,
+        "offered_ops_per_sec": 2.441239714539052,
+        "ops_per_sec": 1.4300587532511362,
+        "p50_ms": 840.317,
+        "p95_ms": 961.33,
+        "p99_ms": 962.887,
+        "rows": 28
+      },
+      "passed": true
+    },
+    {
+      "name": "edit_post",
+      "n": 24,
+      "metrics": {
+        "mean_ms": 0.2871666666666667,
+        "offered_ops_per_sec": 2.3435901259574896,
+        "ops_per_sec": 3482.211413180054,
+        "p50_ms": 0.223,
+        "p95_ms": 0.496,
+        "p99_ms": 0.512,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "home_feed",
+      "n": 151,
+      "metrics": {
+        "mean_ms": 7.574430463576159,
+        "offered_ops_per_sec": 14.745087875815873,
+        "ops_per_sec": 132.02312546093174,
+        "p50_ms": 7.296,
+        "p95_ms": 9.147,
+        "p99_ms": 13.381,
+        "rows": 5290
+      },
+      "passed": true
+    },
+    {
+      "name": "hot_rank_refresh_batch",
+      "n": 16,
+      "metrics": {
+        "mean_ms": 2.16925,
+        "offered_ops_per_sec": 1.5623934173049931,
+        "ops_per_sec": 460.9827379827707,
+        "p50_ms": 0.213,
+        "p95_ms": 0.477,
+        "p99_ms": 0.477,
+        "rows": 1
+      },
+      "passed": true
+    },
+    {
+      "name": "mix_summary",
+      "n": 1000,
+      "metrics": {
+        "error_ops": 0,
+        "fsync_p50_ms": 37.108,
+        "fsync_p99_ms": 37.331,
+        "measured_ops": 1000,
+        "measured_wall_seconds": 10.240698548,
+        "offered_ops_per_sec": 97.64958858156207,
+        "server_disk_bytes": 181462833,
+        "server_rss_bytes": 1187835904,
+        "skipped_ops": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "post_comments_top",
+      "n": 75,
+      "metrics": {
+        "mean_ms": 0.45211999999999997,
+        "offered_ops_per_sec": 7.323719143617155,
+        "ops_per_sec": 2211.760822897705,
+        "p50_ms": 0.359,
+        "p95_ms": 0.714,
+        "p99_ms": 0.752,
+        "rows": 294
+      },
+      "passed": true
+    },
+    {
+      "name": "post_detail",
+      "n": 74,
+      "metrics": {
+        "mean_ms": 0.31516216216216214,
+        "offered_ops_per_sec": 7.226069555035593,
+        "ops_per_sec": 3172.890956870593,
+        "p50_ms": 0.218,
+        "p95_ms": 0.47,
+        "p99_ms": 0.683,
+        "rows": 69
+      },
+      "passed": true
+    },
+    {
+      "name": "soft_delete_post",
+      "n": 9,
+      "metrics": {
+        "mean_ms": 27.71377777777778,
+        "offered_ops_per_sec": 0.8788462972340586,
+        "ops_per_sec": 36.08312773233972,
+        "p50_ms": 34.367,
+        "p95_ms": 39.661,
+        "p99_ms": 39.661,
+        "rows": 7
+      },
+      "passed": true
+    },
+    {
+      "name": "subreddit_feed_new",
+      "n": 97,
+      "metrics": {
+        "mean_ms": 0.8545670103092784,
+        "offered_ops_per_sec": 9.472010092411521,
+        "ops_per_sec": 1170.1814695708304,
+        "p50_ms": 0.666,
+        "p95_ms": 1.267,
+        "p99_ms": 4.378,
+        "rows": 2425
+      },
+      "passed": true
+    },
+    {
+      "name": "subreddit_meta",
+      "n": 11,
+      "metrics": {
+        "mean_ms": 0.20400000000000001,
+        "offered_ops_per_sec": 1.0741454743971828,
+        "ops_per_sec": 4901.205072658137,
+        "p50_ms": 0.198,
+        "p95_ms": 0.266,
+        "p99_ms": 0.266,
+        "rows": 11
+      },
+      "passed": true
+    },
+    {
+      "name": "subreddit_mod_log",
+      "n": 14,
+      "metrics": {
+        "mean_ms": 0.3482142857142857,
+        "offered_ops_per_sec": 1.367094240141869,
+        "ops_per_sec": 2871.665278695115,
+        "p50_ms": 0.289,
+        "p95_ms": 0.51,
+        "p99_ms": 0.51,
+        "rows": 44
+      },
+      "passed": true
+    },
+    {
+      "name": "subreddit_search_text",
+      "n": 45,
+      "metrics": {
+        "mean_ms": 1.3067777777777778,
+        "offered_ops_per_sec": 4.394231486170293,
+        "ops_per_sec": 765.2356114533528,
+        "p50_ms": 0.284,
+        "p95_ms": 6.345,
+        "p99_ms": 7.135,
+        "rows": 3
+      },
+      "passed": true
+    },
+    {
+      "name": "subreddit_top_week",
+      "n": 46,
+      "metrics": {
+        "mean_ms": 0.6212391304347826,
+        "offered_ops_per_sec": 4.491881074751856,
+        "ops_per_sec": 1609.6806474079576,
+        "p50_ms": 0.408,
+        "p95_ms": 0.889,
+        "p99_ms": 4.118,
+        "rows": 409
+      },
+      "passed": true
+    },
+    {
+      "name": "subscribe_upsert",
+      "n": 12,
+      "metrics": {
+        "mean_ms": 683.7979999999999,
+        "offered_ops_per_sec": 1.1717950629787448,
+        "ops_per_sec": 1.4624201062575415,
+        "p50_ms": 808.295,
+        "p95_ms": 865.078,
+        "p99_ms": 865.078,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "trending_subreddits",
+      "n": 102,
+      "metrics": {
+        "mean_ms": 1.9233921568627452,
+        "offered_ops_per_sec": 9.960258035319331,
+        "ops_per_sec": 519.912588421776,
+        "p50_ms": 1.723,
+        "p95_ms": 2.907,
+        "p99_ms": 3.268,
+        "rows": 1966
+      },
+      "passed": true
+    },
+    {
+      "name": "user_profile_comments",
+      "n": 29,
+      "metrics": {
+        "mean_ms": 0.5433793103448276,
+        "offered_ops_per_sec": 2.8318380688653,
+        "ops_per_sec": 1840.322805311933,
+        "p50_ms": 0.471,
+        "p95_ms": 0.807,
+        "p99_ms": 0.873,
+        "rows": 524
+      },
+      "passed": true
+    },
+    {
+      "name": "user_profile_posts",
+      "n": 39,
+      "metrics": {
+        "mean_ms": 0.4551538461538462,
+        "offered_ops_per_sec": 3.8083339546809207,
+        "ops_per_sec": 2196.9703328449486,
+        "p50_ms": 0.374,
+        "p95_ms": 0.781,
+        "p99_ms": 0.854,
+        "rows": 217
+      },
+      "passed": true
+    },
+    {
+      "name": "user_votes_lookup",
+      "n": 23,
+      "metrics": {
+        "mean_ms": 0.49473913043478257,
+        "offered_ops_per_sec": 2.245940537375928,
+        "ops_per_sec": 2021.1523257267997,
+        "p50_ms": 0.278,
+        "p95_ms": 0.574,
+        "p99_ms": 0.714,
+        "rows": 138
+      },
+      "passed": true
+    },
+    {
+      "name": "vote_flip",
+      "n": 29,
+      "metrics": {
+        "mean_ms": 716.796275862069,
+        "offered_ops_per_sec": 2.8318380688653,
+        "ops_per_sec": 1.395096483207322,
+        "p50_ms": 771.669,
+        "p95_ms": 908.259,
+        "p99_ms": 909.225,
+        "rows": 0
+      },
+      "passed": true
+    },
+    {
+      "name": "vote_upsert_and_apply",
+      "n": 82,
+      "metrics": {
+        "mean_ms": 736.785987804878,
+        "offered_ops_per_sec": 8.00726626368809,
+        "ops_per_sec": 1.3572462220322594,
+        "p50_ms": 849.571,
+        "p95_ms": 969.407,
+        "p99_ms": 983.033,
+        "rows": 0
+      },
+      "passed": true
+    }
+  ]
+}

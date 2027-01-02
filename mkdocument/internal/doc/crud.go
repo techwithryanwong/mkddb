@@ -20,7 +20,10 @@ import (
 const maxOCCAttempts = 8
 
 type FindOptions struct {
-	Projection   string
+	Projection string
+	// SelectFields restricts BSON decoding to these top-level fields (plus
+	// _id). Nil decodes the full document.
+	SelectFields map[string]bool
 	Sort         string
 	Skip         uint64
 	Limit        uint64
@@ -31,6 +34,9 @@ type FindOptions struct {
 	// FilterDoc is the raw decoded filter used for secondary index selection.
 	// Residual filtering with the compiled Filter still applies to every row.
 	FilterDoc *core.Document
+	// ReuseDoc lets the cursor reuse one document buffer across rows; callers
+	// must consume each document before requesting the next one.
+	ReuseDoc bool
 }
 
 type WriteResult struct {
@@ -52,6 +58,10 @@ type DocumentChange struct {
 	DocID         core.DocID
 	Version       uint64
 	Before, After core.Document
+	// DirtyPaths lists the fields modified by an update. Index maintenance
+	// uses it to skip indexes whose key paths are unaffected; nil means all
+	// index keys must be recomputed.
+	DirtyPaths []codec.Path
 }
 
 // AtomicIndexHook preflights all index entries before commit and publishes them
@@ -72,6 +82,8 @@ type Hooks struct {
 	Oplog     OplogHook
 }
 
+const writeStripes = 64
+
 type CollectionStore interface {
 	GetDoc(string, core.DocID, storage.SnapshotTS) (storage.DocRecord, bool, error)
 	ScanDocs(string, storage.SnapshotTS, func(storage.DocRecord) error) error
@@ -79,25 +91,31 @@ type CollectionStore interface {
 	DeleteDoc(string, core.DocID, uint64) (bool, error)
 }
 
-// CollectionHandle is shared by callers of a collection. It serializes
-// read-modify-write operations against that collection's primary index.
+// CollectionHandle is shared by callers of a collection. Reads are lock-free
+// apart from short metadata lookups; writes apply MVCC visibility and
+// per-document striped locks so independent documents proceed concurrently.
 type CollectionHandle struct {
 	Name       string
 	Store      CollectionStore
 	Hooks      Hooks
 	TimeSeries *TimeSeriesCollection
 	// Commit records the mutation ahead of the store write when configured.
-	Commit  func(DocumentChange, []byte) error
-	mu      sync.RWMutex
-	ready   bool
-	version uint64
-	nextID  core.DocID
-	primary map[uint64][]primaryDoc
-}
+	Commit func(DocumentChange, []byte) error
+	// CommitCtx is the context-aware variant used by the server so a write
+	// command can batch WAL appends/fsyncs across documents.
+	CommitCtx func(context.Context, DocumentChange, []byte) error
+	mu        sync.RWMutex
+	ready     bool
+	nextID    core.DocID
+	primary   map[string]core.DocID
 
-type primaryDoc struct {
-	id    core.Value
-	docID core.DocID
+	stripes [writeStripes]sync.Mutex
+
+	// verMu protects version allocation and the pending set used to compute a
+	// consistent read snapshot (min in-flight version - 1).
+	verMu   sync.Mutex
+	version uint64
+	pending map[uint64]struct{}
 }
 
 func NewCollectionHandle(name string, store CollectionStore, hooks Hooks) *CollectionHandle {
@@ -118,7 +136,7 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 	if h.Store == nil {
 		return core.Newf(core.KindValidation, "collection has no document store")
 	}
-	primary := make(map[uint64][]primaryDoc)
+	primary := make(map[string]core.DocID)
 	var last core.DocID
 	var version uint64
 	err := h.Store.ScanDocs(h.Name, storage.SnapshotTS(math.MaxUint64), func(r storage.DocRecord) error {
@@ -136,13 +154,11 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 		if !ok {
 			return core.Newf(core.KindCorrupt, "document %d has no _id", r.DocID)
 		}
-		hash := core.HashValue(id)
-		for _, other := range primary[hash] {
-			if core.EqualBSON(other.id, id) {
-				return core.Newf(core.KindCorrupt, "duplicate persisted _id")
-			}
+		key := core.CanonicalKey(id)
+		if _, exists := primary[key]; exists {
+			return core.Newf(core.KindCorrupt, "duplicate persisted _id")
 		}
-		primary[hash] = append(primary[hash], primaryDoc{id, r.DocID})
+		primary[key] = r.DocID
 		last = max(last, r.DocID)
 		version = max(version, r.Version)
 		return nil
@@ -168,6 +184,72 @@ func (h *CollectionHandle) initialize(ctx context.Context) error {
 	}
 	h.primary, h.nextID, h.version, h.ready = primary, last, version, true
 	return nil
+}
+
+func (h *CollectionHandle) ensureReady(ctx context.Context) error {
+	if h.TimeSeries != nil {
+		return nil
+	}
+	h.mu.RLock()
+	ready := h.ready
+	h.mu.RUnlock()
+	if ready {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ready {
+		return nil
+	}
+	return h.initialize(ctx)
+}
+
+func (h *CollectionHandle) stripeForValue(id core.Value) *sync.Mutex {
+	return &h.stripes[core.HashValue(id)%writeStripes]
+}
+
+func (h *CollectionHandle) stripeForDocID(id core.DocID) *sync.Mutex {
+	return &h.stripes[uint64(id)%writeStripes]
+}
+
+func (h *CollectionHandle) allocVersion() (uint64, error) {
+	h.verMu.Lock()
+	defer h.verMu.Unlock()
+	if h.version == math.MaxUint64 {
+		return 0, core.Newf(core.KindStorageFull, "document version exhausted")
+	}
+	h.version = max(h.version+1, uint64(time.Now().UnixNano()))
+	if h.pending == nil {
+		h.pending = make(map[uint64]struct{})
+	}
+	h.pending[h.version] = struct{}{}
+	return h.version, nil
+}
+
+func (h *CollectionHandle) finishVersion(version uint64) {
+	h.verMu.Lock()
+	delete(h.pending, version)
+	h.verMu.Unlock()
+}
+
+// snapshotVersion returns the largest version at or below which every
+// allocated write has finished applying to storage and indexes.
+func (h *CollectionHandle) snapshotVersion() uint64 {
+	h.verMu.Lock()
+	defer h.verMu.Unlock()
+	if len(h.pending) == 0 {
+		return h.version
+	}
+	minPending := uint64(math.MaxUint64)
+	for v := range h.pending {
+		if v < minPending {
+			minPending = v
+		}
+	}
+	if minPending == 0 {
+		return 0
+	}
+	return minPending - 1
 }
 
 func (h *CollectionHandle) recordsAfter(snapshot storage.SnapshotTS, after core.DocID) (func() (storage.DocRecord, error), error) {
@@ -202,30 +284,43 @@ func (h *CollectionHandle) upcast(d core.Document) (core.Document, error) {
 }
 
 func (h *CollectionHandle) lookupPrimary(id core.Value) (core.DocID, bool) {
-	hash := core.HashValue(id)
-	for _, entry := range h.primary[hash] {
-		if core.EqualBSON(entry.id, id) {
-			return entry.docID, true
-		}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.lookupPrimaryLocked(id)
+}
+
+func (h *CollectionHandle) lookupPrimaryLocked(id core.Value) (core.DocID, bool) {
+	docID, ok := h.primary[core.CanonicalKey(id)]
+	return docID, ok
+}
+
+func (h *CollectionHandle) addPrimary(id core.Value, docID core.DocID) {
+	key := core.CanonicalKey(id)
+	h.mu.Lock()
+	if h.primary == nil {
+		h.primary = make(map[string]core.DocID)
 	}
-	return 0, false
+	h.primary[key] = docID
+	h.mu.Unlock()
+}
+
+func (h *CollectionHandle) nextDocID() (core.DocID, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nextID == math.MaxUint64 {
+		return 0, core.Newf(core.KindStorageFull, "DocID space exhausted")
+	}
+	h.nextID++
+	return h.nextID, nil
 }
 
 func (h *CollectionHandle) removePrimary(id core.Value, docID core.DocID) {
-	hash := core.HashValue(id)
-	list := h.primary[hash]
-	for i, entry := range list {
-		if entry.docID == docID {
-			list[i] = list[len(list)-1]
-			list = list[:len(list)-1]
-			break
-		}
+	key := core.CanonicalKey(id)
+	h.mu.Lock()
+	if cur, ok := h.primary[key]; ok && cur == docID {
+		delete(h.primary, key)
 	}
-	if len(list) == 0 {
-		delete(h.primary, hash)
-	} else {
-		h.primary[hash] = list
-	}
+	h.mu.Unlock()
 }
 
 type equalityField struct {
@@ -297,6 +392,49 @@ func filterID(filter *Filter) (core.Value, bool) {
 	return found, seen
 }
 
+// filterIDValue returns the equality _id predicate from either a parsed or
+// document-compiled filter.
+func filterIDValue(filter *Filter) (core.Value, bool) {
+	if id, ok := filterID(filter); ok {
+		return id, true
+	}
+	if filter != nil && filter.FilterDoc != nil {
+		if preds := extractFieldPredicates(*filter.FilterDoc); preds["_id"] != nil && len(preds["_id"].Eq) == 1 {
+			return preds["_id"].Eq[0], true
+		}
+	}
+	return core.Value{}, false
+}
+
+// lockLoadByID acquires the document stripe for idVal and reloads the latest
+// document, verifying the authorized filter. The caller must unlock stripe
+// when it is non-nil.
+func (h *CollectionHandle) lockLoadByID(ctx context.Context, idVal core.Value, authorized *Filter) (*sync.Mutex, storage.DocRecord, core.Document, bool, error) {
+	stripe := h.stripeForValue(idVal)
+	stripe.Lock()
+	docID, ok := h.lookupPrimary(idVal)
+	if !ok {
+		return stripe, storage.DocRecord{}, nil, false, nil
+	}
+	rec, doc, found, err := h.reloadLatest(ctx, docID)
+	if err != nil {
+		stripe.Unlock()
+		return nil, storage.DocRecord{}, nil, false, err
+	}
+	if !found {
+		return stripe, rec, nil, false, nil
+	}
+	matched, err := authorized.Match(doc)
+	if err != nil {
+		stripe.Unlock()
+		return nil, storage.DocRecord{}, nil, false, err
+	}
+	if !matched {
+		return stripe, rec, nil, false, nil
+	}
+	return stripe, rec, doc, true, nil
+}
+
 func (h *CollectionHandle) indexLookupReader(id core.Value, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
 	docID, ok := h.lookupPrimary(id)
 	if !ok {
@@ -331,19 +469,32 @@ func (h *CollectionHandle) secondaryLookupReader(reader SecondaryIndexReader, fi
 	if plan == nil {
 		return nil, nil
 	}
+	if _, ok := reader.(SecondaryEntryReader); ok {
+		entries, err := h.lookupPlanEntries(reader, plan, preds, snapshot, false)
+		if err != nil {
+			return nil, err
+		}
+		refs := filterSecondaryEntries(entries, plan, preds)
+		return h.refsToRecordReaderLazy(dedupDocRefs(refs), snapshot), nil
+	}
 	var refs []SecondaryDocRef
 	var err error
 	switch {
-	case len(plan.InValues) > 0:
-		for _, tuple := range plan.InValues {
+	case len(plan.InBounds) > 0:
+		for _, b := range plan.InBounds {
 			var hits []SecondaryDocRef
-			hits, err = reader.SecondaryLookupRange(plan.Index.Name, tuple, plan.Hi)
+			hits, err = reader.SecondaryLookupRange(plan.Index.Name, b.Lo, b.Hi)
 			if err != nil {
 				return nil, err
 			}
 			refs = append(refs, hits...)
 		}
-	case plan.Range:
+	case plan.Values != nil:
+		refs, err = reader.SecondaryLookupEq(plan.Index.Name, plan.Values)
+		if err != nil {
+			return nil, err
+		}
+	case plan.Range || len(plan.Lo) > 0 || len(plan.Hi) > 0:
 		refs, err = reader.SecondaryLookupRange(plan.Index.Name, plan.Lo, plan.Hi)
 		if err != nil {
 			return nil, err
@@ -357,24 +508,335 @@ func (h *CollectionHandle) secondaryLookupReader(reader SecondaryIndexReader, fi
 	return h.refsToRecordReader(refs, snapshot)
 }
 
-func (h *CollectionHandle) refsToRecordReaderPreserveOrder(refs []SecondaryDocRef, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
-	seen := make(map[core.DocID]struct{}, len(refs))
-	recs := make([]storage.DocRecord, 0, len(refs))
-	for _, r := range refs {
-		if _, ok := seen[r.DocID]; ok {
+func (h *CollectionHandle) lookupPlanEntries(reader SecondaryIndexReader, plan *secondaryPlan, preds map[string]*secondaryPred, snapshot storage.SnapshotTS, decodeKeys bool) ([]SecondaryDocEntry, error) {
+	entryReader, ok := reader.(SecondaryEntryReader)
+	if !ok {
+		return nil, nil
+	}
+	var constraints []SecondaryKeyConstraint
+	if creader, ok := reader.(ConstrainedEntryReader); ok {
+		for i, kf := range plan.Index.Keys {
+			p := preds[kf.Path]
+			if p == nil || (len(p.Eq) == 0 && !p.Range) {
+				continue
+			}
+			constraints = append(constraints, SecondaryKeyConstraint{
+				Field: i, Eq: p.Eq, Range: p.Range,
+				Low: p.Low, High: p.High, HasLow: p.HasLow, HasHigh: p.HasHigh,
+			})
+		}
+		var entries []SecondaryDocEntry
+		lookupRange := func(lo, hi []core.Value) error {
+			var hits []SecondaryDocEntry
+			var err error
+			if creader != nil {
+				hits, err = creader.SecondaryLookupRangeEntriesConstrained(plan.Index.Name, lo, hi, uint64(snapshot), constraints, decodeKeys)
+			} else {
+				hits, err = entryReader.SecondaryLookupRangeEntries(plan.Index.Name, lo, hi, uint64(snapshot))
+			}
+			if err != nil {
+				return err
+			}
+			entries = append(entries, hits...)
+			return nil
+		}
+		var err error
+		switch {
+		case len(plan.InBounds) > 0:
+			for _, b := range plan.InBounds {
+				if err := lookupRange(b.Lo, b.Hi); err != nil {
+					return nil, err
+				}
+			}
+		case plan.Values != nil:
+			if creader != nil {
+				entries, err = creader.SecondaryLookupEqEntriesConstrained(plan.Index.Name, plan.Values, uint64(snapshot), constraints, decodeKeys)
+			} else {
+				entries, err = entryReader.SecondaryLookupEqEntries(plan.Index.Name, plan.Values, uint64(snapshot))
+			}
+		case plan.Range || len(plan.Lo) > 0 || len(plan.Hi) > 0:
+			if err = lookupRange(plan.Lo, plan.Hi); err != nil {
+				return nil, err
+			}
+		default:
+			if creader != nil {
+				entries, err = creader.SecondaryLookupEqEntriesConstrained(plan.Index.Name, plan.Values, uint64(snapshot), constraints, decodeKeys)
+			} else {
+				entries, err = entryReader.SecondaryLookupEqEntries(plan.Index.Name, plan.Values, uint64(snapshot))
+			}
+		}
+		return entries, err
+	}
+	var entries []SecondaryDocEntry
+	lookupRangeOld := func(lo, hi []core.Value) error {
+		hits, err := entryReader.SecondaryLookupRangeEntries(plan.Index.Name, lo, hi, uint64(snapshot))
+		if err != nil {
+			return err
+		}
+		entries = append(entries, hits...)
+		return nil
+	}
+	var err error
+	switch {
+	case len(plan.InBounds) > 0:
+		for _, b := range plan.InBounds {
+			if err := lookupRangeOld(b.Lo, b.Hi); err != nil {
+				return nil, err
+			}
+		}
+	case plan.Values != nil:
+		entries, err = entryReader.SecondaryLookupEqEntries(plan.Index.Name, plan.Values, uint64(snapshot))
+	case plan.Range || len(plan.Lo) > 0 || len(plan.Hi) > 0:
+		if err = lookupRangeOld(plan.Lo, plan.Hi); err != nil {
+			return nil, err
+		}
+	default:
+		entries, err = entryReader.SecondaryLookupEqEntries(plan.Index.Name, plan.Values, uint64(snapshot))
+	}
+	return entries, err
+}
+
+func (h *CollectionHandle) orderedIndexNext(reader SecondaryIndexReader, filterDoc core.Document, snapshot storage.SnapshotTS, sortSpec *SortSpec) (func() (storage.DocRecord, error), error) {
+	oc, ok := reader.(OrderedConstrainedEntryReader)
+	if !ok || sortSpec == nil || len(sortSpec.Keys) == 0 {
+		return nil, nil
+	}
+	preds := extractFieldPredicates(filterDoc)
+	bestPlan := chooseSecondaryIndex(reader.SecondaryIndexes(), preds)
+	if bestPlan == nil {
+		return nil, nil
+	}
+	for _, idx := range reader.SecondaryIndexes() {
+		if idx.Name != bestPlan.Index.Name {
 			continue
 		}
-		seen[r.DocID] = struct{}{}
-		rec, found, err := h.Store.GetDoc(h.Name, r.DocID, snapshot)
+		if idx.Kind == "text" || idx.Kind == "hash" || len(idx.Keys) == 0 {
+			continue
+		}
+		if !partialIndexUsable(idx.PartialFilter, preds) {
+			continue
+		}
+		pos := -1
+		for i, k := range idx.Keys {
+			if k.Path == sortSpec.Keys[0].Path {
+				pos = i
+				break
+			}
+		}
+		if pos < 0 {
+			continue
+		}
+		if pos+len(sortSpec.Keys) > len(idx.Keys) {
+			continue
+		}
+		eqPrefix := true
+		for i := 0; i < pos; i++ {
+			p := preds[idx.Keys[i].Path]
+			if p == nil || len(p.Eq) != 1 {
+				eqPrefix = false
+				break
+			}
+		}
+		if !eqPrefix {
+			continue
+		}
+		same, rev := true, true
+		for j, sk := range sortSpec.Keys {
+			ik := idx.Keys[pos+j]
+			if ik.Path != sk.Path {
+				same, rev = false, false
+				break
+			}
+			desc := sk.Dir < 0
+			if ik.Desc != desc {
+				same = false
+			}
+			if ik.Desc == desc {
+				rev = false
+			}
+		}
+		if !same && !rev {
+			continue
+		}
+		plan := matchSecondaryIndex(idx, preds)
+		if plan == nil || len(plan.InBounds) > 0 {
+			continue
+		}
+		var constraints []SecondaryKeyConstraint
+		for i, kf := range idx.Keys {
+			p := preds[kf.Path]
+			if p == nil || (len(p.Eq) == 0 && !p.Range) {
+				continue
+			}
+			constraints = append(constraints, SecondaryKeyConstraint{
+				Field: i, Eq: p.Eq, Range: p.Range,
+				Low: p.Low, High: p.High, HasLow: p.HasLow, HasHigh: p.HasHigh,
+			})
+		}
+		entries, err := oc.SecondaryLookupRangeEntriesConstrainedOrdered(idx.Name, plan.Lo, plan.Hi, uint64(snapshot), constraints, false, rev)
 		if err != nil {
 			return nil, err
 		}
-		if !found || rec.Deleted {
+		if len(entries) == 0 {
+			return eofRecordReader(), nil
+		}
+		refs := make([]SecondaryDocRef, 0, len(entries))
+		var seen map[core.DocID]struct{}
+		for _, e := range entries {
+			if len(entries) > 1 {
+				if seen == nil {
+					seen = make(map[core.DocID]struct{}, len(entries))
+				}
+				if _, dup := seen[e.DocID]; dup {
+					continue
+				}
+				seen[e.DocID] = struct{}{}
+			}
+			refs = append(refs, SecondaryDocRef{DocID: e.DocID, Version: e.Version})
+		}
+		return h.refsToRecordReaderLazy(refs, snapshot), nil
+	}
+	return nil, nil
+}
+
+// ScanCoveredIndex entries for an index that covers all filter paths plus the
+// required paths. It returns decoded key values aligned with info.Keys, and
+// false when no covering index exists or the index is multikey (fanout would
+// duplicate documents for a scalar group).
+func (h *CollectionHandle) ScanCoveredIndex(ctx context.Context, filterDoc core.Document, requiredPaths []string) (SecondaryIndexInfo, [][]core.Value, bool, error) {
+	if h.TimeSeries != nil {
+		return SecondaryIndexInfo{}, nil, false, nil
+	}
+	if err := h.ensureReady(ctx); err != nil {
+		return SecondaryIndexInfo{}, nil, false, err
+	}
+	reader := h.Hooks.IndexRead
+	if reader == nil {
+		return SecondaryIndexInfo{}, nil, false, nil
+	}
+	if _, ok := reader.(SecondaryEntryReader); !ok {
+		return SecondaryIndexInfo{}, nil, false, nil
+	}
+	preds := extractFieldPredicates(filterDoc)
+	plan := chooseCoveringIndex(reader.SecondaryIndexes(), preds, requiredPaths)
+	if plan == nil {
+		return SecondaryIndexInfo{}, nil, false, nil
+	}
+	snapshot := storage.SnapshotTS(h.snapshotVersion())
+	entries, err := h.lookupPlanEntries(reader, plan, preds, snapshot, true)
+	if err != nil || entries == nil {
+		return SecondaryIndexInfo{}, nil, false, err
+	}
+	seen := make(map[core.DocID]struct{}, len(entries))
+	out := make([][]core.Value, 0, len(entries))
+	for _, e := range entries {
+		if len(e.Key) != len(plan.Index.Keys) {
+			return SecondaryIndexInfo{}, nil, false, nil
+		}
+		if _, dup := seen[e.DocID]; dup {
+			return SecondaryIndexInfo{}, nil, false, nil
+		}
+		seen[e.DocID] = struct{}{}
+		ok := true
+		for i, kf := range plan.Index.Keys {
+			if p := preds[kf.Path]; p != nil && !predMatchesKeyValue(p, e.Key[i]) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
 			continue
 		}
-		recs = append(recs, rec)
+		out = append(out, e.Key)
 	}
-	return sliceRecordReader(recs), nil
+	return plan.Index, out, true, nil
+}
+
+// refsToRecordReaderLazy fetches matching documents only as the cursor
+// consumes them. Reference slices can be large (tenant-prefix scans) and the
+// caller may stop early via $limit or a sort limit.
+func (h *CollectionHandle) refsToRecordReaderLazy(refs []SecondaryDocRef, snapshot storage.SnapshotTS) func() (storage.DocRecord, error) {
+	i := 0
+	into, hasInto := h.Store.(interface {
+		GetDocInto(string, core.DocID, storage.SnapshotTS, []byte, []byte) (storage.DocRecord, bool, error)
+	})
+	var buf, scratch []byte
+	if hasInto {
+		buf = make([]byte, 32*1024)
+		scratch = make([]byte, 4096)
+	}
+	return func() (storage.DocRecord, error) {
+		for i < len(refs) {
+			r := refs[i]
+			i++
+			if hasInto {
+				rec, found, err := into.GetDocInto(h.Name, r.DocID, snapshot, buf, scratch)
+				if err != nil {
+					return storage.DocRecord{}, err
+				}
+				if !found || rec.Deleted {
+					continue
+				}
+				return rec, nil
+			}
+			rec, found, err := h.Store.GetDoc(h.Name, r.DocID, snapshot)
+			if err != nil {
+				return storage.DocRecord{}, err
+			}
+			if !found || rec.Deleted {
+				continue
+			}
+			return rec, nil
+		}
+		return storage.DocRecord{}, io.EOF
+	}
+}
+
+func (h *CollectionHandle) refsToRecordReaderPreserveOrder(refs []SecondaryDocRef, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
+	seen := make(map[core.DocID]struct{}, len(refs))
+	into, hasInto := h.Store.(docIntoStore)
+	var bufp, scratchp *[]byte
+	if hasInto {
+		bufp = docReadBufPool.Get().(*[]byte)
+		scratchp = docScratchPool.Get().(*[]byte)
+	}
+	released := false
+	release := func() {
+		if hasInto && !released {
+			released = true
+			docReadBufPool.Put(bufp)
+			docScratchPool.Put(scratchp)
+		}
+	}
+	i := 0
+	return func() (storage.DocRecord, error) {
+		for i < len(refs) {
+			r := refs[i]
+			i++
+			if _, ok := seen[r.DocID]; ok {
+				continue
+			}
+			seen[r.DocID] = struct{}{}
+			var rec storage.DocRecord
+			var found bool
+			var err error
+			if hasInto {
+				rec, found, err = into.GetDocInto(h.Name, r.DocID, snapshot, *bufp, *scratchp)
+			} else {
+				rec, found, err = h.Store.GetDoc(h.Name, r.DocID, snapshot)
+			}
+			if err != nil {
+				release()
+				return storage.DocRecord{}, err
+			}
+			if !found || rec.Deleted {
+				continue
+			}
+			return rec, nil
+		}
+		release()
+		return storage.DocRecord{}, io.EOF
+	}, nil
 }
 
 func (h *CollectionHandle) refsToRecordReader(refs []SecondaryDocRef, snapshot storage.SnapshotTS) (func() (storage.DocRecord, error), error) {
@@ -394,8 +856,6 @@ func (h *CollectionHandle) refsToRecordReader(refs []SecondaryDocRef, snapshot s
 }
 
 func (h *CollectionHandle) InsertOne(ctx context.Context, d core.Document) (core.Value, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	return h.insert(ctx, d)
 }
 
@@ -407,8 +867,6 @@ func (h *CollectionHandle) InsertMany(ctx context.Context, docs []core.Document,
 	if len(orderedOpt) > 0 {
 		ordered = orderedOpt[0]
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	var result WriteResult
 	var firstErr error
 	for _, d := range docs {
@@ -437,7 +895,7 @@ func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Va
 	if err := contextError(ctx); err != nil {
 		return core.Value{}, err
 	}
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return core.Value{}, err
 	}
 	d = d.Clone()
@@ -452,28 +910,32 @@ func (h *CollectionHandle) insert(ctx context.Context, d core.Document) (core.Va
 	if id.Kind == core.KindArray || id.Kind == core.KindRegex {
 		return core.Value{}, core.Newf(core.KindValidation, "invalid _id value")
 	}
+	stripe := h.stripeForValue(id)
+	stripe.Lock()
+	defer stripe.Unlock()
 	if _, duplicate := h.lookupPrimary(id); duplicate {
 		return core.Value{}, core.Newf(core.KindDuplicateKey, "duplicate _id")
 	}
-	if h.nextID == math.MaxUint64 {
-		return core.Value{}, core.Newf(core.KindStorageFull, "DocID space exhausted")
+	docID, err := h.nextDocID()
+	if err != nil {
+		return core.Value{}, err
 	}
-	h.nextID++
-	docID := h.nextID
-	hash := core.HashValue(id)
+	var change DocumentChange
 	for attempt := 0; ; attempt++ {
-		change, err := h.write(ctx, docID, nil, d)
+		change, err = h.write(ctx, docID, nil, d, nil)
 		if err == nil {
-			h.primary[hash] = append(h.primary[hash], primaryDoc{id.Clone(), docID})
-			return id, h.notify(change)
+			break
 		}
 		if !core.IsKind(err, core.KindConflict) || attempt+1 >= maxOCCAttempts {
 			return core.Value{}, err
 		}
 	}
+	h.addPrimary(id, docID)
+	h.finishVersion(change.Version)
+	return id, h.notify(change)
 }
 
-func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, after core.Document) (DocumentChange, error) {
+func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, after core.Document, dirty []codec.Path) (DocumentChange, error) {
 	if err := contextError(ctx); err != nil {
 		return DocumentChange{}, err
 	}
@@ -483,7 +945,7 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 		if h.Hooks.Schema != nil {
 			version = h.Hooks.Schema.Current()
 		}
-		after = setSchemaVersion(after.Clone(), version)
+		after = setSchemaVersion(after, version)
 		action := security.ActionUpdate
 		if before == nil {
 			action = security.ActionInsert
@@ -502,18 +964,21 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 			return DocumentChange{}, err
 		}
 	}
-	if h.version == math.MaxUint64 {
-		return DocumentChange{}, core.Newf(core.KindStorageFull, "document version exhausted")
+	ver, err := h.allocVersion()
+	if err != nil {
+		return DocumentChange{}, err
 	}
-	// A persisted store may contain tombstones with versions newer than its
-	// live rows. Wall time supplies a floor for reopened handles.
-	h.version = max(h.version+1, uint64(time.Now().UnixNano()))
-	change := DocumentChange{Collection: h.Name, DocID: id, Version: h.version, Before: before, After: after}
+	change := DocumentChange{Collection: h.Name, DocID: id, Version: ver, Before: before, After: after, DirtyPaths: dirty}
 	if err := contextError(ctx); err != nil {
+		h.finishVersion(ver)
 		return DocumentChange{}, err
 	}
 	apply := func() error {
-		if h.Commit != nil {
+		if h.CommitCtx != nil {
+			if err := h.CommitCtx(ctx, change, data); err != nil {
+				return err
+			}
+		} else if h.Commit != nil {
 			if err := h.Commit(change, data); err != nil {
 				return err
 			}
@@ -527,6 +992,7 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 	}
 	if hook, ok := h.Hooks.Index.(AtomicIndexHook); ok {
 		if err := hook.ApplyChange(change, apply); err != nil {
+			h.finishVersion(ver)
 			return DocumentChange{}, err
 		}
 	} else {
@@ -541,10 +1007,12 @@ func (h *CollectionHandle) write(ctx context.Context, id core.DocID, before, aft
 				err = h.Hooks.Index.OnUpdate(h.Name, id, before, after)
 			}
 			if err != nil {
+				h.finishVersion(ver)
 				return DocumentChange{}, err
 			}
 		}
 		if err := apply(); err != nil {
+			h.finishVersion(ver)
 			return DocumentChange{}, err
 		}
 	}
@@ -562,23 +1030,17 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if h.TimeSeries != nil {
 		return h.TimeSeries.Find(ctx, filter, opts)
 	}
-	// Reads that do not need to initialize the primary index take a read lock
-	// so concurrent queries on the same collection can proceed in parallel.
-	h.mu.RLock()
-	ready := h.ready && h.Store != nil
-	h.mu.RUnlock()
-	if ready {
-		h.mu.RLock()
-		defer h.mu.RUnlock()
-	} else {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-	}
 	if h.Store == nil {
 		return nil, core.Newf(core.KindValidation, "collection has no document store")
 	}
 	if err := contextError(ctx); err != nil {
 		return nil, err
+	}
+	if err := h.ensureReady(ctx); err != nil {
+		return nil, err
+	}
+	if opts.FilterDoc == nil && filter != nil && filter.FilterDoc != nil {
+		opts.FilterDoc = filter.FilterDoc
 	}
 	userFilter := filter
 	policy, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
@@ -597,9 +1059,35 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 	if err != nil {
 		return nil, err
 	}
-	if err := h.initialize(ctx); err != nil {
-		return nil, err
+	var selectFields map[string]bool
+	projFields := map[string]bool(nil)
+	if projection != nil {
+		if pf := projection.TopLevelIncludeFields(); pf != nil {
+			projFields = pf
+		}
 	}
+	if len(opts.SelectFields) > 0 || projFields != nil {
+		selectFields = map[string]bool{"_id": true}
+		for k := range opts.SelectFields {
+			if top := topLevelField(k); top != "" {
+				selectFields[top] = true
+			}
+		}
+		for k := range projFields {
+			selectFields[k] = true
+		}
+		for _, f := range policy.Fields() {
+			if top := topLevelField(f); top != "" {
+				selectFields[top] = true
+			}
+		}
+		for _, k := range sortSpec.Keys {
+			if top := topLevelField(k.Path); top != "" {
+				selectFields[top] = true
+			}
+		}
+	}
+	snapshot := storage.SnapshotTS(h.snapshotVersion())
 	var next func() (storage.DocRecord, error)
 	id, hasID := filterID(userFilter)
 	if !hasID && userFilter != nil && userFilter.FilterDoc != nil {
@@ -607,20 +1095,29 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 			id, hasID = preds["_id"].Eq[0], true
 		}
 	}
+	sortSatisfied := false
 	if hasID {
-		next, err = h.indexLookupReader(id, storage.SnapshotTS(h.version))
+		next, err = h.indexLookupReader(id, snapshot)
 	} else if reader := h.Hooks.IndexRead; reader != nil && opts.FilterDoc != nil {
-		next, err = h.secondaryLookupReader(reader, *opts.FilterDoc, storage.SnapshotTS(h.version), int(opts.Limit))
+		if !sortSpec.IsEmpty() && reader != nil {
+			next, err = h.orderedIndexNext(reader, *opts.FilterDoc, snapshot, sortSpec)
+			if err == nil && next != nil {
+				sortSatisfied = true
+			}
+		}
+		if next == nil && err == nil {
+			next, err = h.secondaryLookupReader(reader, *opts.FilterDoc, snapshot, int(opts.Limit))
+		}
 		if err == nil && next == nil {
-			next, err = h.recordsAfter(storage.SnapshotTS(h.version), 0)
+			next, err = h.recordsAfter(snapshot, 0)
 		}
 	} else {
-		next, err = h.recordsAfter(storage.SnapshotTS(h.version), 0)
+		next, err = h.recordsAfter(snapshot, 0)
 	}
 	if err != nil {
 		return nil, err
 	}
-	cursor := &findCursor{policyEpoch: epoch, handle: h, read: next, filter: policy, projection: projection, skip: opts.Skip, limit: opts.Limit}
+	cursor := &findCursor{policyEpoch: epoch, handle: h, read: next, filter: policy, projection: projection, selectFields: selectFields, skip: opts.Skip, limit: opts.Limit, reuseDoc: opts.ReuseDoc && sortSpec.IsEmpty() && projection == nil}
 	if opts.SingleBatch {
 		size := opts.BatchSize
 		if size == 0 {
@@ -634,7 +1131,7 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 		ms := min(opts.MaxTimeMS, uint64(math.MaxInt64/int64(time.Millisecond)))
 		cursor.deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
 	}
-	if !sortSpec.IsEmpty() {
+	if !sortSpec.IsEmpty() && !sortSatisfied {
 		for {
 			d, ok, err := cursor.match(ctx)
 			if err != nil {
@@ -651,6 +1148,59 @@ func (h *CollectionHandle) Find(ctx context.Context, filter *Filter, opts FindOp
 		cursor.read = nil
 	}
 	return cursor, nil
+}
+
+var (
+	docReadBufPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+	docScratchPool = sync.Pool{New: func() any { b := make([]byte, 4096); return &b }}
+)
+
+type docIntoStore interface {
+	GetDocInto(string, core.DocID, storage.SnapshotTS, []byte, []byte) (storage.DocRecord, bool, error)
+}
+
+func (h *CollectionHandle) loadDocInto(ctx context.Context, id core.DocID, snapshot storage.SnapshotTS) (storage.DocRecord, core.Document, bool, error) {
+	if err := contextError(ctx); err != nil {
+		return storage.DocRecord{}, nil, false, err
+	}
+	into, ok := h.Store.(docIntoStore)
+	if !ok {
+		rec, found, err := h.Store.GetDoc(h.Name, id, snapshot)
+		if err != nil || !found || rec.Deleted {
+			return rec, nil, false, err
+		}
+		doc, err := h.decodeRecord(rec)
+		if err != nil {
+			return storage.DocRecord{}, nil, false, err
+		}
+		return rec, doc, true, nil
+	}
+	bufp := docReadBufPool.Get().(*[]byte)
+	scratchp := docScratchPool.Get().(*[]byte)
+	defer func() {
+		docReadBufPool.Put(bufp)
+		docScratchPool.Put(scratchp)
+	}()
+	rec, found, err := into.GetDocInto(h.Name, id, snapshot, *bufp, *scratchp)
+	if err != nil || !found || rec.Deleted {
+		return rec, nil, false, err
+	}
+	doc, err := h.decodeRecord(rec)
+	if err != nil {
+		return storage.DocRecord{}, nil, false, err
+	}
+	rec.Bytes = nil
+	return rec, doc, true, nil
+}
+
+func topLevelField(path string) string {
+	if path == "" || strings.HasPrefix(path, "$") {
+		return ""
+	}
+	if i := strings.IndexByte(path, '.'); i >= 0 {
+		path = path[:i]
+	}
+	return path
 }
 
 func (h *CollectionHandle) FindAll(ctx context.Context, filter *Filter, opts FindOptions) ([]core.Document, error) {
@@ -670,9 +1220,17 @@ func (h *CollectionHandle) FindAll(ctx context.Context, filter *Filter, opts Fin
 }
 
 func (h *CollectionHandle) first(ctx context.Context, filter *Filter, action security.Action) (storage.DocRecord, core.Document, error) {
-	userFilter := filter
 	authorized, err := h.AuthorizedFilter(ctx, filter, action)
 	if err != nil {
+		return storage.DocRecord{}, nil, err
+	}
+	return h.firstAuthorized(ctx, authorized, filter)
+}
+
+// firstAuthorized finds the first document matching the already-authorized
+// filter using the latest committed state (snapshot MaxUint64).
+func (h *CollectionHandle) firstAuthorized(ctx context.Context, authorized *Filter, userFilter *Filter) (storage.DocRecord, core.Document, error) {
+	if err := h.ensureReady(ctx); err != nil {
 		return storage.DocRecord{}, nil, err
 	}
 	id, hasID := filterID(userFilter)
@@ -684,15 +1242,11 @@ func (h *CollectionHandle) first(ctx context.Context, filter *Filter, action sec
 	if hasID {
 		docID, found := h.lookupPrimary(id)
 		if found {
-			record, ok, err := h.Store.GetDoc(h.Name, docID, storage.SnapshotTS(math.MaxUint64))
+			record, document, ok, err := h.loadDocInto(ctx, docID, storage.SnapshotTS(math.MaxUint64))
 			if err != nil {
 				return storage.DocRecord{}, nil, err
 			}
 			if ok && !record.Deleted {
-				document, err := h.decodeRecord(record)
-				if err != nil {
-					return storage.DocRecord{}, nil, err
-				}
 				matched, err := authorized.Match(document)
 				if err != nil || matched {
 					return record, document, err
@@ -702,6 +1256,7 @@ func (h *CollectionHandle) first(ctx context.Context, filter *Filter, action sec
 		return storage.DocRecord{}, nil, nil
 	}
 	var next func() (storage.DocRecord, error)
+	var err error
 	if userFilter != nil && userFilter.FilterDoc != nil && h.Hooks.IndexRead != nil {
 		next, err = h.secondaryLookupReader(h.Hooks.IndexRead, *userFilter.FilterDoc, storage.SnapshotTS(math.MaxUint64), 1)
 	}
@@ -747,8 +1302,12 @@ func (h *CollectionHandle) documentsEqual(a, b core.Document) bool {
 	if h.Hooks.Schema != nil {
 		version = h.Hooks.Schema.Current()
 	}
-	left := setSchemaVersion(a.Clone(), version)
-	right := setSchemaVersion(b.Clone(), version)
+	// Copy only the field headers before normalizing _sv; deep-cloning both
+	// documents on every update just to compare them is pure allocation.
+	left := append(core.Document(nil), a...)
+	right := append(core.Document(nil), b...)
+	left = setSchemaVersion(left, version)
+	right = setSchemaVersion(right, version)
 	return core.EqualBSON(core.Value{Kind: core.KindDocument, Doc: left}, core.Value{Kind: core.KindDocument, Doc: right})
 }
 
@@ -820,20 +1379,60 @@ func (h *CollectionHandle) UpdateOneWithOptions(ctx context.Context, filter *Fil
 	if spec == nil {
 		return WriteResult{}, core.Newf(core.KindValidation, "missing update specification")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return WriteResult{}, err
 	}
 	for attempt := 0; ; attempt++ {
 		if err := contextError(ctx); err != nil {
 			return WriteResult{}, err
 		}
-		rec, before, err := h.first(ctx, filter, security.ActionUpdate)
+		authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionUpdate)
 		if err != nil {
 			return WriteResult{}, err
 		}
-		if before == nil {
+		var rec2 storage.DocRecord
+		var latest core.Document
+		var stripe *sync.Mutex
+		var found bool
+		if idVal, hasID := filterIDValue(filter); hasID {
+			stripe, rec2, latest, found, err = h.lockLoadByID(ctx, idVal, authorized)
+			if err != nil {
+				return WriteResult{}, err
+			}
+			if stripe == nil {
+				stripe = h.stripeForValue(idVal)
+				stripe.Lock()
+			}
+		} else {
+			rec, before, ferr := h.firstAuthorized(ctx, authorized, filter)
+			if ferr != nil {
+				return WriteResult{}, ferr
+			}
+			if before != nil {
+				id, _ := codec.Get(before, "_id")
+				stripe = h.stripeForValue(id)
+				stripe.Lock()
+				rec2, latest, found, err = h.reloadLatest(ctx, rec.DocID)
+				if err != nil {
+					stripe.Unlock()
+					return WriteResult{}, err
+				}
+				if found {
+					matched, merr := authorized.Match(latest)
+					if merr != nil {
+						stripe.Unlock()
+						return WriteResult{}, merr
+					}
+					if !matched {
+						found = false
+					}
+				}
+			}
+		}
+		if !found {
+			if stripe != nil {
+				stripe.Unlock()
+			}
 			if !upsert {
 				return WriteResult{}, nil
 			}
@@ -847,40 +1446,50 @@ func (h *CollectionHandle) UpdateOneWithOptions(ctx context.Context, filter *Fil
 			}
 			return WriteResult{UpsertedID: &id}, nil
 		}
-		after := before.Clone()
-		modified, _, err := spec.Apply(&after, UpdateOptions{})
+		after := latest.Clone()
+		modified, dirty, err := spec.Apply(&after, UpdateOptions{})
 		if err != nil {
+			stripe.Unlock()
 			return WriteResult{}, err
 		}
 		if !modified {
+			stripe.Unlock()
 			return WriteResult{MatchedCount: 1}, nil
 		}
-		if err = preserveID(before, after); err != nil {
+		if err = preserveID(latest, after); err != nil {
+			stripe.Unlock()
 			return WriteResult{}, err
 		}
-		if h.documentsEqual(before, after) {
+		if h.documentsEqual(latest, after) {
+			stripe.Unlock()
 			return WriteResult{MatchedCount: 1}, nil
 		}
-		change, err := h.write(ctx, rec.DocID, before, after)
+		change, err := h.write(ctx, rec2.DocID, latest, after, dirty)
 		if err != nil {
+			stripe.Unlock()
 			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
 				continue
 			}
 			return WriteResult{}, err
 		}
-		return WriteResult{MatchedCount: 1, ModifiedCount: 1}, h.notify(change)
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		stripe.Unlock()
+		return WriteResult{MatchedCount: 1, ModifiedCount: 1}, nerr
 	}
 }
 
-// UpdateMany applies spec to every document matching filter. Conflicts are
-// retried per document by re-reading and re-evaluating the filter.
+// reloadLatest fetches the newest visible record for docID.
+func (h *CollectionHandle) reloadLatest(ctx context.Context, docID core.DocID) (storage.DocRecord, core.Document, bool, error) {
+	return h.loadDocInto(ctx, docID, storage.SnapshotTS(math.MaxUint64))
+}
+
+// UpdateMany applies spec to every document matching filter.
 func (h *CollectionHandle) UpdateMany(ctx context.Context, filter *Filter, spec *UpdateSpec) (WriteResult, error) {
 	if spec == nil {
 		return WriteResult{}, core.Newf(core.KindValidation, "missing update specification")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return WriteResult{}, err
 	}
 	authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionUpdate)
@@ -893,64 +1502,86 @@ func (h *CollectionHandle) UpdateMany(ctx context.Context, filter *Filter, spec 
 	}
 	var result WriteResult
 	for _, docID := range ids {
-		for attempt := 0; ; attempt++ {
-			if err := contextError(ctx); err != nil {
-				return result, err
-			}
-			rec, ok, err := h.Store.GetDoc(h.Name, docID, storage.SnapshotTS(math.MaxUint64))
-			if err != nil {
-				return result, err
-			}
-			if !ok || rec.Deleted {
-				break
-			}
-			before, err := h.decodeRecord(rec)
-			if err != nil {
-				return result, err
-			}
-			matched, err := authorized.Match(before)
-			if err != nil {
-				return result, err
-			}
-			if !matched {
-				break
-			}
-			after := before.Clone()
-			modified, _, err := spec.Apply(&after, UpdateOptions{})
-			if err != nil {
-				return result, err
-			}
-			if !modified {
-				result.MatchedCount++
-				break
-			}
-			if err = preserveID(before, after); err != nil {
-				return result, err
-			}
-			if h.documentsEqual(before, after) {
-				result.MatchedCount++
-				break
-			}
-			change, err := h.write(ctx, docID, before, after)
-			if err != nil {
-				if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
-					continue
-				}
-				return result, err
-			}
+		matched, modified, nerr, err := h.updateOneDocID(ctx, docID, authorized, spec)
+		if err != nil {
+			return result, err
+		}
+		if matched {
 			result.MatchedCount++
+		}
+		if modified {
 			result.ModifiedCount++
-			if err = h.notify(change); err != nil {
-				return result, err
-			}
-			break
+		}
+		if nerr != nil {
+			return result, nerr
 		}
 	}
 	return result, nil
 }
 
+func (h *CollectionHandle) updateOneDocID(ctx context.Context, docID core.DocID, authorized *Filter, spec *UpdateSpec) (matched, modified bool, notifyErr, err error) {
+	for attempt := 0; ; attempt++ {
+		if err := contextError(ctx); err != nil {
+			return false, false, nil, err
+		}
+		_, before, ok, err := h.reloadLatest(ctx, docID)
+		if err != nil || !ok {
+			return false, false, nil, err
+		}
+		id, _ := codec.Get(before, "_id")
+		stripe := h.stripeForValue(id)
+		stripe.Lock()
+		rec2, latest, ok, err := h.reloadLatest(ctx, docID)
+		if err != nil || !ok {
+			stripe.Unlock()
+			if err != nil {
+				return false, false, nil, err
+			}
+			return false, false, nil, nil
+		}
+		matches, err := authorized.Match(latest)
+		if err != nil || !matches {
+			stripe.Unlock()
+			return false, false, nil, err
+		}
+		after := latest.Clone()
+		changed, dirty, err := spec.Apply(&after, UpdateOptions{})
+		if err != nil {
+			stripe.Unlock()
+			return false, false, nil, err
+		}
+		if !changed {
+			stripe.Unlock()
+			return true, false, nil, nil
+		}
+		if err = preserveID(latest, after); err != nil {
+			stripe.Unlock()
+			return false, false, nil, err
+		}
+		if h.documentsEqual(latest, after) {
+			stripe.Unlock()
+			return true, false, nil, nil
+		}
+		change, err := h.write(ctx, rec2.DocID, latest, after, dirty)
+		if err != nil {
+			stripe.Unlock()
+			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
+				continue
+			}
+			return false, false, nil, err
+		}
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		stripe.Unlock()
+		return true, true, nerr, nil
+	}
+}
+
 func (h *CollectionHandle) matchingDocIDs(ctx context.Context, authorized *Filter, userFilter *Filter) ([]core.DocID, error) {
 	if err := contextError(ctx); err != nil {
+		return nil, err
+	}
+	if err := h.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	if id, ok := filterID(userFilter); ok {
@@ -958,16 +1589,12 @@ func (h *CollectionHandle) matchingDocIDs(ctx context.Context, authorized *Filte
 		if !found {
 			return nil, nil
 		}
-		rec, ok, err := h.Store.GetDoc(h.Name, docID, storage.SnapshotTS(math.MaxUint64))
+		rec, document, ok, err := h.loadDocInto(ctx, docID, storage.SnapshotTS(math.MaxUint64))
 		if err != nil {
 			return nil, err
 		}
 		if !ok || rec.Deleted {
 			return nil, nil
-		}
-		document, err := h.decodeRecord(rec)
-		if err != nil {
-			return nil, err
 		}
 		matched, err := authorized.Match(document)
 		if err != nil {
@@ -1012,38 +1639,94 @@ func (h *CollectionHandle) matchingDocIDs(ctx context.Context, authorized *Filte
 }
 
 func (h *CollectionHandle) DeleteOne(ctx context.Context, filter *Filter) (WriteResult, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return WriteResult{}, err
 	}
-	for attempt := 0; ; attempt++ {
+	authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionRemove)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	for {
 		if err := contextError(ctx); err != nil {
 			return WriteResult{}, err
 		}
-		rec, before, err := h.first(ctx, filter, security.ActionRemove)
-		if err != nil || before == nil {
-			return WriteResult{}, err
-		}
-		change, err := h.write(ctx, rec.DocID, before, nil)
+		rec, before, err := h.firstAuthorized(ctx, authorized, filter)
 		if err != nil {
-			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
-				continue
-			}
 			return WriteResult{}, err
 		}
-		id, _ := codec.Get(before, "_id")
-		h.removePrimary(id, rec.DocID)
-		return WriteResult{DeletedCount: 1}, h.notify(change)
+		if before == nil {
+			return WriteResult{}, nil
+		}
+		deleted, nerr, err := h.deleteDocID(ctx, rec.DocID, authorized, nil)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		if !deleted {
+			continue
+		}
+		if nerr != nil {
+			return WriteResult{DeletedCount: 1}, nerr
+		}
+		return WriteResult{DeletedCount: 1}, nil
 	}
 }
 
-// DeleteMany removes every document matching filter. Conflicts are retried
-// per document after re-reading and re-evaluating the filter.
+// deleteDocID removes docID if it still matches authorized. beforeFilter is
+// optional; when non-nil the pre-image is returned for FindOneAndDelete.
+func (h *CollectionHandle) deleteDocID(ctx context.Context, docID core.DocID, authorized *Filter, returnBefore *core.Document) (bool, error, error) {
+	for attempt := 0; ; attempt++ {
+		if err := contextError(ctx); err != nil {
+			return false, nil, err
+		}
+		_, before, ok, err := h.reloadLatest(ctx, docID)
+		if err != nil {
+			return false, nil, err
+		}
+		if !ok {
+			return false, nil, nil
+		}
+		id, _ := codec.Get(before, "_id")
+		stripe := h.stripeForValue(id)
+		stripe.Lock()
+		rec2, latest, ok, err := h.reloadLatest(ctx, docID)
+		if err != nil || !ok {
+			stripe.Unlock()
+			if err != nil {
+				return false, nil, err
+			}
+			return false, nil, nil
+		}
+		matches, err := authorized.Match(latest)
+		if err != nil || !matches {
+			stripe.Unlock()
+			if err != nil {
+				return false, nil, err
+			}
+			return false, nil, nil
+		}
+		idVal, _ := codec.Get(latest, "_id")
+		change, err := h.write(ctx, rec2.DocID, latest, nil, nil)
+		if err != nil {
+			stripe.Unlock()
+			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
+				continue
+			}
+			return false, nil, err
+		}
+		h.removePrimary(idVal, rec2.DocID)
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		if returnBefore != nil {
+			*returnBefore = latest
+		}
+		stripe.Unlock()
+		return true, nerr, nil
+	}
+}
+
+// DeleteMany removes every document matching filter.
 func (h *CollectionHandle) DeleteMany(ctx context.Context, filter *Filter) (WriteResult, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return WriteResult{}, err
 	}
 	authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionRemove)
@@ -1056,48 +1739,33 @@ func (h *CollectionHandle) DeleteMany(ctx context.Context, filter *Filter) (Writ
 	}
 	var result WriteResult
 	for _, docID := range ids {
-		for attempt := 0; ; attempt++ {
-			if err := contextError(ctx); err != nil {
-				return result, err
-			}
-			rec, ok, err := h.Store.GetDoc(h.Name, docID, storage.SnapshotTS(math.MaxUint64))
-			if err != nil {
-				return result, err
-			}
-			if !ok || rec.Deleted {
-				break
-			}
-			before, err := h.decodeRecord(rec)
-			if err != nil {
-				return result, err
-			}
-			matched, err := authorized.Match(before)
-			if err != nil {
-				return result, err
-			}
-			if !matched {
-				break
-			}
-			change, err := h.write(ctx, docID, before, nil)
-			if err != nil {
-				if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
-					continue
-				}
-				return result, err
-			}
-			id, _ := codec.Get(before, "_id")
-			h.removePrimary(id, docID)
-			result.DeletedCount++
-			if err = h.notify(change); err != nil {
-				return result, err
-			}
-			break
+		deleted, nerr, err := h.deleteDocID(ctx, docID, authorized, nil)
+		if err != nil {
+			return result, err
+		}
+		if !deleted {
+			continue
+		}
+		result.DeletedCount++
+		if nerr != nil {
+			return result, nerr
 		}
 	}
 	return result, nil
 }
 
 func (h *CollectionHandle) CountDocuments(ctx context.Context, filter *Filter) (uint64, error) {
+	if filter != nil && filter.FilterDoc != nil && h.Hooks.IndexRead != nil {
+		authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
+		if err != nil {
+			return 0, err
+		}
+		if authorized.FilterDoc != nil && filterIsSimpleRange(*authorized.FilterDoc) {
+			if _, rows, covered, serr := h.ScanCoveredIndex(ctx, *authorized.FilterDoc, nil); serr == nil && covered {
+				return uint64(len(rows)), nil
+			}
+		}
+	}
 	cursor, err := h.Find(ctx, filter, FindOptions{})
 	if err != nil {
 		return 0, err
@@ -1123,18 +1791,16 @@ func (h *CollectionHandle) EstimatedDocumentCount(ctx context.Context) (uint64, 
 	if h.Hooks.Policy != nil {
 		return h.CountDocuments(ctx, nil)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.Store == nil {
 		return 0, core.Newf(core.KindValidation, "collection has no document store")
 	}
 	if err := contextError(ctx); err != nil {
 		return 0, err
 	}
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return 0, err
 	}
-	next, err := h.recordsAfter(storage.SnapshotTS(h.version), 0)
+	next, err := h.recordsAfter(storage.SnapshotTS(h.snapshotVersion()), 0)
 	if err != nil {
 		return 0, err
 	}
@@ -1161,13 +1827,109 @@ func (h *CollectionHandle) Distinct(ctx context.Context, path string, filter *Fi
 	if err != nil {
 		return nil, err
 	}
-	cursor, err := h.Find(ctx, filter, FindOptions{})
+	if err := h.ensureReady(ctx); err != nil {
+		return nil, err
+	}
+	authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
+	if err != nil {
+		return nil, err
+	}
+	empty := authorized.FilterDoc == nil || len(*authorized.FilterDoc) == 0
+	if empty {
+		if scanner, ok := h.Hooks.IndexRead.(DistinctIndexReader); ok && h.Hooks.IndexRead != nil {
+			for _, idx := range h.Hooks.IndexRead.SecondaryIndexes() {
+				if idx.Sparse || idx.PartialFilter != "" || idx.Kind == "text" || idx.Kind == "hash" || len(idx.Keys) == 0 {
+					continue
+				}
+				if idx.Keys[0].Path != path || p.Wildcard {
+					continue
+				}
+				vals, derr := scanner.DistinctIndexValues(idx.Name, 0, uint64(h.snapshotVersion()))
+				if derr == nil {
+					out := make([]core.Value, 0, len(vals))
+					for _, v := range vals {
+						if v.Kind == core.KindArray {
+							for _, e := range v.Array {
+								out = append(out, e.Clone())
+							}
+						} else {
+							out = append(out, v.Clone())
+						}
+					}
+					return out, nil
+				}
+			}
+		}
+		if scanner, ok := h.Hooks.IndexRead.(FullIndexScanner); ok && h.Hooks.IndexRead != nil {
+			var best *SecondaryIndexInfo
+			for _, idx := range h.Hooks.IndexRead.SecondaryIndexes() {
+				if idx.Sparse || idx.PartialFilter != "" || idx.Kind == "text" || idx.Kind == "hash" {
+					continue
+				}
+				has := false
+				for _, k := range idx.Keys {
+					if k.Path == path {
+						has = true
+						break
+					}
+				}
+				if !has {
+					continue
+				}
+				if best == nil || idx.Keys[0].Path == path {
+					cp := idx
+					best = &cp
+				}
+			}
+			if best != nil {
+				snapshot := uint64(h.snapshotVersion())
+				entries, serr := scanner.SecondaryScanAllEntries(best.Name, snapshot)
+				if serr == nil {
+					keyIdx := -1
+					for i, k := range best.Keys {
+						if k.Path == path {
+							keyIdx = i
+							break
+						}
+					}
+					if keyIdx >= 0 {
+						out := make([]core.Value, 0, 32)
+						seen := make(map[string]struct{})
+						for _, e := range entries {
+							if len(e.Key) != len(best.Keys) {
+								return nil, nil
+							}
+							v := e.Key[keyIdx]
+							values := []core.Value{v}
+							if v.Kind == core.KindArray {
+								values = v.Array
+							}
+							for _, vv := range values {
+								cv := vv.Clone()
+								k := core.CanonicalKey(cv)
+								if _, dup := seen[k]; !dup {
+									seen[k] = struct{}{}
+									out = append(out, cv)
+								}
+							}
+						}
+						return out, nil
+					}
+				}
+			}
+		}
+	}
+	findOpts := FindOptions{}
+	if !p.Wildcard && len(p.Segments) > 0 {
+		findOpts.SelectFields = map[string]bool{p.Segments[0].Raw: true, "_id": true}
+	}
+	cursor, err := h.Find(ctx, authorized, findOpts)
 	if err != nil {
 		return nil, err
 	}
 	defer cursor.Close()
 	var out []core.Value
-	seen := make(map[uint64][]core.Value)
+	seen := make(map[string]struct{})
 	for {
 		d, ok, err := cursor.Next(ctx)
 		if err != nil || !ok {
@@ -1179,35 +1941,32 @@ func (h *CollectionHandle) Distinct(ctx context.Context, path string, filter *Fi
 				values = v.Array
 			}
 			for _, v := range values {
-				key := core.HashValue(v)
-				dup := false
-				for _, existing := range seen[key] {
-					if core.EqualBSON(v, existing) {
-						dup = true
-						break
-					}
+				cv := v.Clone()
+				k := core.CanonicalKey(cv)
+				if _, dup := seen[k]; dup {
+					continue
 				}
-				if !dup {
-					seen[key] = append(seen[key], v)
-					out = append(out, v)
-				}
+				seen[k] = struct{}{}
+				out = append(out, cv)
 			}
 		}
 	}
 }
 
-// FindOneAndUpdate evaluates read and write authorization under the same lock
-// as the update. A caller asking for the post-image must be able to read it.
+// FindOneAndUpdate atomically updates the first matching document and returns
+// the pre- or post-image depending on returnAfter.
 func (h *CollectionHandle) FindOneAndUpdate(ctx context.Context, filter *Filter, spec *UpdateSpec, returnAfter bool) (core.Document, error) {
 	if spec == nil {
 		return nil, core.Newf(core.KindValidation, "missing update specification")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	readFilter, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
+	if err != nil {
+		return nil, err
+	}
+	authorized, err := h.AuthorizedFilter(ctx, readFilter, security.ActionUpdate)
 	if err != nil {
 		return nil, err
 	}
@@ -1215,49 +1974,99 @@ func (h *CollectionHandle) FindOneAndUpdate(ctx context.Context, filter *Filter,
 		if err := contextError(ctx); err != nil {
 			return nil, err
 		}
-		rec, before, err := h.first(ctx, readFilter, security.ActionUpdate)
-		if err != nil || before == nil {
-			return nil, err
+		var rec2 storage.DocRecord
+		var latest core.Document
+		var stripe *sync.Mutex
+		var found bool
+		if idVal, hasID := filterIDValue(filter); hasID {
+			stripe, rec2, latest, found, err = h.lockLoadByID(ctx, idVal, authorized)
+			if err != nil {
+				return nil, err
+			}
+			if stripe == nil {
+				stripe = h.stripeForValue(idVal)
+				stripe.Lock()
+			}
+			if !found {
+				stripe.Unlock()
+				return nil, nil
+			}
+		} else {
+			rec, before, ferr := h.firstAuthorized(ctx, authorized, readFilter)
+			if ferr != nil || before == nil {
+				return nil, ferr
+			}
+			idVal, _ := codec.Get(before, "_id")
+			stripe = h.stripeForValue(idVal)
+			stripe.Lock()
+			rec2, latest, found, err = h.reloadLatest(ctx, rec.DocID)
+			if err != nil {
+				stripe.Unlock()
+				return nil, err
+			}
+			if !found {
+				stripe.Unlock()
+				continue
+			}
+			matched, merr := authorized.Match(latest)
+			if merr != nil {
+				stripe.Unlock()
+				return nil, merr
+			}
+			if !matched {
+				stripe.Unlock()
+				continue
+			}
 		}
-		after := before.Clone()
-		changed, _, err := spec.Apply(&after, UpdateOptions{})
+		after := latest.Clone()
+		changed, dirty, err := spec.Apply(&after, UpdateOptions{})
 		if err != nil {
+			stripe.Unlock()
 			return nil, err
 		}
-		if !changed || h.documentsEqual(before, after) {
-			return before, nil
+		if !changed || h.documentsEqual(latest, after) {
+			stripe.Unlock()
+			return latest, nil
 		}
-		if err = preserveID(before, after); err != nil {
+		if err = preserveID(latest, after); err != nil {
+			stripe.Unlock()
 			return nil, err
 		}
 		if returnAfter {
 			if err = matchPolicyForRead(h, ctx, after); err != nil {
+				stripe.Unlock()
 				return nil, err
 			}
 		}
-		change, err := h.write(ctx, rec.DocID, before, after)
+		change, err := h.write(ctx, rec2.DocID, latest, after, dirty)
 		if err != nil {
+			stripe.Unlock()
 			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
 				continue
 			}
 			return nil, err
 		}
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		stripe.Unlock()
 		if returnAfter {
-			return change.After, h.notify(change)
+			return change.After, nerr
 		}
-		return before, h.notify(change)
+		return latest, nerr
 	}
 }
 
 // FindOneAndReplace atomically replaces the first matching document and
 // returns the pre- or post-image depending on returnAfter.
 func (h *CollectionHandle) FindOneAndReplace(ctx context.Context, filter *Filter, replacement core.Document, returnAfter bool) (core.Document, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	readFilter, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
+	if err != nil {
+		return nil, err
+	}
+	authorized, err := h.AuthorizedFilter(ctx, readFilter, security.ActionUpdate)
 	if err != nil {
 		return nil, err
 	}
@@ -1265,73 +2074,105 @@ func (h *CollectionHandle) FindOneAndReplace(ctx context.Context, filter *Filter
 		if err := contextError(ctx); err != nil {
 			return nil, err
 		}
-		rec, before, err := h.first(ctx, readFilter, security.ActionUpdate)
+		rec, before, err := h.firstAuthorized(ctx, authorized, readFilter)
 		if err != nil || before == nil {
 			return nil, err
+		}
+		idVal, _ := codec.Get(before, "_id")
+		stripe := h.stripeForValue(idVal)
+		stripe.Lock()
+		rec2, latest, ok, err := h.reloadLatest(ctx, rec.DocID)
+		if err != nil {
+			stripe.Unlock()
+			return nil, err
+		}
+		if !ok {
+			stripe.Unlock()
+			continue
+		}
+		matches, err := authorized.Match(latest)
+		if err != nil {
+			stripe.Unlock()
+			return nil, err
+		}
+		if !matches {
+			stripe.Unlock()
+			continue
 		}
 		after := replacement.Clone()
 		if after == nil {
 			after = core.Document{}
 		}
 		if _, ok := codec.Get(after, "_id"); !ok {
-			id, _ := codec.Get(before, "_id")
+			id, _ := codec.Get(latest, "_id")
 			after = append(after, core.Field{Key: "_id", Value: id.Clone()})
 		}
-		if err = preserveID(before, after); err != nil {
+		if err = preserveID(latest, after); err != nil {
+			stripe.Unlock()
 			return nil, err
 		}
-		if h.documentsEqual(before, after) {
-			return before, nil
+		if h.documentsEqual(latest, after) {
+			stripe.Unlock()
+			return latest, nil
 		}
 		if returnAfter {
 			if err = matchPolicyForRead(h, ctx, after); err != nil {
+				stripe.Unlock()
 				return nil, err
 			}
 		}
-		change, err := h.write(ctx, rec.DocID, before, after)
+		change, err := h.write(ctx, rec2.DocID, latest, after, nil)
 		if err != nil {
+			stripe.Unlock()
 			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
 				continue
 			}
 			return nil, err
 		}
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		stripe.Unlock()
 		if returnAfter {
-			return change.After, h.notify(change)
+			return change.After, nerr
 		}
-		return before, h.notify(change)
+		return latest, nerr
 	}
 }
 
 // FindOneAndDelete atomically removes the first matching document and returns
 // its pre-image.
 func (h *CollectionHandle) FindOneAndDelete(ctx context.Context, filter *Filter) (core.Document, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	readFilter, err := h.AuthorizedFilter(ctx, filter, security.ActionFind)
 	if err != nil {
 		return nil, err
 	}
-	for attempt := 0; ; attempt++ {
+	authorized, err := h.AuthorizedFilter(ctx, readFilter, security.ActionRemove)
+	if err != nil {
+		return nil, err
+	}
+	for {
 		if err := contextError(ctx); err != nil {
 			return nil, err
 		}
-		rec, before, err := h.first(ctx, readFilter, security.ActionRemove)
+		rec, before, err := h.firstAuthorized(ctx, authorized, readFilter)
 		if err != nil || before == nil {
 			return nil, err
 		}
-		change, err := h.write(ctx, rec.DocID, before, nil)
+		var removed core.Document
+		deleted, nerr, err := h.deleteDocID(ctx, rec.DocID, authorized, &removed)
 		if err != nil {
-			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
-				continue
-			}
 			return nil, err
 		}
-		id, _ := codec.Get(before, "_id")
-		h.removePrimary(id, rec.DocID)
-		return before, h.notify(change)
+		if !deleted {
+			continue
+		}
+		if nerr != nil {
+			return removed, nerr
+		}
+		return removed, nil
 	}
 }
 
@@ -1360,16 +2201,18 @@ func (h *CollectionHandle) ReplaceOne(ctx context.Context, filter *Filter, repla
 // upsert inserts replacement (inheriting a filter _id when omitted) when no
 // document matches.
 func (h *CollectionHandle) ReplaceOneWithOptions(ctx context.Context, filter *Filter, replacement core.Document, upsert bool, seed core.Document) (WriteResult, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.initialize(ctx); err != nil {
+	if err := h.ensureReady(ctx); err != nil {
 		return WriteResult{}, err
 	}
 	for attempt := 0; ; attempt++ {
 		if err := contextError(ctx); err != nil {
 			return WriteResult{}, err
 		}
-		rec, before, err := h.first(ctx, filter, security.ActionUpdate)
+		authorized, err := h.AuthorizedFilter(ctx, filter, security.ActionUpdate)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		rec, before, err := h.firstAuthorized(ctx, authorized, filter)
 		if err != nil {
 			return WriteResult{}, err
 		}
@@ -1396,28 +2239,55 @@ func (h *CollectionHandle) ReplaceOneWithOptions(ctx context.Context, filter *Fi
 			}
 			return WriteResult{UpsertedID: &id}, nil
 		}
+		idVal, _ := codec.Get(before, "_id")
+		stripe := h.stripeForValue(idVal)
+		stripe.Lock()
+		rec2, latest, ok, err := h.reloadLatest(ctx, rec.DocID)
+		if err != nil {
+			stripe.Unlock()
+			return WriteResult{}, err
+		}
+		if !ok {
+			stripe.Unlock()
+			continue
+		}
+		matches, err := authorized.Match(latest)
+		if err != nil {
+			stripe.Unlock()
+			return WriteResult{}, err
+		}
+		if !matches {
+			stripe.Unlock()
+			continue
+		}
 		after := replacement.Clone()
 		if after == nil {
 			after = core.Document{}
 		}
 		if _, ok := codec.Get(after, "_id"); !ok {
-			id, _ := codec.Get(before, "_id")
+			id, _ := codec.Get(latest, "_id")
 			after = append(after, core.Field{Key: "_id", Value: id.Clone()})
 		}
-		if err = preserveID(before, after); err != nil {
+		if err = preserveID(latest, after); err != nil {
+			stripe.Unlock()
 			return WriteResult{}, err
 		}
-		if h.documentsEqual(before, after) {
+		if h.documentsEqual(latest, after) {
+			stripe.Unlock()
 			return WriteResult{MatchedCount: 1}, nil
 		}
-		change, err := h.write(ctx, rec.DocID, before, after)
+		change, err := h.write(ctx, rec2.DocID, latest, after, nil)
 		if err != nil {
+			stripe.Unlock()
 			if core.IsKind(err, core.KindConflict) && attempt+1 < maxOCCAttempts {
 				continue
 			}
 			return WriteResult{}, err
 		}
-		return WriteResult{MatchedCount: 1, ModifiedCount: 1}, h.notify(change)
+		h.finishVersion(change.Version)
+		nerr := h.notify(change)
+		stripe.Unlock()
+		return WriteResult{MatchedCount: 1, ModifiedCount: 1}, nerr
 	}
 }
 

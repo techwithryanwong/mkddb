@@ -72,6 +72,10 @@ type LocatorTable struct {
 	live   uint64
 
 	cache *locatorCache
+
+	batchActive  bool
+	pending      []byte
+	pendingStart int64
 }
 
 type locatorCacheEntry struct {
@@ -438,6 +442,66 @@ func (t *LocatorTable) loadLocked(fileSize int64) error {
 	return nil
 }
 
+func (t *LocatorTable) BeginBatch() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.batchActive = true
+	t.mu.Unlock()
+}
+
+func (t *LocatorTable) flushBatchLocked() error {
+	if len(t.pending) == 0 {
+		return nil
+	}
+	if err := t.writeAtLocked(t.pending, t.pendingStart); err != nil {
+		return err
+	}
+	t.pending = t.pending[:0]
+	return nil
+}
+
+func (t *LocatorTable) FlushBatch() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.flushBatchLocked()
+}
+
+func (t *LocatorTable) EndBatch() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	err := t.flushBatchLocked()
+	t.batchActive = false
+	return err
+}
+
+func (t *LocatorTable) pendingLookupLocked(docID core.DocID) (Locator, bool, bool, error) {
+	if len(t.pending) == 0 {
+		return Locator{}, false, false, nil
+	}
+	off := t.recordOffset(docID)
+	rel := off - t.pendingStart
+	if rel < 0 || rel+LocatorRecordSize > int64(len(t.pending)) {
+		return Locator{}, false, false, nil
+	}
+	rec := t.pending[rel : rel+LocatorRecordSize]
+	id, loc, present, err := decodeLocatorRecord(rec)
+	if err != nil {
+		return Locator{}, false, true, err
+	}
+	if !present || uint64(id) != uint64(docID) {
+		return Locator{}, false, true, nil
+	}
+	return loc, true, true, nil
+}
+
 // Lookup returns the current locator for docID.
 func (t *LocatorTable) Lookup(docID core.DocID) (Locator, bool, error) {
 	if t == nil {
@@ -456,6 +520,9 @@ func (t *LocatorTable) Lookup(docID core.DocID) (Locator, bool, error) {
 	}
 	if uint64(docID) > t.slots {
 		return Locator{}, false, nil
+	}
+	if loc, found, covered, perr := t.pendingLookupLocked(docID); covered {
+		return loc, found, perr
 	}
 	buf := make([]byte, LocatorRecordSize)
 	if err := t.readAtLocked(buf, t.recordOffset(docID)); err != nil {
@@ -500,6 +567,11 @@ func (t *LocatorTable) Put(docID core.DocID, loc Locator) error {
 		return err
 	}
 	for s := t.slots + 1; s < uint64(docID); s++ {
+		if len(t.pending) > 0 {
+			if err := t.flushBatchLocked(); err != nil {
+				return err
+			}
+		}
 		if err := t.writeAtLocked(empty, t.recordOffset(core.DocID(s))); err != nil {
 			return err
 		}
@@ -522,8 +594,21 @@ func (t *LocatorTable) Put(docID core.DocID, loc Locator) error {
 			existed = true
 		}
 	}
-	if err := t.writeAtLocked(rec, t.recordOffset(docID)); err != nil {
-		return err
+	freshAppend := !existed && uint64(docID) == t.slots+1
+	if freshAppend && t.batchActive {
+		if len(t.pending) == 0 {
+			t.pendingStart = t.recordOffset(docID)
+		}
+		t.pending = append(t.pending, rec...)
+	} else {
+		if len(t.pending) > 0 {
+			if err := t.flushBatchLocked(); err != nil {
+				return err
+			}
+		}
+		if err := t.writeAtLocked(rec, t.recordOffset(docID)); err != nil {
+			return err
+		}
 	}
 	if uint64(docID) > t.slots {
 		t.slots = uint64(docID)
@@ -536,7 +621,10 @@ func (t *LocatorTable) Put(docID core.DocID, loc Locator) error {
 		t.live--
 	}
 	t.cache.put(docID, loc)
-	return t.writeHeaderLocked()
+	// The header is derived from the record file on load (slots/nextID are
+	// recomputed from existing records); defer this write to Sync/Close/next
+	// NextDocID so a bulk insert does not issue a second pwrite per document.
+	return nil
 }
 
 // Remove deletes the locator for docID (writing an empty record with a valid CRC).
@@ -634,6 +722,9 @@ func (t *LocatorTable) Sync() error {
 	if t.closed {
 		return core.Newf(core.KindIO, "locator table %q is closed", t.path)
 	}
+	if err := t.flushBatchLocked(); err != nil {
+		return err
+	}
 	if err := t.writeHeaderLocked(); err != nil {
 		return err
 	}
@@ -655,7 +746,10 @@ func (t *LocatorTable) Close() error {
 	}
 	t.closed = true
 	var firstErr error
-	if err := t.writeHeaderLocked(); err != nil {
+	if err := t.flushBatchLocked(); err != nil {
+		firstErr = err
+	}
+	if err := t.writeHeaderLocked(); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	if err := t.file.Sync(); err != nil && firstErr == nil {
